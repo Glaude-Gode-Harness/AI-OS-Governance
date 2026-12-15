@@ -194,6 +194,7 @@ Rules:
   (Governance) and Jason@hetibank.com's Account; d1_studio read of the governance DB
   (416 rules, 14 documents, 0 incomplete); D1 write probe created and deleted a temporary
   database.
+- **No password file:** the MCP connection authenticates by browser OAuth through `mcp-remote`; tokens live host-only in `~/.mcp-auth` (mode 600) and refresh automatically. No Cloudflare API token, password or client secret is stored in a project secret file, repo, profile or prompt. The host-held Cloudflare API token is not used by this MCP integration.
 - **Boundary warning:** this connection currently allows direct agent-side mutations via
   `mcp__cloudflare__execute` and sees both accounts with a user-level OAuth token. It is
   the provider capability, not the Watchdog Host executor. Privileged mutations must be
@@ -216,6 +217,9 @@ Rules:
   source/publishing plane; files are projections.
 - Unknown is not zero: account ownership of the existing Worker/D1 is recorded as
   **open** until credentials exist to verify it.
+- Watchdog/System Admin email is not set up yet: zones are in the user account and the
+  Cloudflare MCP OAuth connection lacks Email Routing scopes; see
+  `integrations/WATCHDOG-EMAIL.md` for choices and the setup plan.
 
 ## 5. Open items for owner decision
 

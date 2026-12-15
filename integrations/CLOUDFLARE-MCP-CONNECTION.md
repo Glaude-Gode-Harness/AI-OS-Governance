@@ -36,6 +36,30 @@ Installed tools (discovered from the server):
 - Authenticated identity: `jason@hetibank.com`
   (`user:ff86c6483efd48c1b2f190500df6c595`).
 
+## 2b. No password or secret file — how sign-in works
+
+- The connection was set up **without putting a Cloudflare API token, password or client
+  secret in a project secret file, repository, profile, prompt or MCP entry**.
+- The owner completed Cloudflare's browser OAuth consent. `mcp-remote` performed dynamic
+  client registration + PKCE; the token exchange and refresh happen inside the host,
+  and the token cache is written only to `~/.mcp-auth/mcp-remote-v1/` with mode 600.
+- Tokens refresh automatically (`offline_access` + refresh token). A browser consent is
+  needed again only if the refresh token is revoked or expires.
+- The Cloudflare API token kept in the host credential store is **not** used by this
+  MCP integration. The MCP path authenticates by OAuth.
+- To re-authorize, run the same flow with the same scope string (a short-lived
+  `mcp-remote` process can be started just for the consent, then the DSH MCP client reuses
+  the cached token):
+
+```bash
+npx -y mcp-remote@0.18.3 https://mcp.cloudflare.com/mcp \
+  --static-oauth-client-metadata '{"scope":"user:read account:read d1.read d1.write workers-scripts.read workers-scripts.edit workers-scripts.write workers-observability.read zone.read offline_access"}'
+```
+
+The owner only clicks consent; no password is handled in a file. The exact scope string
+lives in `packages/cloudflare-mcp/cordis.patch.yml`, so a future scope change is a reviewed
+change to that one file, not an ad-hoc manual step.
+
 ## 3. Accounts visible through the connection
 
 | Account id | Name |
