@@ -61,6 +61,38 @@ Verified facts that block an immediate move:
 
 No DNS, Email Routing or Worker email change has been made yet.
 
+## 2c. Attempted subdomain route and the second blocker
+
+After the owner selected the governance subdomain zone path (`agent@agents.glaudegode.com`),
+the Cloudflare API was asked to create the zone in the GlaudGode (Governance) account:
+
+```
+POST /zones { name: "agents.glaudegode.com", account: 6ebd6fd4…, type: "full" }
+→ HTTP 400, code 1116: "Please ensure you are providing the root domain and not any
+  subdomains (e.g., example.com, not subdomain.example.com)"
+```
+
+Cloudflare zones are root domains only; subdomain support is an Enterprise feature. So the
+"delegate a subdomain zone into the governance account" plan is not available here. No zone
+was created and no DNS/Email Routing/Worker change has been made.
+
+The Cloudflare MCP OAuth connection was re-authorized with the additional scopes
+(`zone.write`, `dns.read/write`, `zone-settings.read/write`,
+`email-routing-rule.read/write`, `email-sending.read/write`) and reloaded successfully.
+No password/secret file is involved.
+
+Remaining feasible paths:
+
+1. **Wait for the apex Cloudflare Registrar move** (original owner choice): `glaudegode.com`
+   is a Cloudflare Registrar domain created 2026-12-07; the inter-account move cannot be
+   requested before **2026-12-17T15:12Z**, is a manual dashboard flow with gaining-account
+   approval, and loses the zone's configuration/settings. Then `agent@glaudegode.com` lives
+   in the Glaude Gode account.
+2. **Set up `agent@glaudegode.com` on the apex zone in the current (user) account now**:
+   Email Routing + Worker would be in `Jason@hetibank.com's Account`; documented temporary
+   separation exception until the zone is moved.
+3. **Use/register another root domain in the Glaude Gode account** (owner decision).
+
 ## 3. Decisions needed before configuring
 
 1. **Address and domain** — a proposal: `agent@glaudegode.com` (governance brand) with
