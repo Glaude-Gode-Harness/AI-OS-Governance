@@ -1,6 +1,6 @@
 # Cloudflare templates — research gate and vertical-pack assembly line
 
-**Status:** research captured and recorded 2026-12-15. Owner direction: use Cloudflare's
+**Status:** research captured and **catalog + MCP implemented and verified** 2026-12-15. Owner direction: use Cloudflare's
 official templates in onboarding/planning so a researcher finds the template, a planner
 installs/configures the Worker and produces the plan, and the user works with the vertical's
 coding agent (niche worker) to build the site and plan together.
@@ -9,6 +9,43 @@ coding agent (niche worker) to build the site and plan together.
 Cloudflare Workers starter templates. Root license is MIT; individual templates may carry
 their own license (for example `internal-sites-template` and
 `workers-for-platforms-template` are Apache-2.0) — check per template.
+
+## 0. Implemented: searchable catalog and MCP server
+
+- **Source fork:** `glaudeGode/app-builders` (fork of `cloudflare/templates`), seeded at
+  commit `9674298a122ac464f8d4d8d2b38c3491d6b35d18` on 2026-12-15.
+- **Catalog database:** governance D1 `race-team-findings`
+  (`fdfa0143-9dff-4868-b8aa-b65d7da51023`), migration `0022_app_builders_catalog.sql`:
+  - `appbuilder_templates` — **41 templates** (29 maintained, 12 unmaintained), with
+    README, maintained note, stack, capabilities, bindings, prerequisites, tests, scripts,
+    hashes and source URLs.
+  - `appbuilder_instructions` — **11 sections** extracted from the repo `AGENTS.md`
+    (`Quick Reference`, `Common Issues and Fixes`, `Overview`, `Getting Started`,
+    `Testing Patterns`, `Code Review Patterns`, `Pushing Changes to PRs`,
+    `Workflow for Reviewing Template PRs`, `Template Compliance Summary`, `Debugging
+    Tips`) plus the governance research-first instruction.
+  - `appbuilder_documents` — full `agents-md` and `readme-md` documents.
+  - `appbuilder_workflows` — **3 workflows**: `research.cloudflare-template-selection@1`,
+    `review.template-pr@1`, `author.template@1`.
+  - `appbuilder_catalog_meta` — source repo, commit, counts, fetch time.
+- **MCP server:** `app-builders-mcp` Worker deployed in the Glaude Gode account at
+  `https://app-builders-mcp.glaudegode.workers.dev` (read-only, no writes):
+  - `appbuilder_catalog_overview`
+  - `appbuilder_template_search`
+  - `appbuilder_template_get`
+  - `appbuilder_instruction_search` / `appbuilder_instruction_get`
+  - `appbuilder_workflow_list` / `appbuilder_workflow_get`
+  - `appbuilder_document_get`
+- **DSH connection:** `@local/dsh-app-builders-mcp` installed; agents get
+  `mcp__app_builders__*` tools. Verified: overview returned 41 templates / 29 maintained /
+  12 unmaintained; "email sending" search returned `email-sending-template` with
+  `ASSETS` + `EMAIL` bindings and its test posture; workflow get returned the research
+  gate.
+- **Refresh flow:** clone/update the fork, run (`scripts/seed-app-builders.mjs`):
+  `CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node scripts/seed-app-builders.mjs --source <checkout>`.
+  Writes are host-only; the MCP server exposes SELECT-only tools.
+- **Hygiene:** the catalog records `maintenance_status` and `research_status='seed'`; a
+  template is not research-approved until a finding/manifest records the decision.
 
 ## 1. Template findings (evidence-backed)
 
