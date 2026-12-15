@@ -1,0 +1,75 @@
+{
+  "schema": "governance_concern_intake@1",
+  "description": "DB-ready concern record to prevent prose-only reasoning and show unanswered items explicitly.",
+  "authority": {
+    "systemOfRecord": "governance_db",
+    "ownedRecordFamilies": [
+      "capability_manifests",
+      "agent_memory_config_records",
+      "design_config_records"
+    ],
+    "projectionPolicy": "files_are_projections_only"
+  },
+  "required_fields": [
+    "domainId",
+    "concernId",
+    "stage",
+    "question",
+    "status",
+    "outcome",
+    "reasonCode",
+    "localSources",
+    "externalSources",
+    "unknowns",
+    "actor",
+    "timestampUtc",
+    "subjectDigest"
+  ],
+  "enums": {
+    "stage": [
+      "pre_research",
+      "research",
+      "pre_planning",
+      "planning",
+      "review",
+      "pre_coding",
+      "coding",
+      "publishing"
+    ],
+    "status": [
+      "unanswered",
+      "answered",
+      "blocked",
+      "routed"
+    ],
+    "outcome": [
+      "accept",
+      "block",
+      "return",
+      "escalate",
+      "none"
+    ]
+  },
+  "rules": [
+    "status=unanswered requires outcome=none",
+    "status=answered requires outcome in [accept,block,return,escalate]",
+    "outcome=accept requires localSources length >= 1",
+    "outcome in [block,return,escalate] requires reasonCode and at least one source or unknown",
+    "every stage gate computes open concerns where status=unanswered OR outcome in [block,return,escalate]"
+  ],
+  "example_record": {
+    "domainId": "domain.ai_os",
+    "concernId": "concern.vision.problem_statement_defined",
+    "stage": "pre_research",
+    "question": "Is there a one-sentence problem statement describing the exact business problem to solve?",
+    "status": "unanswered",
+    "outcome": "none",
+    "reasonCode": "pending_intake",
+    "localSources": [],
+    "externalSources": [],
+    "unknowns": [],
+    "actor": "rt/planner",
+    "timestampUtc": "2026-12-15T08:13:03.000Z",
+    "subjectDigest": "sha256:pending"
+  }
+}

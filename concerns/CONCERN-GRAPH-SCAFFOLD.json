@@ -1,0 +1,38 @@
+{
+  "schema": "governance_concern_graph@1",
+  "version": 1,
+  "domains": [
+    "domain.ai_os",
+    "domain.harness",
+    "domain.plugins.owner_install",
+    "domain.plugins.marketplace"
+  ],
+  "stages": [
+    "pre_research",
+    "research",
+    "pre_planning",
+    "planning",
+    "review",
+    "pre_coding",
+    "coding",
+    "publishing"
+  ],
+  "nodes": [],
+  "edges": [
+    { "from": "pre_research", "to": "research" },
+    { "from": "research", "to": "pre_planning" },
+    { "from": "pre_planning", "to": "planning" },
+    { "from": "planning", "to": "review" },
+    { "from": "review", "to": "pre_coding" },
+    { "from": "pre_coding", "to": "coding" },
+    { "from": "coding", "to": "publishing" }
+  ],
+  "coverage": {
+    "answered": 0,
+    "unanswered": 0,
+    "blocked": 0,
+    "accept": 0,
+    "return": 0,
+    "escalate": 0
+  }
+}

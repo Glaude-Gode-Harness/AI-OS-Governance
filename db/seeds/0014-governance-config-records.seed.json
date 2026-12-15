@@ -1,0 +1,141 @@
+{
+  "schema": "governance_config_seed@1",
+  "version": 1,
+  "generatedAtUtc": "2026-12-15T08:34:13.000Z",
+  "authority": {
+    "systemOfRecord": "governance_db",
+    "projectionPolicy": "files_are_projections_only"
+  },
+  "capabilityManifests": [
+    {
+      "id": "gcm_domain_harness_pre_research_cap_focus_read_v1",
+      "domain_id": "domain.harness",
+      "stage": "pre_research",
+      "capability_id": "cap.focus.read",
+      "authority": "local",
+      "required": 1,
+      "fallback_outcome": "block",
+      "source_kind": "policy",
+      "source_ref": "focus@1",
+      "status": "active"
+    },
+    {
+      "id": "gcm_domain_harness_pre_research_cap_project_time_read_v1",
+      "domain_id": "domain.harness",
+      "stage": "pre_research",
+      "capability_id": "cap.project_time.read",
+      "authority": "local",
+      "required": 1,
+      "fallback_outcome": "block",
+      "source_kind": "policy",
+      "source_ref": "project_time@1",
+      "status": "active"
+    },
+    {
+      "id": "gcm_domain_harness_planning_cap_mcp_findings_read_v1",
+      "domain_id": "domain.harness",
+      "stage": "planning",
+      "capability_id": "cap.mcp.race_team_findings.read",
+      "authority": "local",
+      "required": 1,
+      "fallback_outcome": "block",
+      "source_kind": "runbook",
+      "source_ref": "rb/*",
+      "status": "active"
+    },
+    {
+      "id": "gcm_domain_harness_review_cap_mcp_findings_write_host_v1",
+      "domain_id": "domain.harness",
+      "stage": "review",
+      "capability_id": "cap.mcp.race_team_findings.host_write",
+      "authority": "host-only",
+      "required": 1,
+      "fallback_outcome": "escalate",
+      "source_kind": "policy",
+      "source_ref": "host-only-writes",
+      "status": "active"
+    },
+    {
+      "id": "gcm_domain_plugins_owner_install_publishing_cap_watchdog_admin_v1",
+      "domain_id": "domain.plugins.owner_install",
+      "stage": "publishing",
+      "capability_id": "cap.watchdog.admin_request",
+      "authority": "host-only",
+      "required": 1,
+      "fallback_outcome": "escalate",
+      "source_kind": "policy",
+      "source_ref": "watchdog_admin_request@1",
+      "status": "active"
+    },
+    {
+      "id": "gcm_domain_plugins_marketplace_publishing_cap_license_check_v1",
+      "domain_id": "domain.plugins.marketplace",
+      "stage": "publishing",
+      "capability_id": "cap.license.compliance_check",
+      "authority": "local",
+      "required": 1,
+      "fallback_outcome": "block",
+      "source_kind": "policy",
+      "source_ref": "marketplace-policy",
+      "status": "active"
+    }
+  ],
+  "agentMemoryConfigs": [
+    {
+      "id": "gamc_project_default_memory_sor_v1",
+      "scope": "project",
+      "scope_key": "default",
+      "config_key": "memory.system_of_record",
+      "config_json": "{\"value\":\"governance_db\",\"projectionPolicy\":\"files_are_projections_only\"}",
+      "source_digest": null,
+      "status": "active"
+    },
+    {
+      "id": "gamc_project_default_memory_focus_required_v1",
+      "scope": "project",
+      "scope_key": "default",
+      "config_key": "memory.focus.required",
+      "config_json": "{\"value\":true,\"onMissing\":\"block\"}",
+      "source_digest": null,
+      "status": "active"
+    },
+    {
+      "id": "gamc_project_default_memory_project_time_required_v1",
+      "scope": "project",
+      "scope_key": "default",
+      "config_key": "memory.project_time.required",
+      "config_json": "{\"value\":true,\"onMissing\":\"block\"}",
+      "source_digest": null,
+      "status": "active"
+    }
+  ],
+  "designConfigs": [
+    {
+      "id": "gdc_domain_harness_design_tokens_required_v1",
+      "domain_id": "domain.harness",
+      "config_key": "design.tokens.required",
+      "theme_scope": "both",
+      "config_json": "{\"value\":true,\"disallowHardcodedValues\":true}",
+      "source_digest": null,
+      "status": "active"
+    },
+    {
+      "id": "gdc_domain_harness_design_light_dark_required_v1",
+      "domain_id": "domain.harness",
+      "config_key": "design.light_dark.parity_required",
+      "theme_scope": "both",
+      "config_json": "{\"value\":true}",
+      "source_digest": null,
+      "status": "active"
+    },
+    {
+      "id": "gdc_domain_plugins_marketplace_design_disclosure_required_v1",
+      "domain_id": "domain.plugins.marketplace",
+      "config_key": "design.disclosure.required",
+      "theme_scope": "na",
+      "config_json": "{\"value\":true,\"fields\":[\"permissions\",\"data_usage\",\"support_policy\"]}",
+      "source_digest": null,
+      "status": "active"
+    }
+  ]
+}

@@ -1,0 +1,454 @@
+{
+  "schema": "ai_os_core_plan@1",
+  "planId": "plan/ai-os-core@2026-12-15",
+  "title": "AI OS core: System, User and Marketplace separation",
+  "boardId": "board-aios-unified-interface-review-2026-12-14",
+  "synchronyId": "sync-aios-environment-2026-12-14",
+  "classifier": "planned",
+  "status": "peer_review",
+  "owner": "rt/owner",
+  "createdAt": "2026-12-15T06:20:00Z",
+  "objective": "Deliver a DB-authoritative AI OS core for DeepSeek Harness in which the System (governance and administration), User (personal projects) and Marketplace (licensed apps) have explicit owners, scopes, install paths, capabilities, resources and audit, while the repository is the source/publishing plane and Cloudflare is the system-administration plane.",
+  "principle": "DSH is the vehicle. The AI OS is a composition of DSH plugin rows, DB records, generated projections and Host/Watchdog services, not a parallel shell or app.",
+  "authorityOrder": [
+    "system instructions",
+    "developer instructions",
+    "direct user instructions",
+    "owner-approved project records",
+    "race_team_findings D1 and Worker APIs (system of record for project state)",
+    "repository code, migrations and contracts (source and publishing)",
+    "DSH profiles and generated workspace files (runtime projections)"
+  ],
+  "dataAuthority": {
+    "systemOfRecord": "race_team_findings D1, accessed through the Cloudflare Worker and its MCP/HTTP contracts",
+    "controlPlane": "Cloudflare Worker: system administration, provider boundary and deployment; no raw provider credentials in agents",
+    "sourceAndPublishing": "git repository and the owner-approved publishing path",
+    "runtimeProjection": "DSH profiles, generated JSON/TS/SQLite/docs/locale and workspace files are derived, digest-bound and replaceable",
+    "secretAuthority": "Watchdog Host services hold credential values and provider execution authority; plans, DB rows, profiles and prompts carry credential references only",
+    "generatedRule": "A DB record revision generates its projections. Stale, hand-edited or missing projections fail closed; there is no second authority.",
+    "changeRule": "Request -> validation -> owner/role policy -> Host/Watchdog receipt -> DB update -> generated projection -> verification"
+  },
+  "planes": [
+    {
+      "planeId": "system",
+      "name": "System — Governance and Administration",
+      "owner": "rt/owner / System Administration",
+      "writeBoundary": "Host and Watchdog only; system role and owner approvals; every privileged mutation is receipted",
+      "includes": [
+        "DSH base and AI OS system bundles",
+        "accounts, principals, roles, permissions, policies and capability registry",
+        "environment profiles, profile manager, system menu and system settings",
+        "app registry and marketplace administration",
+        "resource middleware: LLM models, hosting, domains, databases and file storage",
+        "telemetry, audit and Watchdog supervision",
+        "repository and Cloudflare publishing/administration"
+      ],
+      "installChannel": "system release via owner-approved repository and Host/Watchdog deployment",
+      "overridableByUserOrMarketplace": false,
+      "requiredCapabilities": [
+        "cap/watchdog",
+        "cap/cloudflare-administrator",
+        "cap/velocity-goal-control",
+        "cap/telemetry"
+      ]
+    },
+    {
+      "planeId": "user",
+      "name": "User — Personal Projects",
+      "owner": "account / workspace",
+      "writeBoundary": "The account owner and their delegated project agents; scope limited to the workspace and explicit grants; agents receive scoped copies, not source-directory authority",
+      "includes": [
+        "workspaces, projects, sessions and workspace files",
+        "personal plugins, skills, presets and project-local configuration",
+        "personal app installations and their settings",
+        "personal goals, assignments and handoffs"
+      ],
+      "installChannel": "user installation through the AI OS installer and DSH plugin manager; no automatic system authority",
+      "overridableByUserOrMarketplace": true,
+      "cannot": [
+        "disable, remove or replace required system capabilities",
+        "modify system records or another account's records",
+        "grant itself provider credentials or direct provider authority",
+        "write outside its declared workspace/resource scope"
+      ]
+    },
+    {
+      "planeId": "marketplace",
+      "name": "Marketplace — Licensed Apps",
+      "owner": "publisher / account entitlement",
+      "writeBoundary": "Publisher publishes immutable versions; account installs an entitled version; installation is recorded per account/workspace; system review controls catalog trust and revocation",
+      "includes": [
+        "publisher and app package records",
+        "versioned app manifests, checksums and signatures",
+        "license and entitlement records",
+        "installation, enable/disable, upgrade, rollback and revoke records",
+        "declared capabilities, resources, menus, settings and data namespace"
+      ],
+      "installChannel": "marketplace catalog + Host installer using DSH plugin manager; requires entitlement and capability grant",
+      "overridableByUserOrMarketplace": true,
+      "cannot": [
+        "add or mutate system rows or system profile layers",
+        "run without a valid entitlement and declared capability grants",
+        "read or carry raw provider secrets",
+        "access another account/workspace or an undeclared resource",
+        "change system policies or override governance"
+      ]
+    }
+  ],
+  "invariants": [
+    "Every durable object carries ownerClass, scope/owner IDs, schema version, revision and digest.",
+    "System capabilities are closed over installation: user and marketplace layers may add, but cannot remove, override or bypass a required system capability.",
+    "DB authority: profile, menu, document, app and resource surfaces are generated from DB records; files are never the destination.",
+    "Deny by default: capabilities and resources require an explicit policy/role/entitlement/grant and are resolved in the documented order.",
+    "Secrets stay with Watchdog: no provider token, client secret or credential value is stored in a plan, DB row, profile, repository or agent prompt.",
+    "Provider resources are granted as scoped leases/grants with purpose, quota, expiry and attribution; no ambient provider credentials.",
+    "App installation is an installed record plus a Host execution receipt; user/marketplace code cannot grant itself system authority.",
+    "No parallel UI shell: use DSH's native Conversation, Trajectory, right Sidebar, Settings and Plugin surfaces.",
+    "Every privileged mutation has evidence and a receipt; failures are typed and stop the lap.",
+    "Enforcement remains monitor-only until incident persistence, disposition and independent review exist.",
+    "Unknown is not zero. A missing metric, record or provider response is reported as unknown or blocked."
+  ],
+  "velocity": {
+    "definition": "Goal-level control of movement: the goal declares its capacity cap and target average agent deployment; sessions and assignments must align to that goal; telemetry measures actual concurrent agents over the goal's active window.",
+    "goalFields": [
+      "goalId",
+      "objective",
+      "acceptanceCriteria",
+      "phase",
+      "maxAgents",
+      "targetAverageAgentsDeployed",
+      "targetUtilization",
+      "measurementWindowSeconds",
+      "singleThreadReason",
+      "capacitySourceRef"
+    ],
+    "observedFields": [
+      "runningAgents",
+      "averageAgentsDeployed",
+      "utilization",
+      "window",
+      "sampleCount",
+      "asOf",
+      "source"
+    ],
+    "rules": [
+      "Capacity cap: owner/environment-set maxAgents; the existing Harness reference uses 8.",
+      "Velocity ratio: running_agents / maxAgents; the existing Harness reference uses running_agents / 8 and an initial floor of >= 4/8 (50%) for parallelizable work.",
+      "Average agents deployed is the time-weighted average of actively running seats over the goal's declared measurement window; queued and idle seats do not count.",
+      "The average is derived from telemetry samples, not inferred from board prose, completed tasks or agent lifetime counts.",
+      "A single-threaded or blocked phase is not a failure; it must record singleThreadReason and the true bottleneck.",
+      "Quality gates win. A high ratio is not success; success is validated outcomes at quality.",
+      "The cap is a limit to manage velocity, not an instruction to spawn agents without useful work.",
+      "No numeric goal targets are invented before telemetry exists; the owner approves targets per goal/environment."
+    ],
+    "existingSource": {
+      "path": "/mnt/c/Apps/glaude-gode-v2/docs/governance/VELOCITY.md",
+      "version": "1.0.0",
+      "status": "binding-guidance",
+      "facts": [
+        "Capacity cap: 8 concurrent agents",
+        "Velocity ratio: running_agents / 8",
+        "Initial operating target: >= 4/8 (50%) whenever work is parallelizable",
+        "Measures active running seats, not queued or idle seats",
+        "Quality gates still win"
+      ]
+    },
+    "gap": "The located Harness Velocity document defines capacity, running ratio and target floor; it does not define a goal-level average-agents-deployed field. The owner's direction adds that field; formalize maxAgents, targetAverageAgentsDeployed and averageAgentsDeployed in the goal/telemetry schemas before claiming parity."
+  },
+  "proposedDataModel": {
+    "system": [
+      "principals, accounts, role versions, permissions, capability grants and policies",
+      "environment profiles and immutable profile revisions",
+      "document projections and immutable revisions",
+      "app catalog, app versions, publishers, licenses and entitlements",
+      "resource types, resource instances, grants/leases, quotas and usage",
+      "audit, request/receipt records, telemetry facts and Watchdog incidents"
+    ],
+    "user": [
+      "workspaces, projects, session bindings, workspace file manifests",
+      "user plugin/app installations, settings and personal goals/assignments"
+    ],
+    "marketplace": [
+      "publisher records, signed/versioned app artifacts and release channels",
+      "entitlements/license state, per-account installations, upgrade/revoke records"
+    ],
+    "projections": [
+      "DSH profile composition",
+      "system menu and app menu registries",
+      "workspace documents",
+      "locale and assistive metadata",
+      "tests and generation receipts"
+    ]
+  },
+  "currentAssets": [
+    {
+      "asset": "DSH runtime and profiles",
+      "state": "present",
+      "note": "Native web UI profiles exist; web and dev are configured; dev has session/storage isolation; the live GUI is still the recovery profile."
+    },
+    {
+      "asset": "DB control plane",
+      "state": "partial",
+      "note": "race_team_findings Worker/D1 carries roles, runbooks, findings and assignments in its current deployment; environment-profile and document-projection routes are source-only, not deployed."
+    },
+    {
+      "asset": "environment profiles",
+      "state": "partial",
+      "note": "Schema, generator, base profile and tests exist; active D1 revisions and two declared generated outputs are not complete."
+    },
+    {
+      "asset": "document projections",
+      "state": "partial",
+      "note": "Immutable revision schema, scripts and tests exist; active DB heads and workspace parity are not verified live."
+    },
+    {
+      "asset": "identity, roles and permissions",
+      "state": "partial",
+      "note": "Race Team role/runbook data and Cloudflare account/role parity contracts exist; one unified policy engine and effective-access surface are not deployed."
+    },
+    {
+      "asset": "resource middleware",
+      "state": "partial",
+      "note": "Watchdog Admin request/receipt and provider-adapter boundaries exist, including inventory-only Cloudflare; no unified LLM/hosting/domain/database/file-storage resource registry is live."
+    },
+    {
+      "asset": "profile manager and app template",
+      "state": "missing",
+      "note": "DSH CLI profiles and patches exist, but no DB-driven profile manager or system/user/marketplace app templates are built."
+    },
+    {
+      "asset": "telemetry intelligence",
+      "state": "partial",
+      "note": "Session logs, session projections and Velocity alignment receipts exist; attribution across goals, agents, apps and resources is incomplete."
+    },
+    {
+      "asset": "Watchdog supervision",
+      "state": "partial",
+      "note": "Read-only supervision UI and Watchdog Admin request/receipt contracts exist; enforcement is gated and provider execution is not deployed."
+    },
+    {
+      "asset": "system and app menus",
+      "state": "partial",
+      "note": "Environment-profile menu/intent data and generated registry exist; no DSH client consumes the generated system/app menu model yet."
+    },
+    {
+      "asset": "owner reference screens (AI OS Voice Interface)",
+      "state": "reference-only",
+      "note": "Identity verification, appearance, welcome, visual mode, speaking and chat screens are prior concept references; not part of the core implementation slice."
+    }
+  ],
+  "slices": [
+    {
+      "sliceId": "C0",
+      "name": "DB authority and profile integrity",
+      "status": "in_progress",
+      "dependsOn": [],
+      "scope": [
+        "Complete the current goal: deploy the reviewed Findings Worker and migrations 0012/0013 through Watchdog/Host authority; import and activate the environment profile and document projections; verify the runbook.",
+        "Correct the AI OS baseline document set: authority precedence, current-vs-target wording, document IDs/targets and source-type/generator alignment. Keep the baseline out of D1 until the owner resolves the document identity decision.",
+        "Make profile isolation reset-safe: move dev session/storage roots outside ~/.dsh/profiles/dev; verify web and dev both boot cleanly with one storage-domain row.",
+        "Treat web-recovery-20261214-205317 as temporary recovery only; define web and dev as the canonical profiles.",
+        "No new UI or feature work in this slice."
+      ],
+      "acceptance": [
+        "Live Worker root advertises environment-profile and document-projection routes; import/activate and generation receipts exist.",
+        "Environment profile revision is active at the declared digest; active document heads exist; strict require-active check passes; runbook is active and verified.",
+        "dev and web composed configs each have one storage-domain; no Windows dependency path remains; dev roots are reset-safe; both profiles boot without activation warnings.",
+        "Baseline document issues are resolved or explicitly blocked; no unsupported current-state claim remains.",
+        "pnpm verify passes and an independent reviewer records the result against the plan digest."
+      ],
+      "outOfScope": [
+        "Building user/marketplace UI",
+        "Voice shell and appearance themes",
+        "Production enforcement"
+      ]
+    },
+    {
+      "sliceId": "C1",
+      "name": "Core ownership, identity, roles and policy model",
+      "status": "planned",
+      "dependsOn": ["C0"],
+      "scope": [
+        "Define ownerClass (system/user/marketplace), scope IDs, immutable revisions and schema anchors.",
+        "Define accounts/principals, roles, permissions, capability grants and the policy resolver; include the existing rt/* role vocabulary and Cloudflare group/role parity.",
+        "Define the effective-access contract and deny-by-default resolution order.",
+        "Add reversible schema/migrations, contract tests and audit receipts; no UI."
+      ],
+      "acceptance": [
+        "A system role, account role and user workspace role can be represented without namespace collision.",
+        "Effective-access tests allow declared paths and deny cross-scope or ungranted paths with typed reasons.",
+        "Cloudflare members/groups/Access/tokens/OAuth inventory maps to roles without secret values; drift is a typed finding.",
+        "No system capability can be removed or bypassed by a user overlay."
+      ]
+    },
+    {
+      "sliceId": "C2",
+      "name": "Application manifest, installation, entitlement boundary",
+      "status": "planned",
+      "dependsOn": ["C1"],
+      "scope": [
+        "Define app@1 manifest: id, version, publisher, ownerClass, checksum/signature, DSH compatibility, declared capabilities, resources, menus, settings and data namespace.",
+        "Define app_installation@1: account/workspace, app version, state, grants, licenseRef, data scope and install receipt.",
+        "Use DSH plugin manager as the runtime install primitive through a Host installer service; keep system applications on the system release channel.",
+        "Define license/entitlement as data; full marketplace publication and billing are later slices."
+      ],
+      "acceptance": [
+        "A system app, a user app and a marketplace test app can be represented and installed/disabled with distinct authority.",
+        "Installing or enabling an app creates a DB installation record and Host receipt; rollback restores the prior state.",
+        "User/marketplace apps cannot alter system rows, satisfy missing entitlements or use undeclared capabilities.",
+        "App manifests reject secret fields and require explicit resource declarations."
+      ]
+    },
+    {
+      "sliceId": "C3",
+      "name": "Resource management middleware",
+      "status": "planned",
+      "dependsOn": ["C1", "C2"],
+      "scope": [
+        "Define resource kinds: LLM model, hosting, domain, database and file storage (with provider adapter references).",
+        "Define grants/leases with scope, ownerClass, purpose, quota, expiry and attribution.",
+        "Route provider mutations through Watchdog; read-only inventory and provider evidence are receipts; credential values stay external.",
+        "Start with a narrow vertical: file storage scoped copy plus an LLM model route, then extend to Cloudflare hosting/domain/database operations."
+      ],
+      "acceptance": [
+        "A workspace can request and receive a scoped model or file resource; an ungranted request is denied with a typed reason.",
+        "A provider credential is never returned to an agent or written to a plan/DB row/profile; lease expiry and revoke are tested.",
+        "Usage is attributed to account/workspace/goal/app/resource; a provider receipt records before/after evidence and no secret exposure.",
+        "Resource access and Cloudflare role/group policy agree."
+      ]
+    },
+    {
+      "sliceId": "C4",
+      "name": "Profile manager, environment composition and app template",
+      "status": "planned",
+      "dependsOn": ["C1", "C2", "C3"],
+      "scope": [
+        "Generate DSH profile composition from DB environment/profile records with system base plus user and marketplace overlays under policy.",
+        "Build the profile manager lifecycle: create, clone, activate, restore, archive and inspect. Session/storage roots are outside profile directories.",
+        "Create the app template: a DSH bundle scaffold derived from app@1 with manifest, locale/icon, README, host/client entry, tests, permissions and declared resources.",
+        "Keep web and dev as canonical profiles; profile names and generator inputs are recorded."
+      ],
+      "acceptance": [
+        "A generated profile composes exactly the expected system, user and app rows; generated config has a stable digest.",
+        "System rows remain locked when user/marketplace overlays are applied.",
+        "An app template passes DSH/plugin verification and can be installed through the Host installer.",
+        "Profile reset does not destroy isolated session/storage data."
+      ]
+    },
+    {
+      "sliceId": "C5",
+      "name": "Telemetry intelligence and Watchdog supervision",
+      "status": "planned",
+      "dependsOn": ["C1", "C3", "C4"],
+      "scope": [
+        "Define the telemetry event model and attribution: principal, workspace, goal, session, role, app, resource, provider and cost/usage.",
+        "Implement goal-integrated velocity: maxAgents, targetAverageAgentsDeployed, runningAgents, averageAgentsDeployed, utilization and measurement windows.",
+        "Expose telemetry queries and derived signals for cost per validated outcome and capacity use; no invented baselines.",
+        "Define Watchdog monitor checks for profile drift, role/provider parity, app install state, resource grants and velocity-goal alignment; keep enforcement gated."
+      ],
+      "acceptance": [
+        "A real profile/resource/app flow produces attributable telemetry and a queryable velocity receipt.",
+        "A user can see whether a goal is parallelizable, its maxAgents, observed averageAgentsDeployed, and any single-thread reason.",
+        "Watchdog detects one deliberate drift and returns a monitor-only incident with a receipt; no silent repair occurs.",
+        "Unknowns are explicit and no metric without telemetry is presented as measured."
+      ]
+    },
+    {
+      "sliceId": "C6",
+      "name": "System and app menu surfaces",
+      "status": "planned",
+      "dependsOn": ["C1", "C2", "C4", "C5"],
+      "scope": [
+        "Consume DB-generated environment profile menu/intent/route/view/action data in native DSH surfaces.",
+        "Render System and App menus with distinct ownership, enabled state and capability/entitlement checks.",
+        "Add profile manager, system status and app management surfaces where native DSH surfaces do not already exist.",
+        "Treat the uploaded AI OS Voice Interface screens as later optional shells; do not build voice, animated backgrounds or a new shell in the core."
+      ],
+      "acceptance": [
+        "Native DSH renders system and app menu groups from generated records; no left-sidebar clone or parallel app is introduced.",
+        "An action appears only when its capability, role, installation and entitlement checks pass.",
+        "Settings/profile actions round-trip through DB authority and produce verified projections.",
+        "Render/design checks pass in light and dark themes."
+      ]
+    },
+    {
+      "sliceId": "C7",
+      "name": "Marketplace licensing and publishing",
+      "status": "planned",
+      "dependsOn": ["C2", "C3", "C4", "C6"],
+      "scope": [
+        "Implement publisher records, release versions/channels, signatures and catalog review.",
+        "Implement entitlement/license issuance and revocation, per-account installation, upgrade and rollback.",
+        "Publish through the repository/Cloudflare administration path and record every deployment/receipt.",
+        "Billing/payment processing is an owner decision and not part of this slice unless explicitly added."
+      ],
+      "acceptance": [
+        "A test app can be published, licensed to an account, installed, upgraded and revoked with auditable records.",
+        "A revoked or unentitled app cannot be activated.",
+        "Marketplace apps never gain system-layer authority or undeclared resource access.",
+        "Every publish/install/upgrade/revoke has a receipt and failing checks stop the process."
+      ]
+    }
+  ],
+  "nonGoals": [
+    "Voice-first shell, animated sky backgrounds, appearance themes and visual-mode screens from the reference images.",
+    "A parallel main panel, left-sidebar app or non-DSH desktop shell.",
+    "Payment/billing implementation and public storefront design before the licensing model is agreed.",
+    "Autonomous incident enforcement before incident persistence, disposition and independent review.",
+    "External web/market research before the repository/library gate identifies a specific gap.",
+    "Secrets in plans, DB rows, configurations, workspace files or agent prompts."
+  ],
+  "ownerDecisions": [
+    {
+      "id": "D1",
+      "decision": "Document projection identity: keep the Race Team root documents and give the AI OS baseline separate document IDs/targets under docs/ai-os, or replace the root projections?",
+      "recommended": "Give the AI OS baseline separate IDs/targets and update the registry; do not silently reuse root document IDs with different source types and targets."
+    },
+    {
+      "id": "D2",
+      "decision": "Canonical profiles: confirm web and dev as the two supported profiles and retire web-recovery-* after web boot verification.",
+      "recommended": "Yes; place dev session/storage data outside the profile directory."
+    },
+    {
+      "id": "D3",
+      "decision": "System release channel: should system bundles only ship through the repository/Cloudflare release path, with marketplace limited to licensed apps?",
+      "recommended": "Yes. System updates are owner-approved releases; marketplace is for licensed apps."
+    },
+    {
+      "id": "D4",
+      "decision": "First resource vertical: file storage and LLM model route first, then hosting/domain/database; confirm or reorder.",
+      "recommended": "File storage scoped copy and LLM model route first because they are needed for every workspace and are already closest to the current resource work."
+    },
+    {
+      "id": "D5",
+      "decision": "Velocity target policy: formalize maxAgents and averageAgentsDeployed on the goal and approve initial defaults per environment.",
+      "recommended": "Use the existing 8-agent cap and >=4/8 target floor as the initial advisory baseline; make target average configurable per goal/environment; never enforce without telemetry."
+    },
+    {
+      "id": "D6",
+      "decision": "Focus record: replace the current memory-repair focus with the AI OS core plan when the owner approves this plan.",
+      "recommended": "Record a focus shift only after peer review and owner acceptance; preserve the previous focus in shifts.jsonl."
+    }
+  ],
+  "velocityEvidence": [
+    "/mnt/c/Apps/glaude-gode-v2/docs/governance/VELOCITY.md",
+    "/mnt/c/Apps/glaude-gode-v2/AGENTS.md",
+    "/mnt/c/Apps/glaude-gode-v2/scripts/velocity-meter.mjs"
+  ],
+  "referenceScreens": [
+    {"sha256": "c869abc20f0308b1c8fa2b20748d91572d3b9e656948eb6011fe836442e7a7c3", "label": "Identity verification / access code", "use": "deferred UI reference"},
+    {"sha256": "e8c7133cb3f41713f9986328e53e7188c217bca3430b8376bcc29e9082c8f42a", "label": "Appearance settings", "use": "deferred UI reference"},
+    {"sha256": "38ef9bd04772caa3c64938aac5f51f6c774cc950868a2a0ed23a38e1b92de6ab", "label": "Appearance settings alternate", "use": "deferred UI reference"},
+    {"sha256": "5ae43d3bbc66c6dca0953b8da96693c868841da9ab203f1654f918349ea55feb", "label": "Welcome / operator entry", "use": "deferred UI reference"},
+    {"sha256": "918da39b2116cc07d55e52f16ae982ddd3ce3edc6faccff176959b9a4e5a34c5", "label": "Visual mode", "use": "deferred UI reference"},
+    {"sha256": "cf440e3d3792e060c0be227ca37c82b0c72fe856a5d63e0e20952af4fad7f4fe", "label": "Speaking / voice response", "use": "deferred UI reference"},
+    {"sha256": "f906b26f6a2bc8e312b942f6c07d5a8997e36603209782b045bc09c539f17cfd", "label": "Chat / transcript surface", "use": "deferred UI reference"}
+  ],
+  "peerReview": {
+    "required": true,
+    "status": "pending",
+    "author": "rt/lead",
+    "reviewer": "independent",
+    "rule": "Author and reviewer differ; verdict is approve, return, escalate or block against the plan digest; no self-approval."
+  }
+}
