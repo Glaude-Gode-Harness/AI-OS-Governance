@@ -35,6 +35,32 @@
   in the OAuth scope list. The current connection does have Workers scripts
   read/edit/write and D1 read/write.
 
+## 2b. Owner decision (2026-12-15) and the blocker found
+
+**Owner choice:** move the apex `glaudegode.com` into the **GlaudGode (Governance)**
+account and use **`agent@glaudegode.com`** (subaddressing `agent+<instance>@glaudegode.com`).
+
+Verified facts that block an immediate move:
+
+- `glaudegode.com` is **registered with Cloudflare, Inc.** (RDAP: registrar IANA 1910,
+  created `2026-12-07T15:12:25Z`, status `client transfer prohibited`,
+  `delegationSigned: false`). It is a Cloudflare Registrar domain, not an external
+  registration.
+- Cloudflare's inter-account Registrar move is a **manual dashboard workflow**, not an
+  API: add the domain as a website to the gaining account and select a plan, turn DNSSEC
+  off (already off), submit the move under **Manage Domain → Configuration**, then the
+  gaining account approves **within 5 days**. The domain must have been registered more
+  than 10 days — `glaudegode.com` becomes eligible at **2026-12-17T15:12Z**.
+- The move loses the zone's configuration and settings (DNS records, rules, certificates);
+  Cloudflare recommends exporting DNS records and re-importing, and reissuing
+  certificates. The current zone is on a Pro Website plan and is active.
+- The current Cloudflare MCP OAuth connection lacks the email scopes
+  (`zone-settings.read/write`, `email-routing-rule.read/write`,
+  `email-sending.read/write`, `dns.read/write`, and `zone.write` for zone changes).
+  Email Routing settings returned 403 (`zone-settings.read`) on all zones.
+
+No DNS, Email Routing or Worker email change has been made yet.
+
 ## 3. Decisions needed before configuring
 
 1. **Address and domain** — a proposal: `agent@glaudegode.com` (governance brand) with
