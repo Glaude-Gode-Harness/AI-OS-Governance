@@ -217,9 +217,12 @@ Rules:
   source/publishing plane; files are projections.
 - Unknown is not zero: account ownership of the existing Worker/D1 is recorded as
   **open** until credentials exist to verify it.
-- Watchdog/System Admin email is not set up yet: zones are in the user account and the
-  Cloudflare MCP OAuth connection lacks Email Routing scopes; see
-  `integrations/WATCHDOG-EMAIL.md` for choices and the setup plan.
+- Watchdog/System Admin email (2026-12-15): inbound `agent@agents.glaudegode.com` is
+  configured with Email Routing subdomain `agents.glaudegode.com`, rule id
+  `e0aa7bbb3c1047eeb020f570fc772544` and Worker `watchdog-email`; outbound Email Sending is
+  pending (`email.sending_disabled`). Temporary separation exception: Worker and D1
+  `watchdog-email` `863de5d0…` are in the user account; the `glaudegode.com` apex and its
+  Google Workspace MX were not changed. See `integrations/WATCHDOG-EMAIL.md`.
 
 ## 5. Open items for owner decision
 

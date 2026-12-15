@@ -1,6 +1,6 @@
 # Watchdog / System Admin email — Cloudflare Email Routing plan
 
-**Status:** captured 2026-12-15; **not configured yet** (owner decision + OAuth scope extension needed).  
+**Status (2026-12-15):** **inbound configured** for `agent@agents.glaudegode.com` (Email Routing subdomain + Worker `watchdog-email` + D1 `watchdog-email`); **outbound pending** — Cloudflare Email Sending returns `email.sending_disabled`. Temporary separation exception: Worker/D1 are in the user account while `glaudegode.com` remains there; apex Google Workspace MX is untouched.  
 **Source of the requirement:** owner direction + Cloudflare Email Routing / Email Service facts provided 2026-12-15.
 
 ## 1. What Cloudflare provides (and does not)
@@ -131,3 +131,47 @@ Remaining feasible paths:
 Owner chooses the address/domain and account arrangement; then extend OAuth scopes,
 inspect Email Routing state, enable routing, deploy the Worker and add the `send_email`
 binding, and verify with an inbound test message.
+
+
+## 6. Implementation state (2026-12-15)
+
+### Address
+- **`agent@agents.glaudegode.com`**; subaddressing **`agent+<instance>@agents.glaudegode.com`**.
+- `agent@glaudegode.com` (apex) is **not** configured: the apex has Google Workspace MX
+  (`aspmx.l.google.com` etc.) and Google SPF. Enabling apex Email Routing would require
+  replacing those records; that was not done.
+
+### Inbound (live)
+- Cloudflare Email Routing is enabled on the `glaudegode.com` zone; the **subdomain**
+  `agents.glaudegode.com` is enabled (`POST /zones/{zone}/email/routing/dns` with
+  `{"name":"agents.glaudegode.com"}`), id `82f9c2d42183400a9b24e027529e8cee`, status
+  `ready`; `support_subaddress = true`.
+- Routing rule `e0aa7bbb3c1047eeb020f570fc772544` — literal to
+  `agent@agents.glaudegode.com` → action `worker: watchdog-email`, enabled.
+  The catch-all rule remains disabled/drop.
+- Worker **`watchdog-email`** deployed in `Jason@hetibank.com's Account` (tag
+  `2814b843b0314772b89115e4c67ecfbe`, handlers `["email"]`), with bindings:
+  - `DB` → D1 **`watchdog-email`** `863de5d0-50b8-402f-a873-1e1066b63d54` (table `messages`);
+  - `EMAIL` → `send_email` binding.
+- Worker validates `Authentication-Results` for `dmarc=pass` or `spf=pass`, rejects other
+  recipients, resolves `+instance`, and stores message metadata + first 64 KiB of raw text
+  in D1.
+- Apex zone Email Routing status is `misconfigured` only because of the existing Google
+  Workspace MX/SPF (`mx.foreign` / `spf.foreign`); the subdomain is `ready`. Apex mail was
+  not changed.
+
+### Outbound (pending)
+- Sending subdomain `agents.glaudegode.com` was created/onboarded; DNS status `ready`
+  (MX on `cf-bounce.agents…`, SPF, DKIM `cf-bounce`, DMARC `p=reject`).
+- Sending test via `POST /accounts/{account}/email/sending/send` returned HTTP 403
+  `10203 email.sending.error.email.sending_disabled` — Email Sending is disabled for the
+  zone/account. Enable Email Sending in the Cloudflare dashboard (Compute & AI → Email
+  Service → Email Sending → Onboard/enable) or confirm the plan entitlement; the Worker's
+  `send_email` binding is already in place.
+- The Worker has the email gateway only; no automatic reply path is exposed yet.
+
+### Verification still needed
+- Send a real message from an external mailbox to `agent@agents.glaudegode.com` (or
+  `agent+test@...`); then read the `watchdog-email` D1 `messages` table to confirm the
+  inbound Worker stored it. Until then inbound routing is configured but not observed with
+  a live message.
