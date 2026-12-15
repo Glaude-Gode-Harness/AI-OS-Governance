@@ -156,22 +156,31 @@ binding, and verify with an inbound test message.
 - Worker validates `Authentication-Results` for `dmarc=pass` or `spf=pass`, rejects other
   recipients, resolves `+instance`, and stores message metadata + first 64 KiB of raw text
   in D1.
-- Apex zone Email Routing status is `misconfigured` only because of the existing Google
-  Workspace MX/SPF (`mx.foreign` / `spf.foreign`); the subdomain is `ready`. Apex mail was
-  not changed.
+- The `glaudegode.com` **zone itself is active**. What reports `misconfigured` is
+  **Email Routing's own settings status** for the zone, because of the existing apex
+  Google Workspace MX/SPF (`mx.foreign` / `spf.foreign`). The subdomain `agents.glaudegode.com`
+  is `ready`. Apex records were not changed.
 
 ### Outbound (pending)
 - Sending subdomain `agents.glaudegode.com` was created/onboarded; DNS status `ready`
   (MX on `cf-bounce.agents…`, SPF, DKIM `cf-bounce`, DMARC `p=reject`).
-- Sending test via `POST /accounts/{account}/email/sending/send` returned HTTP 403
-  `10203 email.sending.error.email.sending_disabled` — Email Sending is disabled for the
-  zone/account. Enable Email Sending in the Cloudflare dashboard (Compute & AI → Email
-  Service → Email Sending → Onboard/enable) or confirm the plan entitlement; the Worker's
-  `send_email` binding is already in place.
+- The account has `email.sending.enabled = true` (checked by the verification pass), so
+  this is **not a plan/entitlement gap**. A test send via
+  `POST /accounts/{account}/email/sending/send` still returned HTTP 403 `10203
+  email.sending.error.email.sending_disabled`: Email Sending has not been switched on for
+  the zone/sending subdomain (or the subdomain is not yet verified). Enable Email Sending
+  in the dashboard (Compute & AI → Email Service → Email Sending) and re-check the sending
+  subdomain DNS status; the Worker's `send_email` binding is already in place.
 - The Worker has the email gateway only; no automatic reply path is exposed yet.
 
-### Verification still needed
-- Send a real message from an external mailbox to `agent@agents.glaudegode.com` (or
-  `agent+test@...`); then read the `watchdog-email` D1 `messages` table to confirm the
-  inbound Worker stored it. Until then inbound routing is configured but not observed with
-  a live message.
+### Inbound verification (passed 2026-12-15)
+- Test message received and stored: row `39342bb6-f61d-4078-baa9-7cca31d6fc80`,
+  message-id `<CAMYL4oX85qSSisdgRq62qWmm=aHj_3b8TdfcXNcPGC6aiA=bKg@mail.gmail.com>`,
+  instance **`test1`**, from `jason@proximitycapital.us`, to
+  `agent+test1@agents.glaudegode.com`, subject `Test`, **dmarc=pass, spf=pass**,
+  `raw_size=9039`, `received_at=2026-12-15T11:42:53.107Z`.
+- This exercises the full path: Gmail → Cloudflare Email Routing subdomain → routing rule
+  → Worker `watchdog-email` → D1 `messages`, including the `+test1` subaddress.
+- Confirmed with the expanded-scope MCP connection: rule `e0aa7bbb…` enabled and targeting
+  `watchdog-email`, `support_subaddress=true`, subdomain `agents.glaudegode.com` `ready`,
+  sending subdomain enabled (`82f9c2d4…`).
