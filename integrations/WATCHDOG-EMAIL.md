@@ -1,6 +1,6 @@
 # Watchdog / System Admin email — Cloudflare Email Routing plan
 
-**Status (2026-12-15):** **inbound configured** for `agent@agents.glaudegode.com` (Email Routing subdomain + Worker `watchdog-email` + D1 `watchdog-email`); **outbound pending** — Cloudflare Email Sending returns `email.sending_disabled`. Temporary separation exception: Worker/D1 are in the user account while `glaudegode.com` remains there; apex Google Workspace MX is untouched.  
+**Status (2026-12-15):** **inbound and outbound verified** for `agent@agents.glaudegode.com` (Email Routing subdomain + Worker `watchdog-email` + D1 `watchdog-email`; Email Sending works via the Cloudflare MCP OAuth connection and via the host `CLOUDFLARE_SENDING_TOKEN` credential ref). Temporary separation exception: Worker/D1 are in the user account while `glaudegode.com` remains there; apex Google Workspace MX is untouched.  
 **Source of the requirement:** owner direction + Cloudflare Email Routing / Email Service facts provided 2026-12-15.
 
 ## 1. What Cloudflare provides (and does not)

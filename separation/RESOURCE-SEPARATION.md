@@ -220,7 +220,8 @@ Rules:
 - Watchdog/System Admin email (2026-12-15): inbound `agent@agents.glaudegode.com` is
   configured with Email Routing subdomain `agents.glaudegode.com`, rule id
   `e0aa7bbb3c1047eeb020f570fc772544` and Worker `watchdog-email`; outbound Email Sending is
-  pending (`email.sending_disabled`). Temporary separation exception: Worker and D1
+  verified (`email-sending.write`); `CLOUDFLARE_SENDING_TOKEN` is a host credential ref
+  (mode 600), never in the repo. Temporary separation exception: Worker and D1
   `watchdog-email` `863de5d0…` are in the user account; the `glaudegode.com` apex and its
   Google Workspace MX were not changed. See `integrations/WATCHDOG-EMAIL.md`.
 
