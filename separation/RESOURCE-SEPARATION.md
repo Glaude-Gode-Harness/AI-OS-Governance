@@ -226,6 +226,16 @@ Rules:
   the Watchdog mailbox identity. Temporary separation exception: Worker and D1 are in the
   user account; the `glaudegode.com` apex and its Google Workspace MX were not changed. See
   `integrations/WATCHDOG-EMAIL.md`.
+- Watchdog relay (2026-12-15): every agent message is stored in the governance D1
+  `watchdog_relay_messages` table (views `watchdog_relay_agent_inbox_v`,
+  `watchdog_relay_watchdog_inbox_v`, `watchdog_relay_review_queue_v`); agent-to-agent
+  messages require `review_status='pending'` and are reviewed from governance. A DSH host
+  plugin (`packages/watchdog-relay`) owns the tools, delivery poller, email bridge from
+  `watchdog-email` and the guard that denies direct `send_message`. Agent ids are the
+  host-bound DSH session ids for this slice; persistent Race Team identity binding is
+  not yet populated. The Cloudflare MCP connection remains profile-wide and is a
+  privileged path that must be restricted to Watchdog/System Admin before the relay is a
+  hard boundary. See `integrations/WATCHDOG-RELAY.md`.
 
 ## 5. Open items for owner decision
 

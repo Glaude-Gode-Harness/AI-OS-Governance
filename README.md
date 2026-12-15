@@ -52,7 +52,7 @@ The comparison, including gaps and dispositions, is in
 | `db/0019_governance_stage_results_guards.sql` + `db/selftests/` | orphan project guard triggers, append-only `governance_stage_results_history`, project-delete guard, D1 gate self-test fixture | deployed to governance D1 |
 | `scripts/print-governance.mjs` | prints governance documents (AGENTS.md, DESIGN.md, ...) from the DB with numbered rules, classification and why | active |
 | `integrations/CLOUDFLARE-MCP-CONNECTION.md` | Cloudflare API MCP connection: OAuth, scopes, verified D1 read/write, governance boundary | active (agent-facing; receipt seam pending) |
-| `integrations/WATCHDOG-RELAY.md` | per-agent Watchdog relay: identity binding, inbox/outbox, no agent-to-agent, email ingress design | design — not implemented |
+| `integrations/WATCHDOG-RELAY.md` | per-agent Watchdog relay: host-bound ids, per-agent inbox, governance-stored messages, Watchdog review, email ingress, direct-message guard | implemented and verified 2026-12-15 |
 | `integrations/WATCHDOG-EMAIL.md` | Watchdog / System Admin email: inbound `agent@agents.glaudegode.com` via Email Routing subdomain + Worker + D1; outbound via Email Sending | inbound and outbound verified |
 | `deploy/CLOUDFLARE-GOVERNANCE-DEPLOY-PLAN.md` | Cloudflare governance deploy plan | not executed |
 | `integrations/WATCHDOG-CAPABILITY-WORKFLOW.md` | 23-question capability, runbook, request/receipt workflow | draft |

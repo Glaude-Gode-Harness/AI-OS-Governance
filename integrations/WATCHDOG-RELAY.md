@@ -1,86 +1,147 @@
-# Watchdog relay — per-agent inbox and messaging boundary
+# Watchdog relay — per-agent inbox and review
 
-**Status:** requirement captured 2026-12-15; design proposed, **not implemented**.  
-**Owner requirement:** each agent has its own ID; all communication routes through a Watchdog relay; agents can no longer communicate directly with each other.
+**Status:** implemented and verified 2026-12-15.  
+**Owner requirement:** each agent has its own ID; all communication routes through a Watchdog relay stored in governance; the Watchdog can review agent-to-agent messages to prevent cheating and other abuse; the relay volume is expected to be small.
 
-## 1. Current state (verified)
+## 1. What ships
 
-- **Persistent agent identities exist in the old findings DB** (`race-team-findings`
-  `db45ec95…`, user account): 7 agents — `agent-lead-01`, `agent-planner-01`,
-  `agent-researcher-01`, `agent-reviewer-01`, `agent-worker-01`, `agent-coach-01`,
-  `agent-supervisor-01` — plus 2 company-board messages.
-- The **new governance D1** (`fdfa0143…`) currently has 0 agents and 0 messages.
-- The `messages` table is a **company board**, not an inbox: channel + scope
-  (`public/role/panel/private`), an `author_agent_id` supplied by the caller, and no
-  recipient, delivery state or read receipt. `post_company_message` trusts the caller's
-  `authorAgentId`; it is not an authenticated per-agent relay.
-- DSH agents are identified by their session id (`exec.agent.id` = SessionId). DSH also
-  provides direct agent-to-agent messaging (`send_message` / agent inbox). That is a
-  **direct path** that must be disabled or encapsulated for relay-controlled agents.
-- **Inbound email:** the `watchdog-email` Worker stores messages in D1
-  (`watchdog-email.messages`) keyed by raw `instance` from
-  `agent+<instance>@agents.glaudegode.com`. There is no agent identity validation, no
-  recipient inbox and no delivery to a running agent. Today only the
-  Watchdog/System Admin session can read the rows through the Cloudflare MCP connection
-  (and the test rows `test1`, `sendtest`, `oauthcheck` are in that table).
+- **Governance D1 migration** `0020_watchdog_relay.sql` (migration `0021` adds the source
+  uniqueness index) creates:
+  - `watchdog_relay_agents` — one host-bound relay agent id, label, parent label and
+    optional persistent Race Team agent id per agent.
+  - `watchdog_relay_addresses` — optional address map (email address → relay agent id).
+  - `watchdog_relay_messages` — every relay message, with sender/recipient kinds,
+    source, status, review fields and metadata.
+  - `watchdog_relay_message_events` — append-only audit of message creation and
+    status/review changes.
+  - views: `watchdog_relay_agent_inbox_v`, `watchdog_relay_watchdog_inbox_v`,
+    `watchdog_relay_review_queue_v`.
+- **DSH plugin** `@local/dsh-watchdog-relay`
+  (`packages/watchdog-relay` in `dev-interface`) registers the relay tools, the pollers,
+  the email bridge and the direct-messaging guard. It reads/writes the governance D1 using
+  the host `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` credential refs.
+- **Agent tools:**
+  - `watchdog_relay_identity` — returns the calling agent's host-bound `agentId`
+    (DSH agent/session id), label and personal email address
+    `agent+<agentId>@agents.glaudegode.com`. Agents never pass a sender id.
+  - `watchdog_relay_directory` — lists live agents with relay ids/labels and registered
+    agents currently offline.
+  - `watchdog_relay_send` — sends to another agent id/name or to `"watchdog"`. The
+    caller is resolved by the host. Agent-to-agent rows are stored with
+    `review_status='pending'`; agent-to-watchdog rows are `not_required`.
+  - `watchdog_relay_inbox` — returns messages addressed to the calling agent only; the
+    recipient id is derived from the host, never from the caller. `includeDelivered`
+    and `markRead` are optional.
+- **Guard:** the plugin denies the built-in DSH direct `send_message` tool with a reason
+  pointing to the relay tools. This closes the normal agent-to-agent tool path.
 
-So the honest answer to "how do agents receive messages from the watchdog when they come
-in" is: **they do not yet**. The message sits in the Watchdog's mailbox D1; no agent
-inbox exists.
+## 2. How agents receive messages
 
-## 2. Proposed model
+### Agent ↔ agent through the relay
+1. Agent A calls `watchdog_relay_send` with agent B's id or name (or `watchdog`).
+2. The plugin inserts a `watchdog_relay_messages` row in governance. Agent→agent rows
+   must have `review_status='pending'` (DB trigger).
+3. Relay poller (default every 5s) delivers queued agent-addressed messages:
+   - live agent → DSH inbox (`send` at next step while running, otherwise `followup`);
+   - offline continuable subagent → resumed through a live tree root via
+     `subagents.sendMessage`;
+   - a root session with no live tree root stays `queued` until it is live again.
+4. The recipient sees a user message that starts `[Watchdog relay <id>]` and includes the
+   sender, subject, review status and body.
+5. `watchdog_relay_inbox` returns queued messages by default and marks them delivered
+   (or read with `markRead`); delivered history is available with `includeDelivered`.
 
-### Identity
-- Use the persistent Race Team agent ID (`agents.id`, e.g. `agent-researcher-01`) as the
-  agent's mailbox ID. The Watchdog **host** binds a DSH session (`SessionId`) to the agent ID
-  at registration; relay tools derive the sender from that host binding, never from a
-  caller-supplied field. This is what prevents spoofing and stops agents from addressing
-  each other freely.
-- If the owner prefers the DSH session id itself as the agent ID, the binding table is
-  unnecessary, but the ID is a stint rather than a lifetime identity.
+### Email to an agent from the Watchdog mail path
+1. Mail to `agent@agents.glaudegode.com` or
+   `agent+<instance>@agents.glaudegode.com` arrives at the `watchdog-email` Worker and is
+   stored in the user-account D1 `watchdog-email.messages`.
+2. The relay's email poller (default every 10s) reads that mailbox. It de-duplicates with
+   the `source='email'` + `source_ref=<email row id>` unique index and inserts one relay
+   message per email.
+3. Routing: an address map in `watchdog_relay_addresses` (channel `email`) wins; otherwise
+   if `instance` matches an active relay agent id, the email is addressed to that agent;
+   otherwise it goes to the **Watchdog triage inbox** (`recipient_kind='watchdog'`), never
+   silently dropped.
+4. The relay poller delivers agent-addressed email by the same path as agent messages.
+   Each agent's own address is returned by `watchdog_relay_identity` as
+   `agent+<agentId>@agents.glaudegode.com` — the session id is the subaddress instance.
+5. The Watchdog inbox and the review queue are read from the governance DB views. The
+   Watchdog/System Admin can also insert a watch-dog-sourced relay message (`sender_kind =
+   'watchdog'`) to route an email to an agent.
 
-### Addresses
-- `watchdog_agent_addresses` (or equivalent): `agent_id`, `email_instance` (unique),
-  `status`, timestamps. `agent+<instance>@agents.glaudegode.com` maps to one agent ID;
-  unknown instance → Watchdog triage (never a silent drop or guess).
-- Default `agent@agents.glaudegode.com` (no +instance) maps to the Watchdog/System Admin
-  triage inbox unless an owner decision says otherwise.
+## 3. Watchdog review (governance DB)
 
-### Relay records
-- `watchdog_relay_messages`: message id, thread id, sender kind (`agent` | `watchdog` |
-  `external`), sender agent id, recipient kind (`agent` | `watchdog`), recipient agent id,
-  source (`session` | `email` | `owner`), source ref (e.g. email message-id), subject/body
-  or content ref, status (`queued` | `delivered` | `read` | `blocked` | `dropped`),
-  timestamps, metadata. Secrets never in a row.
-- Constraints/triggers enforce the boundary: **no agent→agent rows**. Agents may send only
-  to the Watchdog; the Watchdog is the only sender to an agent. All rows are auditable.
+All relay rows are in the governance D1 candidate `fdfa0143-9dff-4868-b8aa-b65d7da51023`.
+The Watchdog can review with the Cloudflare MCP connection:
 
-### Flow for inbound email
-1. `watchdog-email` Worker receives mail and writes it (source `email`).
-2. The Watchdog ingests the Worker mailbox, resolves `+instance` through the address map,
-   and creates a relay message to the agent (or to Watchdog triage when unresolved).
-3. Delivery: the Watchdog either **pushes** the message into the live agent's DSH inbox
-   (by host binding to session) or the agent **pulls** its own inbox through the relay
-   tool. If the agent is offline, the message stays `queued` until it resumes.
-4. Agent reads only messages addressed to its own ID; read receipts recorded. Agent
-   replies go to the Watchdog, not to another agent.
+```sql
+-- Agent-to-agent traffic awaiting review
+SELECT * FROM watchdog_relay_review_queue_v ORDER BY created_at;
 
-### Isolation / enforcement
-- Agents have no direct agent-to-agent send tool for relay-controlled roles. The DSH
-  `send_message` path and the company-board bypass are disabled for those agents or routed
-  through the relay.
-- Relay tools: agent → `relay_send` (watchdog only), `relay_inbox` (own ID only),
-  `relay_identity`. Watchdog-only route/send tools are host-bound/allowlisted.
-- The relay is the only communication surface; every delivery has a record and receipt.
+-- Anything addressed to the Watchdog (agent escalations + triage email)
+SELECT * FROM watchdog_relay_watchdog_inbox_v ORDER BY created_at DESC;
 
-## 3. Open decisions
+-- Complete message history and audit
+SELECT * FROM watchdog_relay_messages ORDER BY created_at DESC;
+SELECT * FROM watchdog_relay_message_events ORDER BY id DESC;
+```
 
-1. **Agent ID basis:** persistent `agents.id` (recommended; lifetime identity, host binds
-   session) vs DSH session id (simpler; stint-scoped).
-2. **Agent-to-agent policy:** strictly Watchdog ↔ agent only (recommended for "cannot
-   communicate together anymore"), or relay-mediated agent→agent with relay filtering.
-3. **Delivery mode:** push into live agent sessions + durable queue (recommended), pull-only
-   inbox, or owner-facing only.
-4. **Email ingress:** Watchdog host polling the `watchdog-email` D1 over the Cloudflare MCP
-   path vs moving the Worker to the governance account and posting to a relay endpoint.
-5. Whether to retire the company-board `messages` path or keep it as announcements only.
+A review disposition is recorded in the same row and must name the reviewer and time
+(trigger enforced):
+
+```sql
+UPDATE watchdog_relay_messages
+   SET review_status = 'cleared', reviewed_by = 'watchdog', reviewed_at = '...',
+       review_note = '...'
+ WHERE id = '<relay id>' AND review_status = 'pending';
+```
+
+Allowed review statuses: `pending`, `cleared`, `flagged`, `blocked`; non-agent traffic is
+`not_required`. The review queue excludes cleared/flagged/blocked rows. The audit table
+records created/updated events and their actor.
+
+## 4. Verified 2026-12-15
+
+- `watchdog_relay_identity` returned `session-24260844-281a-4100-812e-fb7a0f21b883`
+  (`lead`) and a personal email address.
+- Agent → Watchdog self-test: `relay_4b679569-fa05-404f-b542-7bfb436402ed`
+  (`review_status=not_required`, stored in governance; visible in the Watchdog inbox).
+- Agent → agent end-to-end: `relay_c354dd0a-faf8-4bfe-9b03-b503aab01a29` from lead to
+  `relay-probe` (`76a97e5d-839c-46d6-aabb-ad11b42aadbe`), delivered; the subagent received
+  the relay user message and replied via `watchdog_relay_send` with
+  `relay_50d4ac5c-9f5c-4747-8a76-91df29c2d9d7` to Watchdog.
+- Direct `send_message` was denied by the guard with the relay guidance message.
+- Email → relay → agent: OAuth send to
+  `agent+76a97e5d-839c-46d6-aabb-ad11b42aadbe@agents.glaudegode.com` arrived in the
+  Worker D1, was ingested as `relay_email_aa513a2c-e5e6-4e01-8591-ba54a337eab7`, and was
+  delivered at `2026-12-15T12:06:17Z`; the subagent acknowledged it and replied to
+  Watchdog with `relay_62f125e1-01c9-41cf-9673-a3a19691c62f`.
+- Three earlier test emails (`test1`, `sendtest`, `oauthcheck`) were ingested into the
+  Watchdog triage inbox (no agent subaddress match), not dropped.
+- Watchdog review test: `relay_c354…` was updated to `review_status='cleared'` with
+  `reviewed_by='watchdog-selftest'`; the review queue returned 0 pending and the audit
+  events recorded created + updated rows.
+
+## 5. Controls and known limits
+
+- **Agent id is the host-bound DSH agent/session id** for this slice. It is unique and
+  host-resolved (an agent cannot supply someone else's id). The schema has
+  `watchdog_relay_agents.persistent_agent_id` for a later binding to Race Team lifetime
+  identities; that binding is not yet populated.
+- **Review is currently done from the governance DB via the Cloudflare MCP connection.**
+  There is no separate Watchdog review tool yet; the Watchdog/System Admin role and a
+  dedicated Watchdog identity still need to be wired. The Cloudflare MCP connection is
+  currently profile-wide, so a privileged agent could still query/mutate governance D1 if
+  it is not restricted to Watchdog; closing that broad provider path is required before
+  the relay is a hard security boundary.
+- **Direct `send_message` is guarded, not unregistered:** other direct channels (raw
+  Cloudflare MCP access, filesystem, subagent prompts) are not part of the relay and
+  must be controlled by role/tool permissions.
+- Offline **root** sessions (not owned by a live subagent tree root) remain queued until
+  live; offline continuable subagents can be resumed through a live root.
+- Email routing is currently a host-side bridge over the user-account
+  `watchdog-email` D1 (temporary account-separation exception while the apex move is
+  pending). The Worker still stores raw mail; this relay stores a 20k-char excerpt of the
+  raw text, not a parsed plaintext body.
+- Test messages remain in the governance relay tables with self-test subjects; they can be
+  archived/cleaned later without changing the design.
