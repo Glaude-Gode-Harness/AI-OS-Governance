@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "watchdog_admin_receipt@1",
+  "title": "Watchdog System Administration receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "requestId", "executionId", "operator", "startedAt", "endedAt", "disposition", "evidence", "credentialHandling"],
+  "properties": {
+    "schema": { "const": "watchdog_admin_receipt@1" },
+    "requestId": { "type": "string" },
+    "executionId": { "type": "string" },
+    "operator": { "type": "object", "additionalProperties": false, "required": ["actor", "authority"], "properties": { "actor": { "type": "string" }, "authority": { "type": "string" } } },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "endedAt": { "type": "string", "format": "date-time" },
+    "disposition": { "enum": ["completed", "refused", "blocked", "rolled_back", "partially_completed"] },
+    "result": { "type": "object" },
+    "evidence": { "type": "object", "additionalProperties": false, "required": ["before", "after", "checks"], "properties": { "before": { "type": "array", "items": { "type": "object" } }, "after": { "type": "array", "items": { "type": "object" } }, "checks": { "type": "array", "items": { "type": "object" } }, "logRefs": { "type": "array", "items": { "type": "string" } }, "resourceIds": { "type": "array", "items": { "type": "string" } } } },
+    "credentialHandling": { "type": "object", "additionalProperties": false, "required": ["secretsExposed", "credentialRefs", "redactionPassed"], "properties": { "secretsExposed": { "const": false }, "credentialRefs": { "type": "array", "items": { "type": "string" } }, "redactionPassed": { "type": "boolean" } } },
+    "unknowns": { "type": "array", "items": { "type": "string" } },
+    "rollback": { "type": ["object", "null"] }
+  }
+}

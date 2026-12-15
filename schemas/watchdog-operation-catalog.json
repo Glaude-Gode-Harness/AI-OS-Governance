@@ -1,0 +1,159 @@
+{
+  "schema": "watchdog_operation_catalog@1",
+  "version": 1,
+  "generatedAt": "2026-12-15T10:46:00Z",
+  "requestSchema": "watchdog_admin_request@1",
+  "receiptSchema": "watchdog_admin_receipt@1",
+  "operations": [
+    {
+      "operation": "credential_describe",
+      "capability": "cap.system-administration",
+      "provider": "watchdog",
+      "write": false,
+      "sensitive": true,
+      "allowedRequestFields": ["credentialRef"],
+      "evidence": ["identity", "before_digest", "after_digest"],
+      "gates": ["credentialRef valid", "secretsExposed=false"],
+      "runbook": "rb/watchdog-credential-admin@2026-12"
+    },
+    {
+      "operation": "rotate_credential",
+      "capability": "cap.system-administration",
+      "provider": "watchdog",
+      "write": true,
+      "sensitive": true,
+      "allowedRequestFields": ["credentialRef", "provider", "reason"],
+      "valueIntake": "host-owned secure input only; value is never accepted in the request payload, notes or agent messages",
+      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference"],
+      "gates": ["owner approval for the credential ref", "value supplied only through host secure intake", "describe-after-set configured", "provider health valid when supported", "secretsExposed=false"],
+      "runbook": "rb/watchdog-credential-admin@2026-12"
+    },
+    {
+      "operation": "credential_unset",
+      "capability": "cap.system-administration",
+      "provider": "watchdog",
+      "write": true,
+      "sensitive": true,
+      "allowedRequestFields": ["credentialRef", "reason"],
+      "evidence": ["identity", "before_digest", "after_digest"],
+      "gates": ["owner approval", "dependent capability check shows no required consumer", "secretsExposed=false"],
+      "runbook": "rb/watchdog-credential-admin@2026-12"
+    },
+    {
+      "operation": "inventory",
+      "capability": "cap.system-administration",
+      "provider": "cloudflare|github",
+      "write": false,
+      "sensitive": false,
+      "allowedRequestFields": ["accountRef", "sections"],
+      "evidence": ["identity", "health_check"],
+      "gates": ["credential refs resolve", "per-section failures recorded as typed unknowns"],
+      "runbook": "rb/watchdog-integration-inventory@2026-12"
+    },
+    {
+      "operation": "create_project",
+      "capability": "cap.repo-management",
+      "provider": "github",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["organizationRef", "name", "visibility", "ownerClass", "defaultBranch", "initialContentDigest", "description"],
+      "evidence": ["identity", "resource_id", "before_digest", "after_digest", "health_check"],
+      "gates": ["org admin verified", "ownerClass declared (system|user|marketplace)", "no secrets in initial content", "receipt has repo id/url and access readback"],
+      "runbook": "rb/watchdog-repo-provision@2026-12"
+    },
+    {
+      "operation": "grant_access",
+      "capability": "cap.system-administration",
+      "provider": "github|cloudflare",
+      "write": true,
+      "sensitive": true,
+      "allowedRequestFields": ["principalRef", "roleRef", "targetRef", "organizationRef"],
+      "evidence": ["identity", "resource_id", "before_digest", "after_digest"],
+      "gates": ["principal exists", "role is in the approved allowlist", "scope is bounded", "receipt secretsExposed=false"],
+      "runbook": "rb/watchdog-repo-provision@2026-12"
+    },
+    {
+      "operation": "revoke_access",
+      "capability": "cap.system-administration",
+      "provider": "github|cloudflare",
+      "write": true,
+      "sensitive": true,
+      "allowedRequestFields": ["principalRef", "roleRef", "targetRef", "reason"],
+      "evidence": ["identity", "resource_id", "before_digest", "after_digest"],
+      "gates": ["principal/role match inventory", "owner approval", "post-state readback"],
+      "runbook": "rb/watchdog-repo-provision@2026-12"
+    },
+    {
+      "operation": "create_resource",
+      "capability": "cap.hostmaster",
+      "provider": "cloudflare",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["resourceType", "resourceRef", "accountRef", "zoneRef", "config"],
+      "evidence": ["identity", "resource_id", "before_digest", "after_digest", "health_check", "rollback_reference"],
+      "gates": ["account/zone ownership verified", "environment declared", "change plan previewed", "rollback recorded"],
+      "runbook": "rb/watchdog-cloudflare-provision@2026-12"
+    },
+    {
+      "operation": "apply_migration",
+      "capability": "cap.hostmaster",
+      "provider": "cloudflare",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["databaseRef", "migrationRef", "seedRef", "verificationQuery", "backupRef"],
+      "evidence": ["identity", "before_digest", "migration_result", "health_check", "rollback_reference"],
+      "gates": ["before export present", "migration ordered/idempotent", "verification query result", "rollback report"],
+      "runbook": "rb/watchdog-d1-migration@2026-12"
+    },
+    {
+      "operation": "deploy_service",
+      "capability": "cap.hostmaster",
+      "provider": "cloudflare",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["serviceRef", "sourceDigest", "environment", "healthUrl"],
+      "evidence": ["identity", "before_digest", "after_digest", "deployment_id", "health_check", "rollback_reference"],
+      "gates": ["reviewed source digest", "before/after version", "health check observed", "rollback version"],
+      "runbook": "rb/watchdog-worker-deploy@2026-12"
+    },
+    {
+      "operation": "activate_record",
+      "capability": "cap.hostmaster",
+      "provider": "cloudflare",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["resourceType", "resourceRef", "revisionDigest"],
+      "evidence": ["identity", "before_digest", "after_digest", "health_check"],
+      "gates": ["record digest matches", "active revision verified"],
+      "runbook": "rb/watchdog-cloudflare-provision@2026-12"
+    },
+    {
+      "operation": "rollback",
+      "capability": "cap.system-administration",
+      "provider": "watchdog|cloudflare|github",
+      "write": true,
+      "sensitive": true,
+      "allowedRequestFields": ["originalRequestId", "originalReceiptDigest", "rollbackRef"],
+      "evidence": ["identity", "before_digest", "after_digest", "health_check"],
+      "gates": ["original request/receipt bound", "target matches before evidence", "post-rollback verification"],
+      "runbook": "rb/watchdog-rollback@2026-12"
+    },
+    {
+      "operation": "issue_receipt",
+      "capability": "cap.system-administration",
+      "provider": "watchdog",
+      "write": false,
+      "sensitive": false,
+      "allowedRequestFields": ["executionRef", "evidenceDigest"],
+      "evidence": ["identity", "before_digest", "after_digest"],
+      "gates": ["execution exists", "secretsExposed=false"],
+      "runbook": "rb/watchdog-integration-inventory@2026-12"
+    }
+  ],
+  "proposedSchemaAdditions": [
+    "operation enum additions: credential_describe, credential_unset",
+    "optional top-level capability field bound to the capability manifest",
+    "optional valueIntake field fixed to host-secure (never carries a value)",
+    "receipt fields: idempotencyKey, requestDigest, checksDigest, artifactRefs"
+  ]
+}

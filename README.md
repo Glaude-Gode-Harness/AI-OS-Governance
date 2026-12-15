@@ -46,6 +46,11 @@ The comparison, including gaps and dispositions, is in
 | `concerns/CONCERN-GRAPH-SCAFFOLD.json` | concern graph scaffold | empty (`nodes: []`) |
 | `db/DB-SEED-PACK-0014-README.md` + `db/seeds/` | governance config authority records (0014) | SQL verified locally; not deployed |
 | `deploy/CLOUDFLARE-GOVERNANCE-DEPLOY-PLAN.md` | Cloudflare governance deploy plan | not executed |
+| `integrations/WATCHDOG-CAPABILITY-WORKFLOW.md` | 17-question capability, runbook, request/receipt workflow | draft |
+| `capabilities/watchdog-capabilities.v1.json` | capability manifest: System Administration, Repo Management, Hostmaster + runbooks, skills, done, gates | draft |
+| `schemas/watchdog-operation-catalog.json` | operation catalog: provider, capability, allowed fields, evidence, gates, runbook | draft |
+| `schemas/watchdog-admin-request.schema.json` | request schema `watchdog_admin_request@1` | baseline |
+| `schemas/watchdog-admin-receipt.schema.json` | receipt schema `watchdog_admin_receipt@1` | baseline |
 
 ## Authority
 
