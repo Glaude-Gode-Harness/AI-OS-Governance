@@ -51,6 +51,7 @@ The comparison, including gaps and dispositions, is in
 | `db/0018_governance_printable_rules.sql` + `db/seeds/0018-*` | per-document numbering, classification and why; `governance_documents` + `governance_rule_documents_v` | deployed to governance D1 |
 | `db/0019_governance_stage_results_guards.sql` + `db/selftests/` | orphan project guard triggers, append-only `governance_stage_results_history`, project-delete guard, D1 gate self-test fixture | deployed to governance D1 |
 | `scripts/print-governance.mjs` | prints governance documents (AGENTS.md, DESIGN.md, ...) from the DB with numbered rules, classification and why | active |
+| `integrations/CLOUDFLARE-MCP-CONNECTION.md` | Cloudflare API MCP connection: OAuth, scopes, verified D1 read/write, governance boundary | active (agent-facing; receipt seam pending) |
 | `deploy/CLOUDFLARE-GOVERNANCE-DEPLOY-PLAN.md` | Cloudflare governance deploy plan | not executed |
 | `integrations/WATCHDOG-CAPABILITY-WORKFLOW.md` | 23-question capability, runbook, request/receipt workflow | draft |
 | `integrations/ONBOARDING-RESEARCH-SCORING.md` | structured onboarding/research completion score (no agent review) | active in DB |

@@ -182,6 +182,26 @@ Rules:
 
 ---
 
+## 3b. Agent-facing Cloudflare MCP connection (implemented 2026-12-15)
+
+- The Cloudflare API MCP server `https://mcp.cloudflare.com/mcp` is connected in the DSH
+  Web profile through the config-only bundle `@local/dsh-cloudflare-mcp` and
+  `mcp-remote` OAuth. Tools are `mcp__cloudflare__*`.
+- OAuth tokens are cached **host-only** at `~/.mcp-auth/mcp-remote-v1/` (mode 600), not
+  in a repo, the governance DB or a prompt. Requested scopes include D1 read/write and
+  Workers scripts read/edit/write.
+- Verified 2026-12-15: whoami `jason@hetibank.com`; accounts visible are Glaude Gode
+  (Governance) and Jason@hetibank.com's Account; d1_studio read of the governance DB
+  (416 rules, 14 documents, 0 incomplete); D1 write probe created and deleted a temporary
+  database.
+- **Boundary warning:** this connection currently allows direct agent-side mutations via
+  `mcp__cloudflare__execute` and sees both accounts with a user-level OAuth token. It is
+  the provider capability, not the Watchdog Host executor. Privileged mutations must be
+  routed through the Watchdog request/receipt seam; agent-side use stays read-only until
+  that gate exists. See `integrations/CLOUDFLARE-MCP-CONNECTION.md`.
+
+---
+
 ## 4. Cross-plane invariants
 
 - Sensitive governance data (governance DB, admin receipts, system secrets) is only
