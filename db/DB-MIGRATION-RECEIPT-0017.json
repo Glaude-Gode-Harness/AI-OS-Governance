@@ -1,0 +1,42 @@
+{
+  "schema": "governance_db_migration_receipt@1",
+  "appliedAtUtc": "2026-12-15T11:00:00Z",
+  "executedBy": "host (owner-authorized direct operation; Watchdog host executor not yet implemented)",
+  "database": {
+    "name": "race-team-findings",
+    "uuid": "fdfa0143-9dff-4868-b8aa-b65d7da51023",
+    "accountId": "6ebd6fd405000633fd2129468f69c9da"
+  },
+  "applied": {
+    "migration": "cloudflare/findings/migrations/0017_governance_rules.sql",
+    "migrationStatements": 5,
+    "seed": "governance/seeds/0017-governance-rules.seed.sql",
+    "seedStatements": 1,
+    "failures": 0
+  },
+  "verified": {
+    "table": "governance_rules",
+    "primaryKey": "id (unique rule.<slug>@<version>)",
+    "rules": 62,
+    "uniqueIds": 62,
+    "bySeverity": {
+      "blocking": 37,
+      "major": 24,
+      "minor": 1
+    },
+    "bySourceKind": {
+      "constitution": 29,
+      "blueprint": 11,
+      "workflow": 22
+    },
+    "views": [
+      "governance_rule_summary_v"
+    ],
+    "statuses": {
+      "active": 61,
+      "draft": 1
+    }
+  },
+  "scopeCaveat": "Rules seeded from the current governance docs, AGENTS.md rulings, blueprint, pipeline, onboarding/scoring and integration workflow. Clause-level extraction of the external aios-governing-docs corpus (150 documents) is still pending.",
+  "secretsExposed": false
+}
