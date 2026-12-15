@@ -275,7 +275,156 @@ Schema: [`watchdog-admin-receipt.schema.json`](../schemas/watchdog-admin-receipt
 
 ---
 
-## 18. Current state and the first implementation slice
+## 18. How the integrations affect publishing
+
+Publishing is the final gate: `rt/publishing` publishes approved work through **Forge**
+(branch/worktree → PR → diffs/checks → owner approval; no force-push; no merge without a
+passing gate). The integrations define where and how a publish lands:
+
+- **GitHub / Repo Management:** the publish target must be a repository in the correct
+  plane and organization — governance docs to `Glaude-Gode-Harness/AI-OS-Governance`,
+  system implementation to its child repos, user apps to user repos. Repository creation
+  and access changes are Watchdog requests (`create_project`, `grant_access`,
+  `revoke_access`) with receipts; publishing itself goes through Forge branch/PR and the
+  review gate. Access/protection state is confirmed by inventory.
+- **Cloudflare / Hostmaster:** publishing a hosting change (Worker/Pages), DNS change,
+  or DB migration is a Watchdog operation (`deploy_service`, `apply_migration`,
+  `create_resource`, `activate_record`) with: reviewed source digest, environment
+  (`staging` or `attended-production`), before/after version, health check, rollback
+  reference. The publish gate requires an approved review bound to the same digest.
+- **Receipts are publication evidence.** A release is not done until the provider
+  receipt is `completed` with observed health (Worker health URL, DNS readback,
+  verification query) and a rollback reference; a blocked/refused/partial receipt stops
+  the publish.
+- **Plane/account routing:** system/governance deploys go to the Glaude Gode account and
+  the governance org; user/app deploys go to the user account and user repos. No shared
+  tokens; no secret values in repository files or artifacts.
+- **Done:** merged change (per policy) + completed deploy/migration receipt with health
+  check + recorded rollback + updated status record. Published digest must equal the
+  reviewed digest.
+
+## 19. Are they connected to an MCP server?
+
+| Surface | MCP server | Status |
+|---|---|---|
+| Governance DB/worker (`race-team-findings`) | `https://race-team-findings.sparkling-sky-bb67.workers.dev/mcp` (stateless streamable HTTP; findings, roles, runbooks, planning, memory, governance incidents) | **Configured** in the web profile as `race_team_findings` |
+| Watchdog administration tools (`admin_request_create`, `admin_request_get`, `resource_copy_request`, `resource_copy_receipt`, `cloudflare_parity_inventory`) | — | **Not an MCP server.** DSH plugin tools registered on `ctx.tools`; request/receipt storage is the DSH storage domain `watchdog_admin` |
+| Cloudflare MCP | `https://mcp.cloudflare.com/mcp` (official managed API MCP server, streamable HTTP) | **Not configured.** Cloudflare documents OAuth for its managed remote MCP servers ([Cloudflare MCP docs](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/)); an `Authorization: Bearer` probe with `CLOUDFLARE_API_TOKEN` returned **HTTP 403** |
+| GitHub MCP | `https://api.githubcopilot.com/mcp/` (official remote GitHub MCP server) | **Not configured.** A read-only `initialize` probe with `Authorization: Bearer` + `GITHUB_PAT` returned **HTTP 200**; ready for a `@deepseek-ai/dsh-mcp-client` row (`streamable-http`, `expandTemplates: true`, `Authorization: Bearer ${credential:GITHUB_PAT}`) |
+
+Rules: provider MCP tools are for **read-only research/exploration** with a least-privilege
+token; **privileged writes stay behind Watchdog requests + receipts**, not raw provider
+MCP tools. No provider MCP server is configured in the web profile today (only
+`race_team_findings` and `rea`).
+
+## 20. Are they incorporated into a Plugin?
+
+**Yes — Watchdog administration is the DSH plugin bundle `@local/dsh-watchdog-admin`**
+(`packages/watchdog-admin`):
+
+- `package.json` (exports, DSH bundle patch), `cordis.patch.yml` (rows `watchdog-admin`
+  and `watchdog-admin-skills`), host entry `index.js`, `lib/` (store, execute, adapters,
+  Cloudflare inventory), skill `skills/watchdog-system-administration/SKILL.md`, tests.
+- Installed in the `web` and `dev` profiles by link dependency + bundle list; it
+  registers its tools through `ctx.tools.register` and injects `tools`, `storageDomain`,
+  `credentials`.
+- It has **no client half** today. The credential UI (`CredentialEntryPage`) lives in
+  the separate `dsh-race-team` client bundle and currently calls the race-team host RPC
+  (`credential_set`), not Watchdog — that path must move behind the Watchdog seam.
+- The governance DB worker (`cloudflare/findings`) is a Cloudflare Worker service, not a
+  DSH plugin; it is reached through the `race-team-findings` MCP client row.
+
+Capability additions (credential admin, repo management, hostmaster) belong in this
+same plugin (host adapters + operation allowlist + skill), not a parallel plugin.
+
+## 21. Where are the source files — governance, user domain, or apps?
+
+| Artifact | Plane | Current location | Target |
+|---|---|---|---|
+| Governance docs, schemas, manifests, runbook/concern records | Governance (system) | `/home/jason/src/AI-OS-Governance` (local staging git) | `Glaude-Gode-Harness/AI-OS-Governance` (repo not created yet; needs org admin) |
+| Governance DB schema, migrations `0012`–`0014`, seed pack, `governance.mjs`, worker source | System implementation (governance DB) | Harness checkout `/home/jason/dev-interface/cloudflare/findings/` and `governance/` (untracked; migration numbers collide with the worktree's `0012`/`0013`) | Governance/system child repo (DB authority service) under `Glaude-Gode-Harness` |
+| Watchdog plugin source (`index.js`, `lib/`, skill, tests) | System implementation (harness) | `.agents/worktrees/dsh-88b56faa-3aac/packages/watchdog-admin/` (untracked) | System child repo under `Glaude-Gode-Harness` |
+| Race-team bundle UI incl. credential page | System implementation (harness) | Worktree `src/client/components/CredentialEntryPage.tsx` etc. | Harness repo (current `Platform-Economics/dsh-race-team`; child repo after move) |
+| Environment profile, AI-first research/generated files | System/knowledge | Worktree `docs/research/ai-first-coding/`, `generated/` | System child repo |
+| User projects, business apps, marketplace apps | User / Marketplace | `/home/jason/src/*`, `Platform-Economics/*` | User/app repos (no governance or Watchdog source) |
+| Credential values | Host-only, not a repo | `~/.dsh/.credentials.yaml` (mode 600) | Host credential store only |
+
+Rules: governance repo holds policy/contracts/schemas/manifests; implementation repos
+hold code, skill, adapters and runbook seed packs; user/app repos hold product code.
+Cross-plane references are repo + commit digest. No governance or Watchdog source in
+user/app repos.
+
+## 22. How authorization and access are handled
+
+- **Identity and separation of duties:** a request names `requester{agentId, sessionId,
+  goalId, boardId, synchronyId}`; `rt/owner` approves (or a recorded policy approval);
+  `watchdog-system-administrator` (Host) is the only executor. Agents can create requests
+  and read receipts; they have no provider credentials and no direct provider mutation.
+- **Request authorization fields:** `approval{mode, ownerDecisionRef, attendee?}`,
+  `scope{permissions, environment, allowedActions, deniedActions}`, TTL (`expiresAt`),
+  capability id + capability check, risk class and destructive flag. Missing approval,
+  capability, scope or rollback ⇒ refused/blocked, never silently executed.
+- **Provider credentials:** only credential *refs* appear in plans, requests, DB rows,
+  profiles and prompts. The Host resolves each ref per operation from the credential
+  store (`~/.dsh/.credentials.yaml`, mode 600) and returns redacted receipts
+  (`credentialHandling.secretsExposed: false`). Cloudflare: `CLOUDFLARE_API_TOKEN` +
+  `CLOUDFLARE_ACCOUNT_ID` (account `6ebd6fd4…` = GlaudGode (Governance)); GitHub:
+  `GITHUB_PAT`. Rotation/unset is a Watchdog credential operation (to build).
+- **Observed token boundaries today:** Cloudflare token verifies active and reads the
+  governance account, but Access apps read and `/user/tokens` return 403 (add scopes only
+  for the capability that needs them); the GitHub PAT initializes the remote MCP server
+  (200) but the active identity lacks org-admin to create a repo in
+  `Glaude-Gode-Harness` (403).
+- **Providers and planes:** governance account (Glaude Gode) vs user/apps account
+  (jason@hetibank.com); no shared tokens, no cross-account credentials. Governance DB
+  uses `FINDINGS_TOKEN` (bearer) for API/MCP and `HOST_TOKEN` for host-only writes; the
+  agent MCP connector never carries the host token.
+- **Repository access:** governance org repo access is owner/system only; user/app repos
+  stay under their owners; publishing uses Forge (branch/PR/checks; no force-push; no
+  merge without gate); owner remains final authority for irreversible/external effects.
+- **Audit:** every privileged mutation is an immutable request + receipt pair with
+  `requestDigest`, `idempotencyKey`, before/after evidence, operator identity and
+  rollback; `admin_request_get` is read-only.
+- **Current gap:** the race-team credential page writes `ctx.credentials.set` directly
+  from its host RPC (outside Watchdog request/receipt); that must route through the
+  Watchdog credential-management seam.
+
+## 23. Middleware rate limits per request
+
+**Current implementation: none.** `watchdog-admin` has no rate limiter, retry/backoff,
+per-request call budget or 429 handling. One admin request executes one allowlisted
+operation; the Cloudflare inventory performs up to **6 sequential provider GETs**
+(members, groups, access apps, access policies, account tokens, user tokens). The
+`cloudflare_parity_inventory` tool declares no `timeoutMs`; the DSH timeout policy only
+enforces per-tool timeouts where declared, and the MCP client default
+`toolCallTimeoutMs` is 60,000 ms. Request TTL defaults to 30 minutes; resource-copy limits
+are 1 GiB / 100,000 files.
+
+**Provider limits (external, apply regardless of middleware):**
+
+- **Cloudflare:** client API **1,200 requests / 5 minutes per user/account token**
+  (global, cumulative across dashboard/API key/API token), **200/second per IP**,
+  GraphQL max 320 / 5 minutes; headers `Ratelimit`, `Ratelimit-Policy`, `retry-after`;
+  over-limit returns **HTTP 429** and blocks calls for 5 minutes; 50 user API tokens and
+  500 account API tokens per account. ([Cloudflare API limits](https://developers.cloudflare.com/fundamentals/api/reference/limits/))
+- **GitHub REST:** **5,000 requests/hour** for an authenticated user/PAT (15,000/hour
+  via a GitHub App owned by a GitHub Enterprise Cloud organization), plus secondary
+  limits with `Retry-After`; search endpoints have stricter limits.
+  ([GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api))
+
+**Proposed middleware policy (to approve and implement — not current behaviour):**
+
+- per request: ≤ **10 provider calls** (inventory ≤ 6), one connection at a time;
+- timeout: **30 s per provider call**, **60 s per request** total; the tool declares
+  `timeoutMs` so DSH can enforce it;
+- retries: at most **1** retry for idempotent GET on 429/5xx, honour `retry-after` /
+  `Ratelimit-Policy`; no automatic retries on mutations unless an idempotency key is
+  present; 429 ⇒ blocked receipt with `retryAfter` unknown;
+- per-account budget well below provider limits with a token bucket, plus recording of
+  provider rate-limit headers in the receipt;
+- max request/receipt payload size and evidence size; expired TTL ⇒ refused.
+
+## 24. Current state and the first implementation slice
 
 **Watchdog cannot manage credentials with the current plugin and skills.**
 Evidence: five tools registered (no credential tool); Cloudflare adapter operations

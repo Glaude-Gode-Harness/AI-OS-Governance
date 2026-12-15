@@ -12,7 +12,10 @@
   "integrations": {
     "cloudflare": {
       "status": "selected",
-      "credentialRefs": ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
+      "credentialRefs": [
+        "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_ACCOUNT_ID"
+      ],
       "accounts": {
         "governance": {
           "id": "6ebd6fd405000633fd2129468f69c9da",
@@ -21,16 +24,24 @@
           "status": "owner-provided"
         }
       },
-      "capabilities": ["cap.system-administration", "cap.hostmaster"]
+      "capabilities": [
+        "cap.system-administration",
+        "cap.hostmaster"
+      ]
     },
     "github": {
       "status": "selected",
-      "credentialRefs": ["GITHUB_PAT"],
+      "credentialRefs": [
+        "GITHUB_PAT"
+      ],
       "organizations": {
         "governance": "Glaude-Gode-Harness",
         "workspace_and_apps": "Platform-Economics"
       },
-      "capabilities": ["cap.system-administration", "cap.repo-management"]
+      "capabilities": [
+        "cap.system-administration",
+        "cap.repo-management"
+      ]
     }
   },
   "capabilities": [
@@ -43,7 +54,12 @@
         "database migrations and deployments through receipts",
         "audit receipts and rollback"
       ],
-      "providers": ["watchdog", "cloudflare", "github", "dsh"],
+      "providers": [
+        "watchdog",
+        "cloudflare",
+        "github",
+        "dsh"
+      ],
       "operations": [
         "credential_describe",
         "rotate_credential",
@@ -64,7 +80,10 @@
         "rb/watchdog-d1-migration@2026-12",
         "rb/watchdog-worker-deploy@2026-12"
       ],
-      "skills": ["watchdog-system-administration", "watchdog-credential-management"],
+      "skills": [
+        "watchdog-system-administration",
+        "watchdog-credential-management"
+      ],
       "gates": [
         "request schema valid",
         "capability_check present",
@@ -93,13 +112,23 @@
         "repository inventory and drift checks",
         "initial content and default branch declaration"
       ],
-      "providers": ["github"],
-      "operations": ["create_project", "grant_access", "revoke_access", "inventory", "issue_receipt"],
+      "providers": [
+        "github"
+      ],
+      "operations": [
+        "create_project",
+        "grant_access",
+        "revoke_access",
+        "inventory",
+        "issue_receipt"
+      ],
       "runbooks": [
         "rb/watchdog-repo-provision@2026-12",
         "rb/watchdog-integration-inventory@2026-12"
       ],
-      "skills": ["watchdog-repo-management"],
+      "skills": [
+        "watchdog-repo-management"
+      ],
       "gates": [
         "organization and visibility explicit (system | user | marketplace)",
         "owner identity has admin access to the org",
@@ -125,15 +154,27 @@
         "storage: R2 buckets and bindings",
         "rollback of DNS/hosting/database changes"
       ],
-      "providers": ["cloudflare"],
-      "operations": ["inventory", "create_resource", "apply_migration", "deploy_service", "activate_record", "rollback", "issue_receipt"],
+      "providers": [
+        "cloudflare"
+      ],
+      "operations": [
+        "inventory",
+        "create_resource",
+        "apply_migration",
+        "deploy_service",
+        "activate_record",
+        "rollback",
+        "issue_receipt"
+      ],
       "runbooks": [
         "rb/watchdog-cloudflare-provision@2026-12",
         "rb/watchdog-d1-migration@2026-12",
         "rb/watchdog-worker-deploy@2026-12",
         "rb/watchdog-rollback@2026-12"
       ],
-      "skills": ["watchdog-hostmaster"],
+      "skills": [
+        "watchdog-hostmaster"
+      ],
       "gates": [
         "target account/zone ownership verified by inventory",
         "environment explicit (read-only | staging | attended-production)",
@@ -160,7 +201,14 @@
       "id": "watchdog-system-administrator",
       "authority": "host-only execution of allowlisted operations; holds credential refs; returns redacted receipts"
     },
-    "requesters": ["rt/owner", "rt/lead", "rt/planner", "rt/researcher", "rt/reviewer", "rt/publishing"],
+    "requesters": [
+      "rt/owner",
+      "rt/lead",
+      "rt/planner",
+      "rt/researcher",
+      "rt/reviewer",
+      "rt/publishing"
+    ],
     "workspace_owner": "account/workspace owner (User plane) delegated within workspace scope; no system authority"
   },
   "runbooks": [
@@ -169,56 +217,110 @@
       "status": "to-create",
       "capability": "cap.system-administration",
       "purpose": "Describe, set/rotate and unset credential refs through a host-owned value intake; receipts never expose values.",
-      "operations": ["credential_describe", "rotate_credential", "credential_unset"],
-      "gates": ["owner approval for value entry/rotation", "value entered only in host-owned secure intake", "receipt secretsExposed=false", "describe-after-set confirms configured"]
+      "operations": [
+        "credential_describe",
+        "rotate_credential",
+        "credential_unset"
+      ],
+      "gates": [
+        "owner approval for value entry/rotation",
+        "value entered only in host-owned secure intake",
+        "receipt secretsExposed=false",
+        "describe-after-set confirms configured"
+      ]
     },
     {
       "id": "rb/watchdog-integration-inventory@2026-12",
       "status": "to-create",
       "capability": "cap.system-administration",
       "purpose": "Read-only parity inventory for Cloudflare and GitHub accounts, access, tokens and permissions.",
-      "operations": ["inventory"],
-      "gates": ["provider credentials resolve", "section failures recorded as typed unknowns, not silent omission"]
+      "operations": [
+        "inventory"
+      ],
+      "gates": [
+        "provider credentials resolve",
+        "section failures recorded as typed unknowns, not silent omission"
+      ]
     },
     {
       "id": "rb/watchdog-d1-migration@2026-12",
       "status": "to-create",
       "capability": "cap.hostmaster",
       "purpose": "Apply D1 migrations and seeds with pre-export, verification query and rollback reference.",
-      "operations": ["apply_migration"],
-      "gates": ["before export/digest", "migration idempotent", "verification query result", "rollback reference"]
+      "operations": [
+        "apply_migration"
+      ],
+      "gates": [
+        "before export/digest",
+        "migration idempotent",
+        "verification query result",
+        "rollback reference"
+      ]
     },
     {
       "id": "rb/watchdog-worker-deploy@2026-12",
       "status": "to-create",
       "capability": "cap.hostmaster",
       "purpose": "Deploy a Worker from a reviewed digest with version and health verification.",
-      "operations": ["deploy_service"],
-      "gates": ["reviewed source digest", "before/after version", "health check", "rollback version"]
+      "operations": [
+        "deploy_service"
+      ],
+      "gates": [
+        "reviewed source digest",
+        "before/after version",
+        "health check",
+        "rollback version"
+      ]
     },
     {
       "id": "rb/watchdog-repo-provision@2026-12",
       "status": "to-create",
       "capability": "cap.repo-management",
       "purpose": "Create a repository under the declared org/visibility, seed initial content and verify access.",
-      "operations": ["create_project", "grant_access", "revoke_access", "inventory"],
-      "gates": ["org admin verified", "visibility/plane declared", "initial content digest", "access readback"]
+      "operations": [
+        "create_project",
+        "grant_access",
+        "revoke_access",
+        "inventory"
+      ],
+      "gates": [
+        "org admin verified",
+        "visibility/plane declared",
+        "initial content digest",
+        "access readback"
+      ]
     },
     {
       "id": "rb/watchdog-cloudflare-provision@2026-12",
       "status": "to-create",
       "capability": "cap.hostmaster",
       "purpose": "Provision zones/DNS/hosting/storage resources with verified ownership and rollback.",
-      "operations": ["create_resource", "activate_record", "inventory", "rollback"],
-      "gates": ["zone/account ownership verified", "change plan previewed", "rollback record", "post-change verification"]
+      "operations": [
+        "create_resource",
+        "activate_record",
+        "inventory",
+        "rollback"
+      ],
+      "gates": [
+        "zone/account ownership verified",
+        "change plan previewed",
+        "rollback record",
+        "post-change verification"
+      ]
     },
     {
       "id": "rb/watchdog-rollback@2026-12",
       "status": "to-create",
       "capability": "cap.system-administration",
       "purpose": "Execute the rollback recorded on a receipt and record the rollback receipt.",
-      "operations": ["rollback"],
-      "gates": ["original request/receipt bound", "rollback target matches before evidence", "post-rollback verification"]
+      "operations": [
+        "rollback"
+      ],
+      "gates": [
+        "original request/receipt bound",
+        "rollback target matches before evidence",
+        "post-rollback verification"
+      ]
     }
   ],
   "skills": [
@@ -288,5 +390,168 @@
     "capability manifest has no credential-management capability",
     "Cloudflare API token today cannot list user tokens (403) and lacks Access Apps read (403)",
     "Cloudflare MCP server is not configured in the web profile"
-  ]
+  ],
+  "interfaces": {
+    "plugin": {
+      "package": "@local/dsh-watchdog-admin",
+      "source": "packages/watchdog-admin",
+      "bundles": [
+        "web",
+        "dev"
+      ],
+      "mcpServer": false,
+      "storageDomain": "watchdog_admin",
+      "registeredTools": [
+        "admin_request_create",
+        "admin_request_get",
+        "resource_copy_request",
+        "resource_copy_receipt",
+        "cloudflare_parity_inventory"
+      ],
+      "skills": [
+        "watchdog-system-administration"
+      ],
+      "clientHalf": false
+    },
+    "mcp": {
+      "governanceDb": {
+        "serverName": "race_team_findings",
+        "transport": "streamable-http",
+        "endpoint": "https://race-team-findings.sparkling-sky-bb67.workers.dev/mcp",
+        "configured": true
+      },
+      "cloudflare": {
+        "endpoint": "https://mcp.cloudflare.com/mcp",
+        "configured": false,
+        "auth": "OAuth per Cloudflare docs; API-token Bearer probe returned HTTP 403"
+      },
+      "github": {
+        "endpoint": "https://api.githubcopilot.com/mcp/",
+        "configured": false,
+        "auth": "OAuth or PAT Bearer; PAT initialize probe returned HTTP 200"
+      }
+    }
+  },
+  "sourceLocations": [
+    {
+      "artifact": "governance docs, schemas, manifests, runbooks",
+      "plane": "governance",
+      "current": "/home/jason/src/AI-OS-Governance (local staging)",
+      "target": "Glaude-Gode-Harness/AI-OS-Governance"
+    },
+    {
+      "artifact": "governance DB worker, migrations 0012-0014, seeds, governance.mjs",
+      "plane": "system implementation",
+      "current": "/home/jason/dev-interface/cloudflare/findings and governance/ (untracked)",
+      "target": "governance DB child repo under Glaude-Gode-Harness"
+    },
+    {
+      "artifact": "watchdog plugin source (index.js, lib/, skill, tests)",
+      "plane": "system implementation",
+      "current": ".agents/worktrees/dsh-88b56faa-3aac/packages/watchdog-admin (untracked)",
+      "target": "system child repo under Glaude-Gode-Harness"
+    },
+    {
+      "artifact": "race-team bundle UI incl. credential page",
+      "plane": "system implementation",
+      "current": ".agents/worktrees/dsh-88b56faa-3aac/src/client",
+      "target": "harness repo / child repo"
+    },
+    {
+      "artifact": "user projects, business apps, marketplace apps",
+      "plane": "user / marketplace",
+      "current": "/home/jason/src/* and Platform-Economics/*",
+      "target": "user/app repos"
+    },
+    {
+      "artifact": "credential values",
+      "plane": "host only",
+      "current": "~/.dsh/.credentials.yaml (mode 600)",
+      "target": "host credential store only"
+    }
+  ],
+  "authorization": {
+    "requester": "agent creates watchdog_admin_request@1; refs only; never a secret value",
+    "approver": "rt/owner via approval.ownerDecisionRef (or recorded policy approval)",
+    "executor": "watchdog-system-administrator (host) resolves refs and executes allowlisted operations",
+    "gates": [
+      "request schema valid",
+      "capability present",
+      "provider/operation allowlisted",
+      "approval present and unexpired",
+      "scope/environment explicit",
+      "no secrets in request",
+      "rollback recorded when destructive",
+      "receipt secretsExposed=false"
+    ],
+    "providerCredentials": {
+      "cloudflare": {
+        "refs": [
+          "CLOUDFLARE_API_TOKEN",
+          "CLOUDFLARE_ACCOUNT_ID"
+        ],
+        "observed": "token active; governance account readable; Access apps and /user/tokens return 403"
+      },
+      "github": {
+        "refs": [
+          "GITHUB_PAT"
+        ],
+        "observed": "PAT initializes remote GitHub MCP (200); org-admin repo creation currently 403"
+      }
+    },
+    "planes": {
+      "governance": "Cloudflare account Glaude Gode (6ebd6fd405000633fd2129468f69c9da) + GitHub org Glaude-Gode-Harness",
+      "user_and_apps": "Cloudflare account jason@hetibank.com + GitHub Platform-Economics/user repos"
+    },
+    "audit": "immutable request+receipt pair with requestDigest, idempotencyKey, before/after evidence, operator identity, rollback",
+    "currentGap": "race-team credential page calls ctx.credentials.set directly, outside Watchdog request/receipt"
+  },
+  "rateLimits": {
+    "currentMiddleware": {
+      "rateLimiter": false,
+      "retryBackoff": false,
+      "perRequestCallBudget": null,
+      "declaredToolTimeoutMs": null,
+      "mcpClientDefaultToolCallTimeoutMs": 60000,
+      "requestTtlMinutesDefault": 30,
+      "cloudflareInventoryProviderCalls": 6
+    },
+    "providerLimits": {
+      "cloudflare": {
+        "clientApiPerUserAccountToken": "1200/5min",
+        "clientApiPerIp": "200/s",
+        "graphqlMax": "320/5min",
+        "headers": [
+          "Ratelimit",
+          "Ratelimit-Policy",
+          "retry-after"
+        ],
+        "overLimit": "HTTP 429; all API calls blocked for 5 minutes",
+        "source": "https://developers.cloudflare.com/fundamentals/api/reference/limits/"
+      },
+      "github": {
+        "restAuthenticatedUserPat": "5000/hour",
+        "restGitHubAppEnterpriseCloudOrg": "15000/hour",
+        "secondaryLimits": "honour Retry-After",
+        "source": "https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api"
+      }
+    },
+    "proposedMiddlewarePolicy": {
+      "status": "proposed-not-implemented",
+      "maxProviderCallsPerRequest": 10,
+      "maxInventoryCalls": 6,
+      "perCallTimeoutMs": 30000,
+      "perRequestTimeoutMs": 60000,
+      "retries": "at most 1 for idempotent GET on 429/5xx honouring retry-after; no auto retry on mutations without idempotency key",
+      "on429": "blocked receipt with retryAfter unknown",
+      "concurrencyPerRequest": 1,
+      "recordRateLimitHeadersInReceipt": true
+    }
+  },
+  "publishing": {
+    "gate": "approved review bound to source digest; capability present; rollback present; provider receipt completed with health check",
+    "github": "Forge branch/PR/checks; repo/access changes via Watchdog create_project/grant_access/revoke_access; no force-push; no merge without gate",
+    "cloudflare": "deploy_service/apply_migration/create_resource/activate_record via Watchdog with reviewed digest, environment, before/after, health, rollback",
+    "planes": "system/governance deploys to Glaude Gode account + governance org; user/app deploys to user account + user repos"
+  }
 }
