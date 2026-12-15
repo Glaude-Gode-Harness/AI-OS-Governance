@@ -78,8 +78,9 @@ Rules:
 | Existing findings Worker | `race-team-findings` — `https://race-team-findings.sparkling-sky-bb67.workers.dev` (live; root lists findings/memory routes, no governance routes) | [observed] GET `/` |
 | Existing D1 | database `race-team-findings`, id `db45ec95-ee12-4bf1-b2f3-b35fe02a5ed7`, binding `FINDINGS_DB` | [observed] `cloudflare/findings/wrangler.toml` |
 | Account hosting the existing Worker/D1 | **unknown** — no Cloudflare credential refs on this host; new account is owner-reported empty | [open] |
-| Host credential refs | `DEEPSEEK_API_KEY`, `FINDINGS_TOKEN`, `GITHUB_COPILOT_API_KEY` only; **no `CLOUDFLARE_API_TOKEN`, no `CLOUDFLARE_ACCOUNT_ID`** | [observed] `~/.dsh/.credentials.yaml` key list (values not read) |
+| Host credential refs | `DEEPSEEK_API_KEY`, `FINDINGS_TOKEN`, `HOST_TOKEN`, `GITHUB_COPILOT_API_KEY`, `GITHUB_PAT`, `CLOUDFLARE`, and now `CLOUDFLARE_API_TOKEN` (aliased from the stored `CLOUDFLARE` value) + `CLOUDFLARE_ACCOUNT_ID` = `6ebd6fd405000633fd2129468f69c9da` (owner-provided 2026-12-15) | [observed] `~/.dsh/.credentials.yaml` key list; owner message |
 | Watchdog inventory receipt `war-cf-inventory-20261215-090133` | `blocked`; checks: `credential: missing`; unknowns: `credential ref unavailable: CLOUDFLARE_API_TOKEN`; `secretsExposed=false` | [observed] admin request read |
+| Watchdog inventory retry `war-cf-inventory-20261215-101933` (after refs added) | `blocked`; refs resolved and provider was called; `Cloudflare members inventory failed: HTTP 404`; `secretsExposed=false` | [observed] receipt 2026-12-15T10:19:41Z |
 | Watchdog credential bootstrap `war-cf-credential-bootstrap-20261215-085933` | `queued`, `executionId: null`, expired 2026-12-15T09:19:33Z | [observed] admin request read |
 | Watchdog migration `war-cf-migration-20261215-090133` | `queued`, `executionId: null`, expired 2026-12-15T09:21:33Z | [observed] admin request read |
 | Watchdog Cloudflare adapter | `operations: ['inventory']` only | [observed] `packages/watchdog-admin/lib/cloudflare-host-adapter.js` |
@@ -95,7 +96,11 @@ account and is exactly what this separation must move.
 
 1. **Host-provision the governance-account credential refs** (`CLOUDFLARE_API_TOKEN`,
    `CLOUDFLARE_ACCOUNT_ID`) for the Glaude Gode account into the host credential store
-   — host-owned, never a repo file or an agent-visible value.
+   — host-owned, never a repo file or an agent-visible value. *Refs are now present;
+   the first inventory call resolved them but the Cloudflare API returned HTTP 404 on
+   `/accounts/<id>/members` — confirm the token belongs to account
+   `6ebd6fd405000633fd2129468f69c9da` and has Account Settings + Workers Scripts + D1
+   read access.*
 2. **Add the Host executor** for `apply_migration` (and `deploy_service`) in the
    Watchdog admin plugin, with before/after digests, verification query, rollback and
    a redacted receipt. Without it the queued requests cannot execute.

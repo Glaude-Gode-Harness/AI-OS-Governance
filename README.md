@@ -60,8 +60,10 @@ The comparison, including gaps and dispositions, is in
 
 1. `Glaude-Gode-Harness/AI-OS-Governance` does not exist yet; the active GitHub token
    cannot create it (`403 You need admin access to the organization`).
-2. No Cloudflare credential refs (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) in
-   the host credential store; the Watchdog inventory receipt is `blocked`.
+2. Cloudflare credential refs (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) are
+   now in the host credential store, but the Watchdog inventory receipt is `blocked`
+   with `Cloudflare members inventory failed: HTTP 404` — the account/token pair is
+   not accepted or lacks access.
 3. The Watchdog Cloudflare host adapter implements only `inventory`; there is no host
    executor for `apply_migration` / `deploy_service`.
 4. The DB slice exists in two checkouts with colliding migration numbers (`0012`/`0013`).
