@@ -2,7 +2,7 @@
 
 > Race Team durable operating contract (root AGENTS.md)
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `agents-md` · version `v1` · status `active` · **94 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `agents-md` · version `v1` · status `active` · **94 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -862,7 +862,7 @@ _End of AGENTS.md: 94 individually numbered rules, generated from the governance
 
 > AI OS baseline agent operating contract
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `aios-agents-md` · version `v1` · status `active` · **41 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `aios-agents-md` · version `v1` · status `active` · **41 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -1245,7 +1245,7 @@ _End of AI OS AGENTS.md: 41 individually numbered rules, generated from the gove
 
 > AI OS design baseline
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `aios-design-md` · version `v1` · status `active` · **27 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `aios-design-md` · version `v1` · status `active` · **27 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -1502,7 +1502,7 @@ _End of AI OS DESIGN.md: 27 individually numbered rules, generated from the gove
 
 > AI OS baseline overview
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `aios-readme` · version `v1` · status `active` · **8 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `aios-readme` · version `v1` · status `active` · **8 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -1588,7 +1588,7 @@ _End of AI OS README.md: 8 individually numbered rules, generated from the gover
 
 > Concern record fields, enums and rules
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `concern-intake` · version `v1` · status `active` · **9 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `concern-intake` · version `v1` · status `active` · **9 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -1683,7 +1683,7 @@ _End of Concern intake schema: 9 individually numbered rules, generated from the
 
 > Stages, concern propagation and parallel model
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `concern-pipeline` · version `v1` · status `active` · **15 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `concern-pipeline` · version `v1` · status `active` · **15 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -1832,7 +1832,7 @@ _End of Concern pipeline graph: 15 individually numbered rules, generated from t
 
 > Three planes, data authority and invariants
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `core-plan` · version `v1` · status `active` · **53 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `core-plan` · version `v1` · status `active` · **53 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -2323,7 +2323,7 @@ _End of AI OS core plan: 53 individually numbered rules, generated from the gove
 
 > Governance slice deployment and parity plan
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `deploy-plan` · version `v1` · status `active` · **14 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `deploy-plan` · version `v1` · status `active` · **14 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -2463,7 +2463,7 @@ _End of Cloudflare governance deploy plan: 14 individually numbered rules, gener
 
 > DB-driven, non-prose domain governance model
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `governance-blueprint` · version `v1` · status `active` · **33 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `governance-blueprint` · version `v1` · status `active` · **33 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -2774,7 +2774,7 @@ _End of Domain governance blueprint: 33 individually numbered rules, generated f
 
 > Owner requirements for printable governance
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `governance-requirements` · version `v1` · status `active` · **1 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `governance-requirements` · version `v1` · status `active` · **1 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -2797,7 +2797,7 @@ _End of Governance requirements: 1 individually numbered rules, generated from t
 
 > Source clause to harness target mapping
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `mapping-matrix` · version `v1` · status `active` · **11 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `mapping-matrix` · version `v1` · status `active` · **11 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -2910,7 +2910,7 @@ _End of AIOS reference mapping matrix: 11 individually numbered rules, generated
 
 > Deterministic onboarding/research completeness score
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `onboarding-scoring` · version `v1` · status `active` · **17 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `onboarding-scoring` · version `v1` · status `active` · **20 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -3069,15 +3069,42 @@ Each rule is individually numbered within this document, with its classification
 - **Rule ID:** `rule.onboarding.score_capability@1`
 - **Source:** ONBOARDING-RESEARCH-SCORING.md §8 · **Target:** governance_capability_manifests
 
+### 18. Weight is not severity
+
+**Rule:** Question weight is a scoring coefficient only; severity is authoritative and read from governance_concerns.severity_if_missing via the question concern_id. minor and advisory both intentionally carry weight 1, so weight alone must never be used to infer severity.
+
+- **Classification:** Onboarding score rule · **Severity:** blocking · **Obligation:** must · **Domain:** all domains
+- **Why:** Weight maps concern severity to a numeric coefficient, but minor and advisory both weigh 1. Reading severity from weight would misclassify concerns, so severity must be read from the concern record and weight used only for scoring.
+- **Rule ID:** `rule.scoring.weight_not_severity@1`
+- **Source:** ONBOARDING-RESEARCH-SCORING.md §3 · **Target:** governance_concerns.severity_if_missing, governance_stage_questions.weight
+
+### 19. Project row required before stage results
+
+**Rule:** A project row must exist in governance_onboarding_projects before any governance_stage_results row is written for that project; insert and re-parent triggers reject orphan results, and the score/gate views cover only registered projects. Create the project row first.
+
+- **Classification:** Onboarding rule · **Severity:** blocking · **Obligation:** must · **Domain:** all domains
+- **Why:** The score and gate views select FROM governance_onboarding_projects, so a result for an unregistered project would have no score and no gate. Requiring the project row first and rejecting orphans makes the prerequisite explicit instead of a silent gap.
+- **Rule ID:** `rule.onboarding.project_row_required@1`
+- **Source:** ONBOARDING-RESEARCH-SCORING.md §2 · **Target:** trg_gsr_require_project_insert, trg_gsr_require_project_update, trg_ggr_require_project_insert
+
+### 20. Stage results are append-only
+
+**Rule:** Corrections to governance_stage_results use UPDATE or UPSERT (INSERT ... ON CONFLICT DO UPDATE), never DELETE+INSERT; AFTER UPDATE/DELETE triggers archive the superseded row in governance_stage_results_history with operation, superseded_at, superseded_by and new_subject_digest. History is append-only.
+
+- **Classification:** Onboarding rule · **Severity:** blocking · **Obligation:** must · **Domain:** all domains
+- **Why:** Replacing a result in place loses the prior answer, evidence and digest. Trigger-maintained history keeps every superseded version so corrections are auditable without relying on a snapshot convention.
+- **Rule ID:** `rule.onboarding.result_history_append_only@1`
+- **Source:** ONBOARDING-RESEARCH-SCORING.md §6 · **Target:** governance_stage_results_history, trg_gsr_history_update, trg_gsr_history_delete
+
 ---
 
-_End of Onboarding / research scoring: 17 individually numbered rules, generated from the governance DB._
+_End of Onboarding / research scoring: 20 individually numbered rules, generated from the governance DB._
 
 # Resource separation
 
 > Cloudflare and GitHub resource separation
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `resource-separation` · version `v1` · status `active` · **27 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `resource-separation` · version `v1` · status `active` · **27 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
@@ -3334,7 +3361,7 @@ _End of Resource separation: 27 individually numbered rules, generated from the 
 
 > Capability, runbook, request/receipt workflow (23 questions)
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:36Z UTC · document `watchdog-workflow` · version `v1` · status `active` · **63 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:37Z UTC · document `watchdog-workflow` · version `v1` · status `active` · **63 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 

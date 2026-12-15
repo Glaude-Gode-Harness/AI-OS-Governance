@@ -2,7 +2,7 @@
 
 > AI OS baseline agent operating contract
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:34Z UTC · document `aios-agents-md` · version `v1` · status `active` · **41 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:35Z UTC · document `aios-agents-md` · version `v1` · status `active` · **41 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 

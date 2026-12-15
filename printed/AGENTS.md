@@ -2,7 +2,7 @@
 
 > Race Team durable operating contract (root AGENTS.md)
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:33Z UTC · document `agents-md` · version `v1` · status `active` · **94 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:35Z UTC · document `agents-md` · version `v1` · status `active` · **94 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 

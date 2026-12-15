@@ -1,0 +1,86 @@
+{
+  "schema": "governance_guards_seed@1",
+  "version": 1,
+  "generatedAtUtc": "2026-12-15T11:16:26.870Z",
+  "authority": {
+    "systemOfRecord": "governance_db"
+  },
+  "newRules": [
+    {
+      "id": "rule.scoring.weight_not_severity@1",
+      "domain_id": null,
+      "title": "Weight is not severity",
+      "statement": "Question weight is a scoring coefficient only; severity is authoritative and read from governance_concerns.severity_if_missing via the question concern_id. minor and advisory both intentionally carry weight 1, so weight alone must never be used to infer severity.",
+      "obligation_type": "must",
+      "severity": "blocking",
+      "authority": "rt/owner",
+      "disposition": "adopt",
+      "source_kind": "workflow",
+      "source_ref": "ONBOARDING-RESEARCH-SCORING.md §3",
+      "implementation_target": "db.table",
+      "target_ref": "governance_concerns.severity_if_missing, governance_stage_questions.weight",
+      "evidence_required": [],
+      "stages": null,
+      "status": "active",
+      "version": 1,
+      "document_id": "onboarding-scoring",
+      "classification": "Onboarding score rule",
+      "why": "Weight maps concern severity to a numeric coefficient, but minor and advisory both weigh 1. Reading severity from weight would misclassify concerns, so severity must be read from the concern record and weight used only for scoring."
+    },
+    {
+      "id": "rule.onboarding.project_row_required@1",
+      "domain_id": null,
+      "title": "Project row required before stage results",
+      "statement": "A project row must exist in governance_onboarding_projects before any governance_stage_results row is written for that project; insert and re-parent triggers reject orphan results, and the score/gate views cover only registered projects. Create the project row first.",
+      "obligation_type": "must",
+      "severity": "blocking",
+      "authority": "rt/owner",
+      "disposition": "adopt",
+      "source_kind": "workflow",
+      "source_ref": "ONBOARDING-RESEARCH-SCORING.md §2",
+      "implementation_target": "db.trigger",
+      "target_ref": "trg_gsr_require_project_insert, trg_gsr_require_project_update, trg_ggr_require_project_insert",
+      "evidence_required": [],
+      "stages": null,
+      "status": "active",
+      "version": 1,
+      "document_id": "onboarding-scoring",
+      "classification": "Onboarding rule",
+      "why": "The score and gate views select FROM governance_onboarding_projects, so a result for an unregistered project would have no score and no gate. Requiring the project row first and rejecting orphans makes the prerequisite explicit instead of a silent gap."
+    },
+    {
+      "id": "rule.onboarding.result_history_append_only@1",
+      "domain_id": null,
+      "title": "Stage results are append-only",
+      "statement": "Corrections to governance_stage_results use UPDATE or UPSERT (INSERT ... ON CONFLICT DO UPDATE), never DELETE+INSERT; AFTER UPDATE/DELETE triggers archive the superseded row in governance_stage_results_history with operation, superseded_at, superseded_by and new_subject_digest. History is append-only.",
+      "obligation_type": "must",
+      "severity": "blocking",
+      "authority": "rt/owner",
+      "disposition": "adopt",
+      "source_kind": "workflow",
+      "source_ref": "ONBOARDING-RESEARCH-SCORING.md §6",
+      "implementation_target": "db.table",
+      "target_ref": "governance_stage_results_history, trg_gsr_history_update, trg_gsr_history_delete",
+      "evidence_required": [],
+      "stages": null,
+      "status": "active",
+      "version": 1,
+      "document_id": "onboarding-scoring",
+      "classification": "Onboarding rule",
+      "why": "Replacing a result in place loses the prior answer, evidence and digest. Trigger-maintained history keeps every superseded version so corrections are auditable without relying on a snapshot convention."
+    }
+  ],
+  "projectRow": {
+    "id": "prj_glaude_gode_harness",
+    "name": "Glaude Gode Harness",
+    "owner_id": "rt/owner",
+    "owner_role": "rt/owner",
+    "domain_ids": "[\"domain.ai_os\",\"domain.harness\"]",
+    "question_set_id": "qset/project-onboarding@1",
+    "status": "onboarding"
+  },
+  "scoreDefinition": {
+    "id": "score/onboarding-research-completeness@1",
+    "formulaJson": "{\"units\":\"weighted_questions\",\"question_weight\":{\"blocking\":3,\"major\":2,\"minor\":1,\"advisory\":1},\"accepted\":\"stage_results.status='answered' AND stage_results.outcome='accept'\",\"complete\":\"accepted AND json_array_length(local_sources) >= question.min_local_sources AND json_array_length(external_sources) >= question.min_external_sources AND (question.allow_unknown=1 OR json_array_length(unknowns)=0) AND answer_json IS NOT NULL AND length(trim(answer_json)) > 1\",\"coverage_percent\":\"100 * sum(weight of accepted) / sum(weight)\",\"completeness_percent\":\"100 * sum(weight of complete) / sum(weight)\",\"view\":\"governance_onboarding_score_v\",\"snapshot_table\":\"governance_stage_scores\",\"validation\":\"structured schema/evidence validation only; no agent review\",\"no_llm_review\":true,\"severity_source\":\"governance_concerns.severity_if_missing via governance_stage_questions.concern_id\",\"weight_semantics\":\"Weight is a scoring coefficient only. Severity is authoritative and read from the concern; minor and advisory both intentionally have weight 1.\"}"
+  }
+}

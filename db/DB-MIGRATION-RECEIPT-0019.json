@@ -1,0 +1,158 @@
+{
+  "schema": "governance_db_migration_receipt@1",
+  "appliedAtUtc": "2026-12-15T11:20:00Z",
+  "executedBy": "host (owner-authorized; direct D1 API write; Watchdog host executor not yet implemented)",
+  "database": {
+    "name": "race-team-findings",
+    "uuid": "fdfa0143-9dff-4868-b8aa-b65d7da51023",
+    "accountId": "6ebd6fd405000633fd2129468f69c9da"
+  },
+  "applied": {
+    "migration": "cloudflare/findings/migrations/0019_governance_stage_results_guards.sql (12 statements)",
+    "seed": "governance/seeds/0019-governance-guards.seed.sql (6 statements)",
+    "selftestFixture": "cloudflare/findings/seeds/9001_test_onboarding_gate_fixture.sql (2 statements)",
+    "selftestCleanup": "cloudflare/findings/seeds/9002_test_onboarding_gate_fixture_cleanup.sql (3 statements)",
+    "failures": 0
+  },
+  "schemaFacts": {
+    "tables": 43,
+    "views": 5,
+    "guardsAndHistoryTriggers": 7,
+    "governanceRules": 416,
+    "uniqueRuleIds": 416,
+    "rulesIncompleteNumberingClassificationWhy": 0,
+    "onboardingProjects": [
+      "prj_glaude_gode_harness"
+    ]
+  },
+  "fixes": {
+    "orphanGuard": [
+      "trg_gsr_require_project_insert",
+      "trg_gsr_require_project_update",
+      "trg_ggr_require_project_insert",
+      "trg_ggr_require_project_update",
+      "trg_gop_guard_delete"
+    ],
+    "appendOnlyHistory": [
+      "governance_stage_results_history",
+      "trg_gsr_history_update",
+      "trg_gsr_history_delete"
+    ],
+    "orphanViews": [
+      "governance_orphan_stage_results_v",
+      "governance_orphan_gate_results_v"
+    ],
+    "weightSemantics": "severity from governance_concerns.severity_if_missing; weight coefficient only; minor and advisory both 1 intentionally",
+    "seededProject": {
+      "id": "prj_glaude_gode_harness",
+      "name": "Glaude Gode Harness",
+      "status": "onboarding",
+      "answers": 0
+    }
+  },
+  "d1GateExercise": {
+    "rules": [
+      {
+        "n": 416,
+        "u": 416
+      }
+    ],
+    "triggers": [
+      {
+        "n": 7
+      }
+    ],
+    "orphanView": [
+      {
+        "n": 0
+      }
+    ],
+    "scoreBefore": [
+      {
+        "total_required_questions": 23,
+        "max_points": 58,
+        "accepted_points": 58,
+        "complete_points": 56,
+        "completeness_percent": 96.55,
+        "rating": "strong"
+      }
+    ],
+    "statusBefore": [
+      {
+        "total_required_questions": 23,
+        "accepted_questions": 23,
+        "complete_questions": 22,
+        "completeness_percent": 96.55,
+        "onboarding_gate_status": "fail"
+      }
+    ],
+    "orphanProbe": {
+      "rejected": true,
+      "error": "query failed 400 7500:governance_stage_results: project_id must exist in governance_onboarding_projects: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)"
+    },
+    "orphanViewAfterProbe": [
+      {
+        "n": 0
+      }
+    ],
+    "historyAfterUpdate": [
+      {
+        "operation": "update",
+        "local_sources": "[]",
+        "new_subject_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000023f"
+      }
+    ],
+    "scoreAfter": [
+      {
+        "total_required_questions": 23,
+        "max_points": 58,
+        "accepted_points": 58,
+        "complete_points": 58,
+        "completeness_percent": 100,
+        "rating": "complete"
+      }
+    ],
+    "statusAfter": [
+      {
+        "total_required_questions": 23,
+        "accepted_questions": 23,
+        "complete_questions": 23,
+        "completeness_percent": 100,
+        "onboarding_gate_status": "pass"
+      }
+    ],
+    "projectDeleteProbe": {
+      "rejected": true,
+      "error": "query failed 400 7500:governance_onboarding_projects: project has stage results; archive it instead of deleting: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)"
+    },
+    "afterCleanup": {
+      "selftestResults": 0,
+      "selftestHistory": 0,
+      "selftestProject": 0,
+      "projects": [
+        {
+          "id": "prj_glaude_gode_harness",
+          "name": "Glaude Gode Harness",
+          "status": "onboarding"
+        }
+      ]
+    },
+    "onboardingScoringMax": [
+      {
+        "n": 20,
+        "m": 20
+      }
+    ],
+    "incompleteRules": [
+      {
+        "n": 0
+      }
+    ]
+  },
+  "notes": [
+    "The fixture was applied, observed and removed; after cleanup the selftest project, results and history are 0.",
+    "The real onboarding project row prj_glaude_gode_harness has no answers yet; its gate remains fail until slots are filled.",
+    "Correction write path is UPDATE/UPSERT (INSERT ... ON CONFLICT DO UPDATE); DELETE is archived as delete but must not be used for corrections."
+  ],
+  "secretsExposed": false
+}

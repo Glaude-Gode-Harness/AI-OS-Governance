@@ -36,7 +36,7 @@ The question set is `qset/project-onboarding@1` — 23 required questions in
 | `stage` | `pre_research` (onboarding / research onboarding) |
 | `answer_type`, `answer_schema` | structured shape the answer must take (`json`, `list`, `text`, …) |
 | `required` | required for the onboarding gate |
-| `weight` | scoring weight from the concern severity (blocking 3, major 2, minor 1, advisory 1) |
+| `weight` | scoring coefficient from the concern severity (blocking 3, major 2, minor 1, advisory 1). Weight is a coefficient only: severity is authoritative and read from `governance_concerns.severity_if_missing` via `concern_id`; **minor and advisory both intentionally weigh 1**, so never infer severity from weight. |
 | `min_local_sources`, `min_external_sources`, `allow_unknown` | evidence rules for a complete answer |
 | `gate_id` | `gate.project-onboarding@1` |
 
@@ -73,6 +73,17 @@ Rules:
   `unknowns` (unless the question allows unknown), and a non-empty `answer_json`.
 - `answer_json` must follow the question's `answer_schema`.
 - **Never a secret value** in `answer_json`, sources or unknowns. Credentials are refs.
+- **Project row first.** A project row must exist in `governance_onboarding_projects` before
+  a `governance_stage_results` row is written. Triggers `trg_gsr_require_project_insert` and
+  `trg_gsr_require_project_update` reject orphan results; the score and gate views only see
+  registered projects. `governance_orphan_stage_results_v` must always be empty.
+- **History is trigger-maintained.** Corrections use `UPDATE` / `UPSERT`
+  (`INSERT ... ON CONFLICT DO UPDATE`), never `DELETE` + `INSERT`. The `AFTER UPDATE` and
+  `AFTER DELETE` triggers archive the superseded row in
+  `governance_stage_results_history` with `operation`, `superseded_at`, `superseded_by`
+  and `new_subject_digest`. History is append-only, so no prior answer or evidence is lost.
+- The project row itself cannot be deleted while it has stage results; archive it with
+  `status='archived'` instead.
 
 ## 3. The score (deterministic, no agent review)
 
@@ -81,7 +92,11 @@ For each required question on a project:
 - **accepted** = `status='answered' AND outcome='accept'`
 - **complete** = accepted **and** evidence rules pass **and** structured answer present
 - each question carries its `weight`; the onboarding set today totals **58 points**
-  (12 blocking × 3 + 11 major × 2)
+  (12 blocking × 3 + 11 major × 2). **Weight is not severity:** severity is read from
+  `governance_concerns.severity_if_missing` via the question's `concern_id`; `minor` and
+  `advisory` both intentionally weigh 1, so severity must never be inferred from weight.
+  The score definition records this in `formula_json.weight_semantics` and
+  `formula_json.severity_source`.
 
 ```
 coverage_percent     = 100 × Σ(weight of accepted) / Σ(weight)
@@ -136,8 +151,10 @@ onboarding gate returns `fail`; the missing slot is explicit rather than hidden.
    `completeness_percent`.
 4. When completeness reaches 100, the gate passes and research → planning → review →
    coding → publishing proceed with the same structured context.
-5. Corrections replace the result row with a new `subject_digest`; history is preserved
-   by scores/decisions (append-only where recorded).
+5. Corrections UPDATE/UPSERT the result row with a new `subject_digest`; the database
+   triggers archive the superseded row in `governance_stage_results_history` (operation,
+   superseded_at, superseded_by, new_subject_digest). Never use DELETE + INSERT for a
+   correction. Deleting a result is also archived as a `delete` history row.
 
 ## 7. Verification queries
 
@@ -155,10 +172,24 @@ SELECT * FROM governance_onboarding_status_v WHERE project_id = 'prj_…';
 ## 8. Current state (measured 2026-12-15)
 
 - D1 `fdfa0143-9dff-4868-b8aa-b65d7da51023` (account `6ebd6fd4…`, GlaudGode Governance)
-  has the full schema through migration 0016 and the onboarding + scoring seeds applied.
+  has the full schema through migration 0019 and the onboarding, scoring, rules and guard
+  seeds applied. 416 governance rules; 43 tables; 7 guard/history triggers.
 - Score definition `score/onboarding-research-completeness@1` present; 23 questions,
-  30 dependencies, gate criteria require completeness 100; max points 58.
+  30 dependencies, gate criteria require completeness 100; max points 58. The score
+  definition carries `weight_semantics` and `severity_source`.
 - Capability manifest row `cap.onboarding-research-score` added
   (`domain.harness`, `pre_research`, `authority=local`, `fallback=block`).
-- Local SQLite check: all complete → 100 / `complete` / gate `pass`; one missing local
-  source → 96.55 / `strong` / gate `fail`.
+- **D1 gate exercise (2026-12-15, not a scratch database):**
+  - fixture project `prj_gate_selftest` + 23 accepted answers, `q.onboarding.23` missing its
+    local source → `completeness_percent = 96.55`, rating `strong`, gate `fail`,
+    `complete_questions = 22`.
+  - UPDATE of that answer's `local_sources` → `governance_stage_results_history` got an
+    `update` row with old `local_sources = []` and the new digest; score `100` / `complete`;
+    gate `pass`, `complete_questions = 23`.
+  - orphan INSERT for an unregistered project was rejected with
+    `governance_stage_results: project_id must exist in governance_onboarding_projects`;
+    deleting the fixture project while results existed was rejected.
+  - fixture removed after the test; `governance_orphan_stage_results_v` returned 0.
+  - real onboarding project row seeded: `prj_glaude_gode_harness` (status `onboarding`,
+    no answers yet, so its gate is still `fail` until the slots are filled).
+- Local SQLite remains only a fast schema check; D1 is the authoritative exercise.

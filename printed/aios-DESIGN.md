@@ -2,7 +2,7 @@
 
 > AI OS design baseline
 
-**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:12:35Z UTC · document `aios-design-md` · version `v1` · status `active` · **27 rules**.
+**Generated from governance database** `fdfa0143-9dff-4868-b8aa-b65d7da51023` at 2026-12-15T11:17:36Z UTC · document `aios-design-md` · version `v1` · status `active` · **27 rules**.
 
 Each rule is individually numbered within this document, with its classification and justification (**the why**). Rule IDs are stable across versions.
 
