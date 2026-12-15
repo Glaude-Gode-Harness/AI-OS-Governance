@@ -1,0 +1,59 @@
+{
+  "schema": "governance_db_provisioning_receipt@1",
+  "createdAtUtc": "2026-12-15T10:53:48Z",
+  "executedBy": "host (owner-authorized direct operation; Watchdog host executor not yet implemented)",
+  "provider": "cloudflare",
+  "account": {
+    "id": "6ebd6fd405000633fd2129468f69c9da",
+    "name": "GlaudGode (Governance)"
+  },
+  "database": {
+    "name": "race-team-findings",
+    "uuid": "fdfa0143-9dff-4868-b8aa-b65d7da51023",
+    "createdAt": "2026-12-15T10:53:48.882Z"
+  },
+  "applied": {
+    "migrations": "cloudflare/findings/migrations/0001..0015 (15 files)",
+    "seeds": [
+      "governance/seeds/0014-governance-config-records.seed.sql",
+      "governance/seeds/0015-governance-onboarding.seed.sql"
+    ],
+    "statements": 130,
+    "statementFailures": 0
+  },
+  "verifiedCounts": {
+    "domains": 4,
+    "concerns": 37,
+    "question_sets": 1,
+    "stage_questions": 23,
+    "question_dependencies": 30,
+    "gates": 1,
+    "capability_manifests": 9,
+    "agent_memory_configs": 3,
+    "design_configs": 3,
+    "governance_findings": 0,
+    "incidents": 0
+  },
+  "objects": [
+    "governance_domains",
+    "governance_question_sets",
+    "governance_concerns",
+    "governance_concern_domains",
+    "governance_gates",
+    "governance_stage_questions",
+    "governance_question_dependencies",
+    "governance_onboarding_projects",
+    "governance_stage_results",
+    "governance_gate_results",
+    "governance_decisions",
+    "governance_unknowns",
+    "governance_onboarding_status_v"
+  ],
+  "secretsExposed": false,
+  "nextSteps": [
+    "Deploy the governance Worker to the Glaude Gode account with D1 binding fdfa0143-9dff-4868-b8aa-b65d7da51023",
+    "Set FINDINGS_TOKEN and HOST_TOKEN as Worker secrets in that account",
+    "Verify Worker / and /mcp tools/list expose governance endpoints/tools",
+    "Replace direct host execution with Watchdog host executor + receipts when implemented"
+  ]
+}

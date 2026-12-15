@@ -1,0 +1,757 @@
+{
+  "schema": "governance_onboarding_seed@1",
+  "version": 1,
+  "generatedAtUtc": "2026-12-15T10:53:38.597Z",
+  "authority": {
+    "systemOfRecord": "governance_db",
+    "projectionPolicy": "files_are_projections_only"
+  },
+  "questionSet": {
+    "id": "qset/project-onboarding@1",
+    "name": "Project onboarding workflow",
+    "version": "1.0.0",
+    "description": "Structured onboarding questions answered before research; answers become the synchronous context for research, planning, review, coding and publishing.",
+    "status": "active"
+  },
+  "gate": {
+    "id": "gate.project-onboarding@1",
+    "name": "Project onboarding readiness",
+    "domain_id": null,
+    "stage": "pre_research",
+    "description": "Passes only when every required active onboarding question has an accepted result for the project.",
+    "criteria": {
+      "questionSetId": "qset/project-onboarding@1",
+      "stage": "pre_research",
+      "allRequiredOutcome": "accept",
+      "blocks": [
+        "research",
+        "planning",
+        "review",
+        "coding",
+        "publishing"
+      ]
+    },
+    "on_fail": "block",
+    "status": "active"
+  },
+  "domains": [
+    {
+      "id": "domain.ai_os",
+      "name": "AI OS product/go-to-market/workflow system",
+      "primary_authority": "Owner + governed reviewer decision records",
+      "enforcement_scope": "Vision, requirements, UX, customer journey, onboarding, role model, funnel readiness"
+    },
+    {
+      "id": "domain.harness",
+      "name": "DSH/Harness runtime and control plane",
+      "primary_authority": "Host-only + reviewer decisions",
+      "enforcement_scope": "Profiles, memory, focus/time, MCP wiring, DB migrations, runtime safety"
+    },
+    {
+      "id": "domain.plugins.owner_install",
+      "name": "Privileged plugin intake (owner-approved install)",
+      "primary_authority": "Owner/Host gate + security review",
+      "enforcement_scope": "Source trust, permissions, capability claims, compatibility, rollback"
+    },
+    {
+      "id": "domain.plugins.marketplace",
+      "name": "Marketplace-distributed plugins",
+      "primary_authority": "Policy gate + publication review",
+      "enforcement_scope": "Package quality, disclosures, docs, schema quality, compatibility, support policy"
+    }
+  ],
+  "concerns": [
+    {
+      "id": "concern.vision.defined",
+      "title": "Vision and expected outcome defined",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.resources.local_access",
+      "title": "Local repo/db/workspace access provided",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.dependencies.listed",
+      "title": "Dependency list provided/validated",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.credentials.working",
+      "title": "Working credentials provided",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.oss.scan",
+      "title": "Public OSS alternatives scanned",
+      "severity_if_missing": "advisory"
+    },
+    {
+      "id": "concern.roles.requirements",
+      "title": "User/role requirements defined",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.filestructure.requirements",
+      "title": "File-structure requirements defined",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.schema.spec.requirements",
+      "title": "Schema/spec requirements researched and defined",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.design.direction",
+      "title": "Design schema/direction provided or researched",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.marketing.materials",
+      "title": "Marketing materials/specs available or researched",
+      "severity_if_missing": "advisory"
+    },
+    {
+      "id": "concern.capabilities.required",
+      "title": "Required capabilities identified",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.vertical.role.journey",
+      "title": "Vertical, role, journey, desired outcome presented",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.funnel.plan",
+      "title": "Sales funnel plan exists or is created",
+      "severity_if_missing": "advisory"
+    },
+    {
+      "id": "concern.onboarding.exists",
+      "title": "Onboarding process exists or is proposed",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.domain.provided",
+      "title": "Domain name provided",
+      "severity_if_missing": "advisory"
+    },
+    {
+      "id": "concern.github.source_repo",
+      "title": "Source repo provided",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.github.destination_repo",
+      "title": "Destination repo provided",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.onboarding.business_intent",
+      "title": "Business apps/projects intent defined",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.integrations.required",
+      "title": "Required integrations listed",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.integrations.selected",
+      "title": "Core integrations selected and connected",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.runbooks.required",
+      "title": "Runbooks needed for each outcome",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.skills.required",
+      "title": "Skills needed to execute runbooks",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.skills.done",
+      "title": "Done criteria defined for each skill",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.contracts.request_schema",
+      "title": "Request structured data defined",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.contracts.request_artifact",
+      "title": "Request artifact defined",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.contracts.response_schema",
+      "title": "Response structured data defined",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.contracts.response_artifact",
+      "title": "Response artifact defined",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.gates.required",
+      "title": "Gates and required parameters defined per outcome",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.integrations.research_impact",
+      "title": "Integration impact on research defined",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.integrations.planning_impact",
+      "title": "Integration impact on planning defined",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.integrations.coding_impact",
+      "title": "Integration impact on coding defined",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.integrations.publishing_impact",
+      "title": "Integration impact on publishing defined",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.integrations.mcp",
+      "title": "Integration MCP connection status known",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.integrations.plugin",
+      "title": "Integration plugin incorporation known",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.source.ownership",
+      "title": "Source ownership (governance/user/apps) defined",
+      "severity_if_missing": "major"
+    },
+    {
+      "id": "concern.authorization.access",
+      "title": "Authorization and access model defined",
+      "severity_if_missing": "blocking"
+    },
+    {
+      "id": "concern.rate_limits.middleware",
+      "title": "Middleware rate limits per request defined",
+      "severity_if_missing": "major"
+    }
+  ],
+  "questions": [
+    {
+      "id": "q.onboarding.01",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.onboarding.business_intent",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 1,
+      "question": "What applications or projects does the user want to create or manage for the business?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"projects\"],\"properties\":{\"projects\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"name\",\"goal\"],\"properties\":{\"name\":{\"type\":\"string\"},\"goal\":{\"type\":\"string\"}}}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.02",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.integrations.required",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 2,
+      "question": "Which integrations are required to manage security, web hosting, databases and domains?",
+      "answer_type": "list",
+      "required": 1,
+      "answer_schema": "{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"cloudflare\",\"github\",\"twilio\",\"email\",\"storage\",\"other\"]}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.03",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.integrations.selected",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 3,
+      "question": "Which core integrations are selected and connected, and what is their connection status?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"selected\"],\"properties\":{\"selected\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"provider\",\"status\"],\"properties\":{\"provider\":{\"type\":\"string\"},\"status\":{\"enum\":[\"connected\",\"missing\",\"planned\"]},\"credentialRefs\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.04",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.capabilities.required",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 4,
+      "question": "Which capabilities are required (System Administration, Repo Management, Hostmaster), and does each exist?",
+      "answer_type": "list",
+      "required": 1,
+      "answer_schema": "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"capabilityId\",\"exists\"],\"properties\":{\"capabilityId\":{\"type\":\"string\",\"enum\":[\"cap.system-administration\",\"cap.repo-management\",\"cap.hostmaster\"]},\"exists\":{\"type\":\"boolean\"},\"evidence\":{\"type\":\"string\"}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.05",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.roles.requirements",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 5,
+      "question": "Who is the user role, who approves, who executes, and what is the workspace role?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"ownerRole\",\"approverRole\",\"executorRole\",\"workspaceRole\"],\"properties\":{\"ownerRole\":{\"const\":\"rt/owner\"},\"approverRole\":{\"const\":\"rt/owner\"},\"executorRole\":{\"const\":\"watchdog-system-administrator\"},\"workspaceRole\":{\"type\":\"string\"}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.06",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.vision.defined",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 6,
+      "question": "What are the desired outcomes for the project or business, and how are they measured?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"outcome\",\"measure\"],\"properties\":{\"outcome\":{\"type\":\"string\"},\"measure\":{\"type\":\"string\"},\"status\":{\"enum\":[\"proposed\",\"accepted\"]}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.07",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.runbooks.required",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 7,
+      "question": "Which runbooks are needed to produce each desired outcome?",
+      "answer_type": "list",
+      "required": 1,
+      "answer_schema": "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.08",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.skills.required",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 8,
+      "question": "Which skills are needed to execute those runbooks?",
+      "answer_type": "list",
+      "required": 1,
+      "answer_schema": "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.09",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.skills.done",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 9,
+      "question": "What does done look like for each skill?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"description\":\"skillId -> array of done criteria\",\"additionalProperties\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.10",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.contracts.request_schema",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 10,
+      "question": "What is the structured data for a request?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"schemaId\"],\"properties\":{\"schemaId\":{\"type\":\"string\"},\"storage\":{\"type\":\"string\"}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.11",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.contracts.request_artifact",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 11,
+      "question": "What is the artifact for a request?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"artifactType\"],\"properties\":{\"artifactType\":{\"type\":\"string\"},\"storage\":{\"type\":\"string\"},\"digest\":{\"type\":\"string\"}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.12",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.contracts.response_schema",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 12,
+      "question": "What is the structured data for a response?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"schemaId\"],\"properties\":{\"schemaId\":{\"type\":\"string\"},\"fields\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.13",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.contracts.response_artifact",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 13,
+      "question": "What is the structured data artifact for a response?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"artifactType\"],\"properties\":{\"artifactType\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.14",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.gates.required",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 14,
+      "question": "Are there gates or required parameters for each outcome?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"outcome\",\"gates\"],\"properties\":{\"outcome\":{\"type\":\"string\"},\"gates\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"requiredParameters\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.15",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.integrations.research_impact",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 15,
+      "question": "How do the required integrations affect research?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"researchImpact\"],\"properties\":{\"researchImpact\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.16",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.integrations.planning_impact",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 16,
+      "question": "How do the required integrations affect the planning process?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"planningImpact\"],\"properties\":{\"planningImpact\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.17",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.integrations.coding_impact",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 17,
+      "question": "How do the required integrations affect the coding process?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"codingImpact\"],\"properties\":{\"codingImpact\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.18",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.integrations.publishing_impact",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 18,
+      "question": "How do the required integrations affect the publishing process?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"publishingImpact\"],\"properties\":{\"publishingImpact\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.19",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.integrations.mcp",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 19,
+      "question": "Are the integrations connected to an MCP server?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"integrations\"],\"properties\":{\"integrations\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"provider\",\"endpoint\",\"configured\"],\"properties\":{\"provider\":{\"type\":\"string\"},\"endpoint\":{\"type\":\"string\"},\"configured\":{\"type\":\"boolean\"},\"auth\":{\"type\":\"string\"}}}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.20",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.integrations.plugin",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 20,
+      "question": "Are the integrations incorporated into a Plugin?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"plugin\"],\"properties\":{\"plugin\":{\"type\":\"object\",\"required\":[\"package\",\"incorporates\"],\"properties\":{\"package\":{\"type\":\"string\"},\"incorporates\":{\"type\":\"boolean\"},\"tools\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"skills\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.21",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.source.ownership",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 21,
+      "question": "Are the source files located in governance, the user domain, or apps?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"artifacts\"],\"properties\":{\"artifacts\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"artifact\",\"plane\",\"location\"],\"properties\":{\"artifact\":{\"type\":\"string\"},\"plane\":{\"enum\":[\"governance\",\"system\",\"user\",\"marketplace\",\"host\"]},\"location\":{\"type\":\"string\"}}}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.22",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.authorization.access",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 22,
+      "question": "How is authorization and access handled?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"requester\",\"approver\",\"executor\"],\"properties\":{\"requester\":{\"type\":\"string\"},\"approver\":{\"type\":\"string\"},\"executor\":{\"type\":\"string\"},\"credentialHandling\":{\"type\":\"string\"},\"gates\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    },
+    {
+      "id": "q.onboarding.23",
+      "question_set_id": "qset/project-onboarding@1",
+      "concern_id": "concern.rate_limits.middleware",
+      "domain_id": null,
+      "stage": "pre_research",
+      "ordinal": 23,
+      "question": "What are the middleware rate limits per request?",
+      "answer_type": "json",
+      "required": 1,
+      "answer_schema": "{\"type\":\"object\",\"required\":[\"currentMiddleware\",\"providerLimits\",\"proposedPolicy\"],\"properties\":{\"currentMiddleware\":{\"type\":\"object\"},\"providerLimits\":{\"type\":\"object\"},\"proposedPolicy\":{\"type\":\"object\"}}}",
+      "required_capability": null,
+      "gate_id": "gate.project-onboarding@1",
+      "status": "active"
+    }
+  ],
+  "questionDependencies": [
+    {
+      "questionId": "q.onboarding.02",
+      "dependsOnQuestionId": "q.onboarding.01"
+    },
+    {
+      "questionId": "q.onboarding.03",
+      "dependsOnQuestionId": "q.onboarding.02"
+    },
+    {
+      "questionId": "q.onboarding.04",
+      "dependsOnQuestionId": "q.onboarding.03"
+    },
+    {
+      "questionId": "q.onboarding.04",
+      "dependsOnQuestionId": "q.onboarding.06"
+    },
+    {
+      "questionId": "q.onboarding.05",
+      "dependsOnQuestionId": "q.onboarding.01"
+    },
+    {
+      "questionId": "q.onboarding.06",
+      "dependsOnQuestionId": "q.onboarding.01"
+    },
+    {
+      "questionId": "q.onboarding.07",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.07",
+      "dependsOnQuestionId": "q.onboarding.06"
+    },
+    {
+      "questionId": "q.onboarding.08",
+      "dependsOnQuestionId": "q.onboarding.07"
+    },
+    {
+      "questionId": "q.onboarding.09",
+      "dependsOnQuestionId": "q.onboarding.08"
+    },
+    {
+      "questionId": "q.onboarding.10",
+      "dependsOnQuestionId": "q.onboarding.07"
+    },
+    {
+      "questionId": "q.onboarding.11",
+      "dependsOnQuestionId": "q.onboarding.10"
+    },
+    {
+      "questionId": "q.onboarding.12",
+      "dependsOnQuestionId": "q.onboarding.10"
+    },
+    {
+      "questionId": "q.onboarding.13",
+      "dependsOnQuestionId": "q.onboarding.12"
+    },
+    {
+      "questionId": "q.onboarding.14",
+      "dependsOnQuestionId": "q.onboarding.06"
+    },
+    {
+      "questionId": "q.onboarding.14",
+      "dependsOnQuestionId": "q.onboarding.07"
+    },
+    {
+      "questionId": "q.onboarding.15",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.15",
+      "dependsOnQuestionId": "q.onboarding.06"
+    },
+    {
+      "questionId": "q.onboarding.16",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.16",
+      "dependsOnQuestionId": "q.onboarding.06"
+    },
+    {
+      "questionId": "q.onboarding.17",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.17",
+      "dependsOnQuestionId": "q.onboarding.06"
+    },
+    {
+      "questionId": "q.onboarding.18",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.18",
+      "dependsOnQuestionId": "q.onboarding.06"
+    },
+    {
+      "questionId": "q.onboarding.19",
+      "dependsOnQuestionId": "q.onboarding.03"
+    },
+    {
+      "questionId": "q.onboarding.19",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.20",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.21",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.22",
+      "dependsOnQuestionId": "q.onboarding.04"
+    },
+    {
+      "questionId": "q.onboarding.23",
+      "dependsOnQuestionId": "q.onboarding.04"
+    }
+  ],
+  "capabilityManifests": [
+    {
+      "id": "gcm_domain_harness_pre_research_cap_system_administration_v1",
+      "domain_id": "domain.harness",
+      "stage": "pre_research",
+      "capability_id": "cap.system-administration",
+      "authority": "host-only",
+      "required": 1,
+      "fallback_outcome": "escalate",
+      "source_kind": "policy",
+      "source_ref": "manifest/watchdog-integrations@2026-12-15",
+      "status": "active"
+    },
+    {
+      "id": "gcm_domain_harness_pre_research_cap_repo_management_v1",
+      "domain_id": "domain.harness",
+      "stage": "pre_research",
+      "capability_id": "cap.repo-management",
+      "authority": "host-only",
+      "required": 1,
+      "fallback_outcome": "block",
+      "source_kind": "policy",
+      "source_ref": "manifest/watchdog-integrations@2026-12-15",
+      "status": "active"
+    },
+    {
+      "id": "gcm_domain_harness_pre_research_cap_hostmaster_v1",
+      "domain_id": "domain.harness",
+      "stage": "pre_research",
+      "capability_id": "cap.hostmaster",
+      "authority": "host-only",
+      "required": 1,
+      "fallback_outcome": "escalate",
+      "source_kind": "policy",
+      "source_ref": "manifest/watchdog-integrations@2026-12-15",
+      "status": "active"
+    }
+  ]
+}

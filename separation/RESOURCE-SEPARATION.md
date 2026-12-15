@@ -85,6 +85,7 @@ Rules:
 | Watchdog migration `war-cf-migration-20261215-090133` | `queued`, `executionId: null`, expired 2026-12-15T09:21:33Z | [observed] admin request read |
 | Watchdog Cloudflare adapter | `operations: ['inventory']` only | [observed] `packages/watchdog-admin/lib/cloudflare-host-adapter.js` |
 | Governance DB slice | migrations `0012`–`0014` + seed pack 0014 exist in the main checkout, untracked; applied cleanly to a temp SQLite DB (7 objects, 12 active seed rows: 6 capability manifests, 3 agent-memory configs, 3 design configs) | [observed] local apply 2026-12-15 |
+| Governance D1 (new Glaude Gode account) | `race-team-findings` uuid `fdfa0143-9dff-4868-b8aa-b65d7da51023` created 2026-12-15T10:53:48Z; migrations 0001–0015 + seeds 0014/0015 applied (130 statements, 0 failures): 4 domains, 37 concerns, 23 onboarding questions, 30 dependencies, 1 gate, 9 capability manifests, 3 memory configs, 3 design configs | [observed] D1 API; receipt in `db/DB-PROVISIONING-RECEIPT-2026-12-15.json` |
 | Live Worker governance endpoints | not advertised by the Worker root; governance MCP tools exist in source only | [observed] GET `/`; source `cloudflare/findings/src/governance.mjs` |
 
 **Inference, to verify once credentials exist:** because the new Glaude Gode account
