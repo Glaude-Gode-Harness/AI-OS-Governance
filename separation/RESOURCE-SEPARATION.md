@@ -218,12 +218,14 @@ Rules:
 - Unknown is not zero: account ownership of the existing Worker/D1 is recorded as
   **open** until credentials exist to verify it.
 - Watchdog/System Admin email (2026-12-15): inbound `agent@agents.glaudegode.com` is
-  configured with Email Routing subdomain `agents.glaudegode.com`, rule id
-  `e0aa7bbb3c1047eeb020f570fc772544` and Worker `watchdog-email`; outbound Email Sending is
-  verified (`email-sending.write`); `CLOUDFLARE_SENDING_TOKEN` is a host credential ref
-  (mode 600), never in the repo. Temporary separation exception: Worker and D1
-  `watchdog-email` `863de5d0…` are in the user account; the `glaudegode.com` apex and its
-  Google Workspace MX were not changed. See `integrations/WATCHDOG-EMAIL.md`.
+  verified (Email Routing subdomain `agents.glaudegode.com`, rule
+  `e0aa7bbb3c1047eeb020f570fc772544`, Worker `watchdog-email`, D1 `watchdog-email`); outbound
+  Email Sending is verified via the Cloudflare MCP OAuth connection
+  (`email-sending.write`). `CLOUDFLARE_SENDING_TOKEN` is a **host credential ref for testing
+  forms and logins** (mode 600), never in a project `.secrets.env`, repo or prompt; it is not
+  the Watchdog mailbox identity. Temporary separation exception: Worker and D1 are in the
+  user account; the `glaudegode.com` apex and its Google Workspace MX were not changed. See
+  `integrations/WATCHDOG-EMAIL.md`.
 
 ## 5. Open items for owner decision
 
