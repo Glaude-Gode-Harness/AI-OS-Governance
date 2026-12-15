@@ -44,9 +44,12 @@ The comparison, including gaps and dispositions, is in
 | `concerns/CONCERN-PIPELINE-GRAPH.md` | 8-stage concern pipeline | draft |
 | `concerns/CONCERN-INTAKE-SCHEMA.json` | concern record schema | draft |
 | `concerns/CONCERN-GRAPH-SCAFFOLD.json` | concern graph scaffold | empty (`nodes: []`) |
-| `db/DB-SEED-PACK-0014-README.md` + `db/seeds/` | governance config authority records (0014) | SQL verified locally; not deployed |
+| `db/DB-SEED-PACK-0014-README.md` + `db/seeds/` | governance config authority records (0014) | deployed to governance D1 |
+| `db/0015_governance_onboarding.sql` + `db/seeds/0015-*` | onboarding schema + 23 questions/concerns/gate | deployed to governance D1 |
+| `db/0016_governance_onboarding_scoring.sql` + `db/seeds/0016-*` | deterministic onboarding/research score + views | deployed to governance D1 |
 | `deploy/CLOUDFLARE-GOVERNANCE-DEPLOY-PLAN.md` | Cloudflare governance deploy plan | not executed |
-| `integrations/WATCHDOG-CAPABILITY-WORKFLOW.md` | 17-question capability, runbook, request/receipt workflow | draft |
+| `integrations/WATCHDOG-CAPABILITY-WORKFLOW.md` | 23-question capability, runbook, request/receipt workflow | draft |
+| `integrations/ONBOARDING-RESEARCH-SCORING.md` | structured onboarding/research completion score (no agent review) | active in DB |
 | `capabilities/watchdog-capabilities.v1.json` | capability manifest: System Administration, Repo Management, Hostmaster + runbooks, skills, done, gates | draft |
 | `schemas/watchdog-operation-catalog.json` | operation catalog: provider, capability, allowed fields, evidence, gates, runbook | draft |
 | `schemas/watchdog-admin-request.schema.json` | request schema `watchdog_admin_request@1` | baseline |

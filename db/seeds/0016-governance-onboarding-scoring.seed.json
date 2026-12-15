@@ -1,0 +1,81 @@
+{
+  "schema": "governance_onboarding_scoring_seed@1",
+  "version": 1,
+  "generatedAtUtc": "2026-12-15T10:58:28.940Z",
+  "authority": {
+    "systemOfRecord": "governance_db",
+    "projectionPolicy": "files_are_projections_only"
+  },
+  "scoreDefinition": {
+    "id": "score/onboarding-research-completeness@1",
+    "metric": "onboarding_research_completeness",
+    "version": "1.0.0",
+    "description": "Deterministic completeness score for the onboarding/research questionnaire. Computed from structured stage results and evidence; no LLM review.",
+    "formula": {
+      "units": "weighted_questions",
+      "question_weight": {
+        "blocking": 3,
+        "major": 2,
+        "minor": 1,
+        "advisory": 1
+      },
+      "accepted": "stage_results.status='answered' AND stage_results.outcome='accept'",
+      "complete": "accepted AND json_array_length(local_sources) >= question.min_local_sources AND json_array_length(external_sources) >= question.min_external_sources AND (question.allow_unknown=1 OR json_array_length(unknowns)=0) AND answer_json IS NOT NULL AND length(trim(answer_json)) > 1",
+      "coverage_percent": "100 * sum(weight of accepted) / sum(weight)",
+      "completeness_percent": "100 * sum(weight of complete) / sum(weight)",
+      "view": "governance_onboarding_score_v",
+      "snapshot_table": "governance_stage_scores",
+      "validation": "structured schema/evidence validation only; no agent review",
+      "no_llm_review": true
+    },
+    "thresholds": {
+      "complete": 100,
+      "strong": 90,
+      "partial": 70,
+      "weak": 40,
+      "empty": 0
+    }
+  },
+  "questionScoringPolicy": {
+    "questionSetId": "qset/project-onboarding@1",
+    "weightBySeverity": {
+      "blocking": 3,
+      "major": 2,
+      "minor": 1,
+      "advisory": 1
+    },
+    "minLocalSources": 1,
+    "minExternalSources": 0,
+    "allowUnknown": 0
+  },
+  "gateUpdate": {
+    "id": "gate.project-onboarding@1",
+    "criteria": {
+      "questionSetId": "qset/project-onboarding@1",
+      "stage": "pre_research",
+      "allRequiredOutcome": "accept",
+      "requiresCompleteEvidence": true,
+      "requiresCompletenessPercent": 100,
+      "scoreDefinitionId": "score/onboarding-research-completeness@1",
+      "blocks": [
+        "research",
+        "planning",
+        "review",
+        "coding",
+        "publishing"
+      ]
+    }
+  },
+  "capabilityManifest": {
+    "id": "gcm_domain_harness_pre_research_cap_onboarding_research_score_v1",
+    "domain_id": "domain.harness",
+    "stage": "pre_research",
+    "capability_id": "cap.onboarding-research-score",
+    "authority": "local",
+    "required": 1,
+    "fallback_outcome": "block",
+    "source_kind": "policy",
+    "source_ref": "score/onboarding-research-completeness@1",
+    "status": "active"
+  }
+}

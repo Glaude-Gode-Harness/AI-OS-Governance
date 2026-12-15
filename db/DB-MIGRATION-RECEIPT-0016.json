@@ -1,0 +1,40 @@
+{
+  "schema": "governance_db_migration_receipt@1",
+  "appliedAtUtc": "2026-12-15T10:58:00Z",
+  "executedBy": "host (owner-authorized direct operation; Watchdog host executor not yet implemented)",
+  "database": {
+    "name": "race-team-findings",
+    "uuid": "fdfa0143-9dff-4868-b8aa-b65d7da51023",
+    "accountId": "6ebd6fd405000633fd2129468f69c9da"
+  },
+  "applied": {
+    "migration": "cloudflare/findings/migrations/0016_governance_onboarding_scoring.sql",
+    "migrationStatements": 10,
+    "seed": "governance/seeds/0016-governance-onboarding-scoring.seed.sql",
+    "seedStatements": 4,
+    "failures": 0
+  },
+  "verified": {
+    "scoreDefinition": "score/onboarding-research-completeness@1",
+    "metric": "onboarding_research_completeness",
+    "questionWeights": {
+      "blocking": 3,
+      "major": 2
+    },
+    "maxPoints": 58,
+    "questions": 23,
+    "dependencies": 30,
+    "gate": "gate.project-onboarding@1",
+    "gateRequiresCompletenessPercent": 100,
+    "views": [
+      "governance_onboarding_score_v",
+      "governance_onboarding_status_v"
+    ],
+    "tables": [
+      "governance_score_definitions",
+      "governance_stage_scores"
+    ]
+  },
+  "noLlmReview": true,
+  "secretsExposed": false
+}
