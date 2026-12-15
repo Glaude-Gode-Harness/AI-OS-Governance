@@ -1,0 +1,74 @@
+{
+  "schema": "governance_db_migration_receipt@1",
+  "appliedAtUtc": "2026-12-15T11:12:00Z",
+  "executedBy": "host (owner-authorized direct operation; Watchdog host executor not yet implemented)",
+  "database": {
+    "name": "race-team-findings",
+    "uuid": "fdfa0143-9dff-4868-b8aa-b65d7da51023",
+    "accountId": "6ebd6fd405000633fd2129468f69c9da"
+  },
+  "applied": {
+    "migration": "cloudflare/findings/migrations/0018_governance_printable_rules.sql (8 statements)",
+    "seeds": [
+      "governance/seeds/0017-governance-rules.seed.sql (11 batched statements, 413 rules)",
+      "governance/seeds/0018-governance-rule-printing.seed.sql (414 statements: documents + 413 rule numbering/classification/why updates)"
+    ],
+    "failures": 0
+  },
+  "verified": {
+    "governance_documents": 14,
+    "governance_rules": 413,
+    "unique_rule_ids": 413,
+    "rules_without_document_number_classification_why": 0,
+    "rule_counts_by_document": {
+      "agents-md": 94,
+      "aios-agents-md": 41,
+      "aios-design-md": 27,
+      "aios-readme": 8,
+      "concern-intake": 9,
+      "concern-pipeline": 15,
+      "core-plan": 53,
+      "deploy-plan": 14,
+      "governance-blueprint": 33,
+      "governance-requirements": 1,
+      "mapping-matrix": 11,
+      "onboarding-scoring": 17,
+      "resource-separation": 27,
+      "watchdog-workflow": 63
+    },
+    "views": [
+      "governance_rule_summary_v",
+      "governance_rule_documents_v"
+    ],
+    "printed_outputs": {
+      "AGENTS.md": {
+        "document_id": "agents-md",
+        "rules": 94,
+        "path": "printed/AGENTS.md"
+      },
+      "aios-AGENTS.md": {
+        "document_id": "aios-agents-md",
+        "rules": 41,
+        "path": "printed/aios-AGENTS.md"
+      },
+      "aios-DESIGN.md": {
+        "document_id": "aios-design-md",
+        "rules": 27,
+        "path": "printed/aios-DESIGN.md"
+      },
+      "governance-all.md": {
+        "documents": 14,
+        "rules": 413,
+        "path": "printed/governance-all.md"
+      }
+    },
+    "every_rule_has": [
+      "unique id rule.<slug>@<version>",
+      "document_id",
+      "rule_number (per document)",
+      "classification",
+      "why"
+    ]
+  },
+  "secretsExposed": false
+}

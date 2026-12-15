@@ -47,7 +47,9 @@ The comparison, including gaps and dispositions, is in
 | `db/DB-SEED-PACK-0014-README.md` + `db/seeds/` | governance config authority records (0014) | deployed to governance D1 |
 | `db/0015_governance_onboarding.sql` + `db/seeds/0015-*` | onboarding schema + 23 questions/concerns/gate | deployed to governance D1 |
 | `db/0016_governance_onboarding_scoring.sql` + `db/seeds/0016-*` | deterministic onboarding/research score + views | deployed to governance D1 |
-| `db/0017_governance_rules.sql` + `db/seeds/0017-governance-rules.seed.*` | governance rules table: one row per rule, unique `rule.<slug>@<version>` (62 rules) | deployed to governance D1 |
+| `db/0017_governance_rules.sql` + `db/seeds/0017-governance-rules.seed.*` | governance rules: one row per rule, unique `rule.<slug>@<version>`; 413 rules across 14 documents | deployed to governance D1 |
+| `db/0018_governance_printable_rules.sql` + `db/seeds/0018-*` | per-document numbering, classification and why; `governance_documents` + `governance_rule_documents_v` | deployed to governance D1 |
+| `scripts/print-governance.mjs` | prints governance documents (AGENTS.md, DESIGN.md, ...) from the DB with numbered rules, classification and why | active |
 | `deploy/CLOUDFLARE-GOVERNANCE-DEPLOY-PLAN.md` | Cloudflare governance deploy plan | not executed |
 | `integrations/WATCHDOG-CAPABILITY-WORKFLOW.md` | 23-question capability, runbook, request/receipt workflow | draft |
 | `integrations/ONBOARDING-RESEARCH-SCORING.md` | structured onboarding/research completion score (no agent review) | active in DB |

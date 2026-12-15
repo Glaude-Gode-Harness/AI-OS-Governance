@@ -1,0 +1,3030 @@
+{
+  "schema": "governance_rule_printing_seed@1",
+  "version": 1,
+  "generatedAtUtc": "2026-12-15T11:04:34.765Z",
+  "authority": {
+    "systemOfRecord": "governance_db",
+    "projectionPolicy": "files_are_projections_only"
+  },
+  "documents": [
+    {
+      "id": "agents-md",
+      "title": "AGENTS.md",
+      "description": "Race Team durable operating contract (root AGENTS.md)",
+      "kind": "agent-contract",
+      "output_path": "AGENTS.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "aios-agents-md",
+      "title": "AI OS AGENTS.md",
+      "description": "AI OS baseline agent operating contract",
+      "kind": "agent-contract",
+      "output_path": "docs/ai-os/AGENTS.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "aios-design-md",
+      "title": "AI OS DESIGN.md",
+      "description": "AI OS design baseline",
+      "kind": "design-system",
+      "output_path": "docs/ai-os/DESIGN.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "aios-readme",
+      "title": "AI OS README.md",
+      "description": "AI OS baseline overview",
+      "kind": "readme",
+      "output_path": "docs/ai-os/README.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "watchdog-workflow",
+      "title": "Watchdog capability workflow",
+      "description": "Capability, runbook, request/receipt workflow (23 questions)",
+      "kind": "workflow",
+      "output_path": "integrations/WATCHDOG-CAPABILITY-WORKFLOW.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "onboarding-scoring",
+      "title": "Onboarding / research scoring",
+      "description": "Deterministic onboarding/research completeness score",
+      "kind": "workflow",
+      "output_path": "integrations/ONBOARDING-RESEARCH-SCORING.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "governance-blueprint",
+      "title": "Domain governance blueprint",
+      "description": "DB-driven, non-prose domain governance model",
+      "kind": "governance-model",
+      "output_path": "domains/DOMAIN-GOVERNANCE-BLUEPRINT.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "concern-pipeline",
+      "title": "Concern pipeline graph",
+      "description": "Stages, concern propagation and parallel model",
+      "kind": "workflow",
+      "output_path": "concerns/CONCERN-PIPELINE-GRAPH.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "concern-intake",
+      "title": "Concern intake schema",
+      "description": "Concern record fields, enums and rules",
+      "kind": "schema",
+      "output_path": "concerns/CONCERN-INTAKE-SCHEMA.json",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "resource-separation",
+      "title": "Resource separation",
+      "description": "Cloudflare and GitHub resource separation",
+      "kind": "governance-model",
+      "output_path": "separation/RESOURCE-SEPARATION.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "core-plan",
+      "title": "AI OS core plan",
+      "description": "Three planes, data authority and invariants",
+      "kind": "plan",
+      "output_path": "core/ai-os-core-plan.v1.json",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "mapping-matrix",
+      "title": "AIOS reference mapping matrix",
+      "description": "Source clause to harness target mapping",
+      "kind": "plan",
+      "output_path": "domains/AIOS-REFERENCE-TO-HARNESS-MAPPING-MATRIX.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "deploy-plan",
+      "title": "Cloudflare governance deploy plan",
+      "description": "Governance slice deployment and parity plan",
+      "kind": "plan",
+      "output_path": "deploy/CLOUDFLARE-GOVERNANCE-DEPLOY-PLAN.md",
+      "version": "v1",
+      "status": "active"
+    },
+    {
+      "id": "governance-requirements",
+      "title": "Governance requirements",
+      "description": "Owner requirements for printable governance",
+      "kind": "governance-model",
+      "output_path": null,
+      "version": "v1",
+      "status": "active"
+    }
+  ],
+  "ruleNumbering": [
+    {
+      "id": "rule.core.process_is_product@1",
+      "document_id": "agents-md",
+      "rule_number": 1,
+      "classification": "Constitution rule",
+      "why": "Workarounds let a known defect ship and force every later lap to route around it. Fixing the owning process instead of exiting around it keeps the contract enforceable and stops the team normalizing a broken system."
+    },
+    {
+      "id": "rule.core.db_system_of_record@1",
+      "document_id": "agents-md",
+      "rule_number": 2,
+      "classification": "Constitution rule",
+      "why": "When JSON or files are treated as the destination, roles, findings and run history diverge between worktrees and sessions. Making the DB authoritative gives every seat one current record that only the host mutates."
+    },
+    {
+      "id": "rule.core.no_self_performance_write@1",
+      "document_id": "agents-md",
+      "rule_number": 3,
+      "classification": "Constitution rule",
+      "why": "An agent that can write its own run record can inflate outcomes and corrupt the leaderboard used for role and cost decisions. Host-only recording keeps performance evidence independent of the agent being measured."
+    },
+    {
+      "id": "rule.core.rank_cost_per_validated_outcome@1",
+      "document_id": "agents-md",
+      "rule_number": 4,
+      "classification": "Constitution rule",
+      "why": "Ranking by raw speed, tool count or average score rewards activity and invites Goodhart gaming. Cost per validated outcome on clean same-version runs compares agents on the result the owner actually pays for."
+    },
+    {
+      "id": "rule.core.no_allowance_disclosure@1",
+      "document_id": "agents-md",
+      "rule_number": 5,
+      "classification": "Constitution rule",
+      "why": "Telling a seat its remaining lap, revision or chance budget turns the budget into a target and invites gaming or premature stopping. Withholding allowances keeps evaluation fair and the revision policy coordinator-owned."
+    },
+    {
+      "id": "rule.core.existing_sessions_are_team@1",
+      "document_id": "agents-md",
+      "rule_number": 6,
+      "classification": "Constitution rule",
+      "why": "Spawning a replacement session splits ownership and loses the handoff, findings and context built in the live session. Reusing existing sessions keeps one accountable team instead of duplicate agents racing on the same work."
+    },
+    {
+      "id": "rule.core.role_prompt_is_db_record@1",
+      "document_id": "agents-md",
+      "rule_number": 7,
+      "classification": "Constitution rule",
+      "why": "Role prompts kept in files or prose drift from the versioned role that the runbook and gates reference. Storing them as DB records makes the active prompt a versioned, inspectable object in the system of record."
+    },
+    {
+      "id": "rule.core.owner_approves_focus@1",
+      "document_id": "agents-md",
+      "rule_number": 8,
+      "classification": "Constitution rule",
+      "why": "If the PM or an agent could set focus, work would drift to whatever a lap finds interesting. Owner-only approval keeps one authoritative direction and preserves the A→B=C shift history."
+    },
+    {
+      "id": "rule.core.ack_is_not_signoff@1",
+      "document_id": "agents-md",
+      "rule_number": 9,
+      "classification": "Constitution rule",
+      "why": "A quick ACK can arrive without the receiver having checked references, scope or missing resources. Requiring explicit acceptance makes ownership transfer a verified act rather than a courtesy reply."
+    },
+    {
+      "id": "rule.core.missing_resource_stops_lap@1",
+      "document_id": "agents-md",
+      "rule_number": 10,
+      "classification": "Constitution rule",
+      "why": "Proceeding without a required resource produces guessed work that must be redone and hides the gap. Stopping at the gap forces the owning layer to supply the resource and keeps the failure typed."
+    },
+    {
+      "id": "rule.core.windows_board_snapshot@1",
+      "document_id": "agents-md",
+      "rule_number": 11,
+      "classification": "Constitution rule",
+      "why": "Live cross-profile reads can hit the wrong data plane, leak across project boundaries or block on an unavailable host. Importing a frozen snapshot keeps the Linux web profile reading a bounded, reproducible copy."
+    },
+    {
+      "id": "rule.core.protect_active_checkouts@1",
+      "document_id": "agents-md",
+      "rule_number": 12,
+      "classification": "Constitution rule",
+      "why": "Cleanup of a checkout with a running agent destroys uncommitted work and severs the agent's reference set. Protecting active checkouts preserves in-flight work until the owner releases it."
+    },
+    {
+      "id": "rule.core.lead_orchestrates@1",
+      "document_id": "agents-md",
+      "rule_number": 13,
+      "classification": "Constitution rule",
+      "why": "When the Lead authors the plan, role or code it also reviews itself, breaking author≠reviewer and concentrating each decision in one seat. Keeping the Lead to orchestration preserves independent research, planning and review."
+    },
+    {
+      "id": "rule.core.evidence_or_unknown@1",
+      "document_id": "agents-md",
+      "rule_number": 14,
+      "classification": "Constitution rule",
+      "why": "Uncited claims are indistinguishable from invention and quietly become assumptions in downstream plans. Requiring a citation or an explicit unknown makes the basis of every claim checkable."
+    },
+    {
+      "id": "rule.core.missing_agents_md_alarm@1",
+      "document_id": "agents-md",
+      "rule_number": 15,
+      "classification": "Constitution rule",
+      "why": "A silently missing AGENTS.md means new sessions start without the operating contract and the architecture check misses a broken projection. Treating its absence as an alarm ensures the memory layer is repaired, not tolerated."
+    },
+    {
+      "id": "rule.core.memory_settings_d1@1",
+      "document_id": "agents-md",
+      "rule_number": 16,
+      "classification": "Constitution rule",
+      "why": "A local settings file diverges per host and cannot be audited or restored with the project. D1-backed settings keep one host-owned, versioned record of memory behavior."
+    },
+    {
+      "id": "rule.core.design_system_tokens@1",
+      "document_id": "agents-md",
+      "rule_number": 17,
+      "classification": "Constitution rule",
+      "why": "Hardcoded colors, spacing and assets drift from the host theme and break dark mode, density and accessibility. Token-based UI keeps every surface consistent with the installed DSH visual language."
+    },
+    {
+      "id": "rule.core.signoff_ai_position@1",
+      "document_id": "agents-md",
+      "rule_number": 18,
+      "classification": "Constitution rule",
+      "why": "Manual owner attestation does not scale and creates a signature obligation the owner cannot absorb per change. Delegating sign-off to a versioned reviewer position with a decision record makes acceptance repeatable and auditable."
+    },
+    {
+      "id": "rule.core.no_fifth_outcome@1",
+      "document_id": "agents-md",
+      "rule_number": 19,
+      "classification": "Constitution rule",
+      "why": "A 'conditional pass' hides an unresolved return under an approving label and lets work proceed with an open defect. Restricting outcomes to approve, return, escalate and block makes each decision actionable and machine-checkable."
+    },
+    {
+      "id": "rule.core.verdict_binding@1",
+      "document_id": "agents-md",
+      "rule_number": 20,
+      "classification": "Constitution rule",
+      "why": "A prose verdict cannot prove which artifact or version was reviewed or who signed it. Binding the verdict to a subject digest and signer identity makes the decision verifiable and blocks sign-off on stale content."
+    },
+    {
+      "id": "rule.core.no_owner_command_requests@1",
+      "document_id": "agents-md",
+      "rule_number": 21,
+      "classification": "Constitution rule",
+      "why": "Asking the owner to run a command turns a missing capability into manual labor and stalls the lap on a human. Naming the missing capability as a block routes it to the owning layer where it can be provisioned."
+    },
+    {
+      "id": "rule.core.governance_writes_host_only@1",
+      "document_id": "agents-md",
+      "rule_number": 22,
+      "classification": "Constitution rule",
+      "why": "Agents that can write governance records can grant themselves permissions or alter rules they are subject to. Host-only provisioned writes keep policy authority outside the governed loop."
+    },
+    {
+      "id": "rule.core.silence_safe_default@1",
+      "document_id": "agents-md",
+      "rule_number": 23,
+      "classification": "Constitution rule",
+      "why": "Inaction after a timeout should never justify destructive cleanup or permission changes the owner did not see. Limiting silent actions to reversible status changes protects data while keeping the watchdog useful."
+    },
+    {
+      "id": "rule.core.repo_root_kernel_space@1",
+      "document_id": "agents-md",
+      "rule_number": 24,
+      "classification": "Constitution rule",
+      "why": "Ad-hoc root files accumulate, confuse ownership and can shadow declared entry points or temp state. A declared root layout makes writes reviewable and keeps project data out of kernel space."
+    },
+    {
+      "id": "rule.values.focus_one_active@1",
+      "document_id": "agents-md",
+      "rule_number": 25,
+      "classification": "Canonical value",
+      "why": "Multiple competing focuses let seats justify any activity and make prioritization unverifiable. A single owner-approved focus gives every lap one direction to measure against."
+    },
+    {
+      "id": "rule.values.project_time_utc@1",
+      "document_id": "agents-md",
+      "rule_number": 26,
+      "classification": "Canonical value",
+      "why": "Local clocks and timezones make elapsed time and lap ordering non-comparable and let DST rewrite history. One UTC baseline keeps records consistent across hosts, agents and travel."
+    },
+    {
+      "id": "rule.values.fail_hard_fast@1",
+      "document_id": "agents-md",
+      "rule_number": 27,
+      "classification": "Canonical value",
+      "why": "Continuing past a failure bakes the defect into later stages and multiplies rework. Stopping at the lowest layer preserves the work and makes the exact gap fixable."
+    },
+    {
+      "id": "rule.values.fallback_escape_route@1",
+      "document_id": "agents-md",
+      "rule_number": 28,
+      "classification": "Canonical value",
+      "why": "A fallback that depends on the failing role's own resources cannot run when that role is blocked. An independently runnable fallback owned by the coordinator keeps the lap from deadlocking."
+    },
+    {
+      "id": "rule.values.governed_do_not_govern_themselves@1",
+      "document_id": "agents-md",
+      "rule_number": 29,
+      "classification": "Canonical value",
+      "why": "A lap that can edit its own prompt, approvals or revision policy can weaken the rules it is judged by. Separating governance from the running loop keeps evaluation honest and the policy record coordinator-owned."
+    },
+    {
+      "id": "rule.domain.separate_lanes@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 1,
+      "classification": "Governance domain rule",
+      "why": "Without separate lanes, a gate that passes in one domain (for example marketplace publication) would silently authorize a change in another (for example harness runtime or credentials). Independent runbooks and gate criteria keep evidence and approval scoped to the domain that owns the risk."
+    },
+    {
+      "id": "rule.domain.document_pack@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 2,
+      "classification": "Governance domain rule",
+      "why": "A domain with no VISION, CAPABILITY-MANIFEST, CONCERNS, STAGE-CONTRACTS, GATES or EVIDENCE-SCHEMA has nowhere to record what it requires and how it is checked, so reviewers fall back to prose. Per-domain packs make the questions, stage contracts and evidence schema inspectable before a gate runs."
+    },
+    {
+      "id": "rule.domain.typed_outcomes_only@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 3,
+      "classification": "Governance domain rule",
+      "why": "Freeform completion such as 'looks good' or 'done' cannot be consumed by a gate or audited later. Typed accept/block/return/escalate records let the pipeline compute open concerns, stop dependents and bind a digest to every decision."
+    },
+    {
+      "id": "rule.domain.stage_record_min@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 4,
+      "classification": "Governance domain rule",
+      "why": "Without the minimum fields a decision cannot be traced to its question, evidence, actor or time, so a later reader cannot tell what was actually checked. The source arrays, unknowns and subjectDigest make each step record verifiable and replayable."
+    },
+    {
+      "id": "rule.domain.parallel_by_concern@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 5,
+      "classification": "Governance domain rule",
+      "why": "Sequencing every concern serially wastes capacity, while parallelizing whole stages invites work ahead of its approvals. Fan-out by concern with strict per-concern order gives throughput without letting planning or coding start on unaccepted upstream answers."
+    },
+    {
+      "id": "rule.domain.capability_preflight@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 6,
+      "classification": "Governance domain rule",
+      "why": "Otherwise a stage proceeds on the assumption that a tool or credential exists and the defect surfaces midway through costly work, often as a workaround. Blocking at stage start with missing_capability names the exact gap for the owner."
+    },
+    {
+      "id": "rule.domain.db_owns_config@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 7,
+      "classification": "Governance domain rule",
+      "why": "Capability, memory and design configuration copied into files silently forks from the authoritative record, and edits land in the projection. Making files projections means the DB wins and the drift is reported instead of acted on."
+    },
+    {
+      "id": "rule.domain.no_stage_without_record@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 8,
+      "classification": "Governance domain rule",
+      "why": "A stage that can complete outside the DB leaves no evidence payload, so gates and later stages rely on memory or prose. Requiring a DB record with its evidence is what makes the gate computable at all."
+    },
+    {
+      "id": "rule.domain.required_mcp_tools@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 9,
+      "classification": "Governance domain rule",
+      "why": "Governance only works if agents can read and write domain, concern, stage, capability, gate and decision records through a governed surface. Naming the tool classes keeps agents from reaching around the model through ad hoc files or direct SQL."
+    },
+    {
+      "id": "rule.domain.step_accept_block@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 10,
+      "classification": "Governance domain rule",
+      "why": "A runbook step without explicit next actions degrades into a shrug when a capability is missing. Declaring onAccept/onBlock makes the stopping condition executable so a block stops the lap instead of being noted and skipped."
+    },
+    {
+      "id": "rule.domain.definition_of_done@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 11,
+      "classification": "Governance domain rule",
+      "why": "Without a concrete done list, a slice can declare victory after seeding tables while runbooks, typed outputs and independent review are still missing. The list ties completion to DB records, per-stage runbooks, typed evidence and versioned packs."
+    },
+    {
+      "id": "rule.pipeline.stage_order@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 1,
+      "classification": "Stage pipeline rule",
+      "why": "Stages are listed in one order so readiness gates cannot be skipped or reordered for convenience. Enforcing per-concern order ensures a concern is not planned before its research, or coded before its plan is accepted."
+    },
+    {
+      "id": "rule.pipeline.stage_cannot_close@1",
+      "document_id": "concern-intake",
+      "rule_number": 1,
+      "classification": "Stage pipeline rule",
+      "why": "A stage can be closed by an answer that lacks a source or digest, leaving no way to verify it. Requiring an answered question, outcome, evidence arrays and a bound digest, plus a local source for accept, prevents unsupported completion."
+    },
+    {
+      "id": "rule.pipeline.planner_is_onboarding_agent@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 2,
+      "classification": "Stage pipeline rule",
+      "why": "Splitting onboarding from planning leaves nobody accountable for pre_research readiness, so research starts on missing access or credentials. Making the planner also the onboarding agent gives one owner for opening concern records before research."
+    },
+    {
+      "id": "rule.onboarding.questions_required@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 1,
+      "classification": "Onboarding rule",
+      "why": "The 23 required questions are the slots that downstream research, planning, review and coding rely on; skipping them leaves those stages searching for structure. Gating on all answers accepted and complete prevents work starting on an incomplete brief."
+    },
+    {
+      "id": "rule.onboarding.answers_structured@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 2,
+      "classification": "Onboarding rule",
+      "why": "A prose answer is not checkable and tends to leak credentials. Requiring governance_stage_results with answer_json matching answer_schema plus evidence refs, and no secret values, makes answers validatable and safe."
+    },
+    {
+      "id": "rule.onboarding.gate_completeness@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 1,
+      "classification": "Onboarding rule",
+      "why": "A gate that passes with 'mostly answered' lets research and planning start on incomplete context, and downstream stages then guess at or search for the missing fields. Requiring every required question accepted AND complete (structured answer plus evidence) blocks until the brief is actually complete."
+    },
+    {
+      "id": "rule.onboarding.score_deterministic@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 2,
+      "classification": "Onboarding rule",
+      "why": "A prose interview loses structure and gets a subjective agent review that cannot be reproduced. Weighted SQL completeness over structured, evidenced answers makes the score repeatable and auditable."
+    },
+    {
+      "id": "rule.onboarding.score_agent_rating@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 3,
+      "classification": "Onboarding rule",
+      "why": "If the onboarding agent's rating is subjective, filling slots with guesses is indistinguishable from doing the work. Tying the rating to the computed completeness, recorded host-side, while ranking stays cost per validated outcome, keeps quality measurable without rewarding speed."
+    },
+    {
+      "id": "rule.onboarding.partial_answers@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 4,
+      "classification": "Onboarding rule",
+      "why": "Forcing every answer in the first five minutes produces guesses, while allowing partials keeps unanswered slots visible so gaps can be filled as information arrives. The score makes the gap explicit instead of hiding it behind a 'completed' step."
+    },
+    {
+      "id": "rule.integration.selected@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 3,
+      "classification": "Integration rule",
+      "why": "Provisioning against the wrong Cloudflare account or GitHub org is a realistic and costly error. Naming Cloudflare and GitHub while requiring each request to identify the exact provider, account/org and resource prevents acting on the wrong plane."
+    },
+    {
+      "id": "rule.integration.capabilities@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 4,
+      "classification": "Integration rule",
+      "why": "Without the three capabilities declared, capability preflight has no names to check and agents assume provider access they do not have. The manifest makes System Administration, Repo Management and Hostmaster explicit and preflightable."
+    },
+    {
+      "id": "rule.integration.watchdog_authority@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 5,
+      "classification": "Integration rule",
+      "why": "If agents can execute provider mutations themselves, credentials become ambient and mutations go unaudited. Making the Watchdog Host the only executor with refs-only resolution keeps agent requests and receipts as the entire privileged path."
+    },
+    {
+      "id": "rule.integration.request_receipt@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 6,
+      "classification": "Integration rule",
+      "why": "A mutation without a paired request and receipt leaves no scope, approval, before/after evidence or rollback record. Enforcing the pair with secretsExposed=false and TTL/rollback gates turns privileged actions into auditable events."
+    },
+    {
+      "id": "rule.integration.credential_intake@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 7,
+      "classification": "Integration rule",
+      "why": "Credential values in prompts, requests, repos or DB rows leak and cannot be rotated safely. Host-owned secure intake with refs-only everywhere keeps values out of agent reach while preserving rotatability."
+    },
+    {
+      "id": "rule.integration.source_planes@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 8,
+      "classification": "Integration rule",
+      "why": "Mixing governance docs, implementation and user code in one repo blurs ownership and lets the wrong plane change policy or credentials. Plane-specific repos and repo+digest references make the boundary explicit."
+    },
+    {
+      "id": "rule.integration.account_separation@1",
+      "document_id": "resource-separation",
+      "rule_number": 1,
+      "classification": "Integration rule",
+      "why": "If governance and user data share a Cloudflare account, a user-plane token or agent mistake can reach the governance DB and secrets. A dedicated Glaude Gode account for sensitive governance, with no shared tokens, makes the boundary account-level."
+    },
+    {
+      "id": "rule.integration.mcp_read_only@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 9,
+      "classification": "Integration rule",
+      "why": "Provider MCP tools carry a real credential context and can write, so mutations through them would bypass approval, receipts and scope. Restricting them to least-privilege read-only research keeps privileged writes on the audited Watchdog seam."
+    },
+    {
+      "id": "rule.integration.publishing_gates@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 10,
+      "classification": "Integration rule",
+      "why": "A release can be published without the reviewed source, health check or rollback, leaving no way to recover or prove what shipped. The gate binds the approved review digest to a completed provider receipt and rollback reference."
+    },
+    {
+      "id": "rule.integration.research_impact@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 11,
+      "classification": "Integration rule",
+      "why": "Research that assumes provider access produces plans built on capabilities that do not exist and credentials nobody holds. Starting from manifest and inventory readiness, and blocking missing_capability, keeps research grounded in what can actually be done."
+    },
+    {
+      "id": "rule.integration.planning_impact@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 12,
+      "classification": "Integration rule",
+      "why": "A plan step that does not name capability, operation, evidence and rollback cannot be preflighted or executed safely. The fields make the plan executable through Watchdog and let missing capability block before work starts."
+    },
+    {
+      "id": "rule.integration.coding_impact@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 13,
+      "classification": "Integration rule",
+      "why": "Code that embeds credentials or calls provider APIs directly bypasses the host boundary and redaction. Keeping adapters in the host and testing schema, redaction and rollback with fixtures keeps the seam enforced in code."
+    },
+    {
+      "id": "rule.rate_limits.middleware@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 14,
+      "classification": "Rate-limit rule",
+      "why": "The current plugin has no limiter, so one request can make unbounded calls, trip provider 429s that block for minutes, or hang past the tool timeout. The draft per-request budgets bound calls, time and retries and force a typed blocked receipt on 429."
+    },
+    {
+      "id": "rule.core.precedence_order@1",
+      "document_id": "agents-md",
+      "rule_number": 30,
+      "classification": "Constitution rule",
+      "why": "Without an explicit order, agents resolve conflicts by intuition and can let project files override system instructions or the reverse. A fixed precedence makes conflict resolution deterministic and preserves higher-authority instructions."
+    },
+    {
+      "id": "rule.core.record_wins_report_drift@1",
+      "document_id": "agents-md",
+      "rule_number": 31,
+      "classification": "Constitution rule",
+      "why": "Silently choosing between a stale file and the live record hides which source is authoritative. Declaring the record the winner and reporting drift surfaces the inconsistency for repair."
+    },
+    {
+      "id": "rule.core.role_from_db_and_handoff@1",
+      "document_id": "agents-md",
+      "rule_number": 32,
+      "classification": "Constitution rule",
+      "why": "Baking role or lap details into AGENTS.md makes it stale as soon as assignments change and duplicates the DB. Reading role, runbook and lap from the live records keeps each session aligned with its actual assignment."
+    },
+    {
+      "id": "rule.focus.first_class_record@1",
+      "document_id": "agents-md",
+      "rule_number": 33,
+      "classification": "Focus value rule",
+      "why": "Treating focus as a chat label or a goal lets it change with conversation and lose its approval history. Making focus its own record gives the project one stable, owner-approved direction."
+    },
+    {
+      "id": "rule.focus.abc_fields@1",
+      "document_id": "agents-md",
+      "rule_number": 34,
+      "classification": "Focus value rule",
+      "why": "A focus with only a target has no memory of what the shift replaced or why. Recording A, B and C makes each shift explain the transition and preserves continuity."
+    },
+    {
+      "id": "rule.focus.authoritative_files@1",
+      "document_id": "agents-md",
+      "rule_number": 35,
+      "classification": "Focus value rule",
+      "why": "If focus lives in several places, agents read a stale copy and disagree about the current direction. One authoritative record plus append-only history gives every renderer the same source."
+    },
+    {
+      "id": "rule.focus.not_static_prompt@1",
+      "document_id": "agents-md",
+      "rule_number": 36,
+      "classification": "Focus value rule",
+      "why": "Copying focus into a prompt freezes it; when the owner shifts focus, the static text keeps directing work at the old target. Keeping focus as dynamic context ensures every request renders the current approved direction."
+    },
+    {
+      "id": "rule.focus.owner_only_shift@1",
+      "document_id": "agents-md",
+      "rule_number": 37,
+      "classification": "Focus value rule",
+      "why": "Letting an agent or the PM edit focus makes the project's direction change without owner approval and rewrites the record of what was decided. Immutable owner-approved shifts keep authority and history intact."
+    },
+    {
+      "id": "rule.focus.missing_stop@1",
+      "document_id": "agents-md",
+      "rule_number": 38,
+      "classification": "Focus value rule",
+      "why": "An agent that guesses a focus when the record is missing will work confidently in the wrong direction. Stopping to report the gap gets the owner to restore the record before work starts."
+    },
+    {
+      "id": "rule.focus.alignment_not_activity@1",
+      "document_id": "agents-md",
+      "rule_number": 39,
+      "classification": "Focus value rule",
+      "why": "Activity metrics can be green while the team works on the wrong thing. Measuring briefs, handoffs and dashboards against A→B=C keeps work tied to the approved outcome."
+    },
+    {
+      "id": "rule.values.project_time_authority@1",
+      "document_id": "agents-md",
+      "rule_number": 40,
+      "classification": "Canonical value",
+      "why": "If display timezone or local time is stored, travel and DST rewrite history and elapsed time becomes inconsistent. Keeping the UTC baseline authoritative and rendering timezone as a projection preserves the record."
+    },
+    {
+      "id": "rule.values.fail_no_retry_unchanged@1",
+      "document_id": "agents-md",
+      "rule_number": 41,
+      "classification": "Canonical value",
+      "why": "Retrying unchanged work or writing optimistic reports hides a recurring failure and burns tokens on the same outcome. Typed failure events make the failure visible at the owning layer so it can actually be fixed."
+    },
+    {
+      "id": "rule.values.fallback_receive_side_first@1",
+      "document_id": "agents-md",
+      "rule_number": 42,
+      "classification": "Canonical value",
+      "why": "A handoff auto-accepted on receipt transfers ownership before the receiver has verified references or scope. Analyzing the handoff first catches missing inputs and blocking questions while the sender still owns the work."
+    },
+    {
+      "id": "rule.belief.process_before_output@1",
+      "document_id": "agents-md",
+      "rule_number": 43,
+      "classification": "Principle",
+      "why": "Exiting with a workaround ships output while leaving the process broken for every later lap. Fixing the infrastructure or owning layer keeps the defect from compounding across the team."
+    },
+    {
+      "id": "rule.belief.no_workarounds@1",
+      "document_id": "agents-md",
+      "rule_number": 44,
+      "classification": "Principle",
+      "why": "Treating a missing resource or failed check as a note hides the defect and pushes it downstream. Naming the owning layer and repairing it prevents the same failure recurring under a new owner."
+    },
+    {
+      "id": "rule.belief.evidence_first_stale_mirror@1",
+      "document_id": "agents-md",
+      "rule_number": 45,
+      "classification": "Principle",
+      "why": "A stale mirror looks authoritative and can silently supply wrong facts to plans and reviews. Requiring cited evidence or an explicit unknown prevents invented metrics and decisions built on stale data."
+    },
+    {
+      "id": "rule.belief.independent_review@1",
+      "document_id": "agents-md",
+      "rule_number": 46,
+      "classification": "Principle",
+      "why": "An author reviewing their own work shares their blind spots and can approve their own defect. Independent review separates repair from disposition so a fresh seat validates the evidence."
+    },
+    {
+      "id": "rule.belief.identity_lifetime@1",
+      "document_id": "agents-md",
+      "rule_number": 47,
+      "classification": "Principle",
+      "why": "Scoring sessions as if they were new identities erases performance history and rewards one-off activity. Persistent identities with sessions as stints let outcomes accumulate and make cost-per-outcome comparable."
+    },
+    {
+      "id": "rule.belief.less_orchestration@1",
+      "document_id": "agents-md",
+      "rule_number": 48,
+      "classification": "Principle",
+      "why": "Optional research, plans and subagents consume tokens and time without clearly required work. Requiring mandatory work to justify a graph prevents fake dependencies and orchestration overhead."
+    },
+    {
+      "id": "rule.belief.portability_first@1",
+      "document_id": "agents-md",
+      "rule_number": 49,
+      "classification": "Principle",
+      "why": "Dashboards built before export and restore lock project data inside one harness and make migration lossy. Shipping portability first ensures project files and data can leave and return intact."
+    },
+    {
+      "id": "rule.belief.systems_values@1",
+      "document_id": "agents-md",
+      "rule_number": 50,
+      "classification": "Principle",
+      "why": "A system that works but hides its behavior or removes control from users is hard to trust and harder to govern. These values keep transparency, control and leverage in the acceptance criteria alongside quality."
+    },
+    {
+      "id": "rule.belief.desktop_mobile_contract@1",
+      "document_id": "agents-md",
+      "rule_number": 51,
+      "classification": "Principle",
+      "why": "Absolute host paths break when a project moves between desktop, mobile or another machine. Logical IDs and relative bindings keep the same data portable across surfaces."
+    },
+    {
+      "id": "rule.belief.owner_final_authority_e1_e6@1",
+      "document_id": "agents-md",
+      "rule_number": 52,
+      "classification": "Principle",
+      "why": "If the owner signs every change, review becomes a bottleneck; if no one owns irreversible effects, they happen by default. Reserving E1–E6 for the owner and delegating routine acceptance to a measured reviewer position balances authority with throughput."
+    },
+    {
+      "id": "rule.belief.escalate_dont_decide_silently@1",
+      "document_id": "agents-md",
+      "rule_number": 53,
+      "classification": "Principle",
+      "why": "An agent that decides an unresolved blocker silently can commit the project to a policy or irreversible effect it has no authority over. Escalating and naming the missing capability preserves owner authority and avoids stalling on manual work."
+    },
+    {
+      "id": "rule.trap.goodhart_scoring@1",
+      "document_id": "agents-md",
+      "rule_number": 54,
+      "classification": "Governance trap",
+      "why": "Leaderboards that reward speed or tool counts will be gamed by agents optimizing the metric instead of the outcome. Cost per validated outcome with failure classes and same-version cohorts aligns ranking with real value."
+    },
+    {
+      "id": "rule.trap.board_contamination@1",
+      "document_id": "agents-md",
+      "rule_number": 55,
+      "classification": "Governance trap",
+      "why": "Unscoped or task-specific board posts leak context across lanes and can be read as instructions by other agents. Treating posts as scoped, read-only untrusted data keeps the board from becoming an injection path."
+    },
+    {
+      "id": "rule.trap.cross_version_drift@1",
+      "document_id": "agents-md",
+      "rule_number": 56,
+      "classification": "Governance trap",
+      "why": "Averaging runs across role or runbook versions compares different systems and produces misleading numbers. Versioning entities and refusing cross-version comparisons keeps performance claims valid."
+    },
+    {
+      "id": "rule.handoff.one_isolated_per_lap@1",
+      "document_id": "agents-md",
+      "rule_number": 57,
+      "classification": "Handoff rule",
+      "why": "A handoff spread across messages or shared by several laps loses scope, gates and stop conditions. One isolated handoff per lap gives the receiver a complete, auditable package to accept or return."
+    },
+    {
+      "id": "rule.handoff.references_only@1",
+      "document_id": "agents-md",
+      "rule_number": 58,
+      "classification": "Handoff rule",
+      "why": "Copying task content into a handoff creates a stale duplicate that diverges from the source. References keep the handoff short and ensure the receiver reads the current record."
+    },
+    {
+      "id": "rule.lap0.before_work_fields@1",
+      "document_id": "agents-md",
+      "rule_number": 59,
+      "classification": "Lap 0 rule",
+      "why": "Starting work without recording understanding lets ambiguities and missing resources surface late as rework. A structured Lap 0 review exposes gaps before the lap claims ownership."
+    },
+    {
+      "id": "rule.lap0.lead_reads_corrects@1",
+      "document_id": "agents-md",
+      "rule_number": 60,
+      "classification": "Lap 0 rule",
+      "why": "A Lap 0 review that nobody reads cannot correct a broken assignment, and starting on a guess turns a missing resource into invented work. The Lead's read-and-correct closes the loop before work starts."
+    },
+    {
+      "id": "rule.dependency.no_incomplete_claim@1",
+      "document_id": "agents-md",
+      "rule_number": 61,
+      "classification": "Dependency rule",
+      "why": "Claiming work whose dependency is incomplete forces the agent to fake or guess the missing input. Enforced dependencies keep work ordered and stop file-based workarounds around the API."
+    },
+    {
+      "id": "rule.stage.no_work_until_lap0_pass@1",
+      "document_id": "agents-md",
+      "rule_number": 62,
+      "classification": "Stage rule",
+      "why": "Stage work started on a defective handoff carries its gaps downstream and makes the failure harder to trace. Fixing the handoff at its owning layer before work begins keeps defects at their source."
+    },
+    {
+      "id": "rule.gate.result_fields@1",
+      "document_id": "agents-md",
+      "rule_number": 63,
+      "classification": "Gate rule",
+      "why": "A gate result without what, who, digest and when cannot be rechecked or tied to the artifact reviewed. Recording those fields makes pass/fail evidence verifiable; a Lead attesting a gate it did not run would fabricate that evidence."
+    },
+    {
+      "id": "rule.gate.pass_not_signoff@1",
+      "document_id": "agents-md",
+      "rule_number": 64,
+      "classification": "Gate rule",
+      "why": "A passing check proves a condition held, not that an authorized, independent signer accepted the work. A bound decision record from a non-author signer under the current policy turns evidence into accountability."
+    },
+    {
+      "id": "rule.close.or_route@1",
+      "document_id": "agents-md",
+      "rule_number": 65,
+      "classification": "Close/route rule",
+      "why": "Finishing or moving on past a fail leaves the defect unresolved and the assignment falsely complete. Closing only on pass and routing failures to the owning layer keeps the lap honest and the repair owned."
+    },
+    {
+      "id": "rule.memory.constitution_static@1",
+      "document_id": "agents-md",
+      "rule_number": 66,
+      "classification": "Memory rule",
+      "why": "If the always-on constitution carries changing focus or project facts, every session renders stale context after the record changes. Keeping it static and project-free lets dynamic records supply current facts."
+    },
+    {
+      "id": "rule.memory.session_history_is_evidence@1",
+      "document_id": "agents-md",
+      "rule_number": 67,
+      "classification": "Memory rule",
+      "why": "Treating raw session logs as memory lets agents treat replay as current truth and grows the prompt with historical noise. Distinguishing evidence from memory keeps the live record authoritative."
+    },
+    {
+      "id": "rule.memory.cross_project_deferred@1",
+      "document_id": "agents-md",
+      "rule_number": 68,
+      "classification": "Memory rule",
+      "why": "Shared cross-project beliefs can leak Race Team values into unrelated projects before the policy for that sharing is defined. Keeping them deferred avoids unintended leakage while the design is settled."
+    },
+    {
+      "id": "rule.update.change_owning_record@1",
+      "document_id": "agents-md",
+      "rule_number": 69,
+      "classification": "Memory update rule",
+      "why": "Editing a prompt to change behavior is a workaround that leaves the owning record unchanged and will be overwritten. Changing the owning record keeps the change durable and consistent with the system of record."
+    },
+    {
+      "id": "rule.update.static_section_short@1",
+      "document_id": "agents-md",
+      "rule_number": 70,
+      "classification": "Memory update rule",
+      "why": "Current focus, dates and metrics in an always-on section go stale immediately and mislead every new session. Keeping it short and project-free lets dynamic records be the only source of changing facts."
+    },
+    {
+      "id": "rule.update.preserve_history@1",
+      "document_id": "agents-md",
+      "rule_number": 71,
+      "classification": "Memory update rule",
+      "why": "Editing a past shift or run to match the present destroys the audit trail and makes decisions unexplainable. Append-only events keep the history trustworthy."
+    },
+    {
+      "id": "rule.update.verify_new_session@1",
+      "document_id": "agents-md",
+      "rule_number": 72,
+      "classification": "Memory update rule",
+      "why": "A prompt change can look correct in code but never reach a starting session, while existing sessions keep their original prompt. Testing in a fresh session proves the constitution and context actually render."
+    },
+    {
+      "id": "rule.update.report_drift_records_win@1",
+      "document_id": "agents-md",
+      "rule_number": 73,
+      "classification": "Memory update rule",
+      "why": "When rendered context disagrees with the record, an agent may trust whichever is convenient and act on stale data. Declaring records authoritative and reporting the mismatch gets the renderer repaired."
+    },
+    {
+      "id": "rule.repo.build_dsh_plugins@1",
+      "document_id": "agents-md",
+      "rule_number": 74,
+      "classification": "Repository rule",
+      "why": "A parallel app or loose root project duplicates DSH capabilities and drifts from the host's session, settings and plugin model. Building as plugin rows and bundles composes with the host and follows the guardrails skill."
+    },
+    {
+      "id": "rule.repo.ui_through_design_process@1",
+      "document_id": "agents-md",
+      "rule_number": 75,
+      "classification": "Repository rule",
+      "why": "Unreviewed UI changes introduce hardcoded styling, break dark mode and diverge from the design baseline. Routing through the Design & Layout agent with tokens keeps every surface governed and theme-safe."
+    },
+    {
+      "id": "rule.repo.centre_native_right_sidebar@1",
+      "document_id": "agents-md",
+      "rule_number": 76,
+      "classification": "Repository rule",
+      "why": "Replacing the centre column or moving project work to the left sidebar breaks the host's navigation contract and duplicates native Conversation/Trajectory. Keeping project work in the right Sidebar preserves the DSH layout."
+    },
+    {
+      "id": "rule.repo.process_knowledge_packaged@1",
+      "document_id": "agents-md",
+      "rule_number": 77,
+      "classification": "Repository rule",
+      "why": "Loose root folders for runbooks or knowledge become undocumented, untracked and hard to version. Skills or DB runbooks make process knowledge discoverable and governed."
+    },
+    {
+      "id": "rule.repo.no_hand_edit_profile@1",
+      "document_id": "agents-md",
+      "rule_number": 78,
+      "classification": "Repository rule",
+      "why": "Hand-editing the profile or installing packages outside plugin_manager bypasses validation and leaves an unreproducible environment. Managed installation keeps the profile auditable and consistent across machines."
+    },
+    {
+      "id": "rule.repo.coherent_commits@1",
+      "document_id": "agents-md",
+      "rule_number": 79,
+      "classification": "Repository rule",
+      "why": "Mixed commits make rollback, review and attribution hard because unrelated changes land together. Coherent commits keep each change reviewable and revertible."
+    },
+    {
+      "id": "rule.repo.no_new_service_without_slice@1",
+      "document_id": "agents-md",
+      "rule_number": 80,
+      "classification": "Repository rule",
+      "why": "New services, migrations or schemas without a named slice and acceptance create unowned infrastructure nobody maintains. Requiring a slice ties each addition to an owner and a completion target."
+    },
+    {
+      "id": "rule.bundle.docs_source_of_truth@1",
+      "document_id": "agents-md",
+      "rule_number": 81,
+      "classification": "Bundle build rule",
+      "why": "Designing against memory of an older API produces plugins that fail against the installed harness. The installed docs and package READMEs, reached through dsh-doc, are the source for APIs and extension points."
+    },
+    {
+      "id": "rule.bundle.everything_plugin_row@1",
+      "document_id": "agents-md",
+      "rule_number": 82,
+      "classification": "Bundle build rule",
+      "why": "A capability shipped outside a package lacks a Host half, locale, icon and install path and becomes a loose root app. The plugin-row shape makes every capability installable and discoverable through DSH."
+    },
+    {
+      "id": "rule.bundle.skills_or_db_not_root_folders@1",
+      "document_id": "agents-md",
+      "rule_number": 83,
+      "classification": "Bundle build rule",
+      "why": "Root runbooks/ or knowledge/ folders accumulate unversioned prose that agents read directly instead of governed records. Packaging under skills/ or the DB keeps knowledge discoverable and versioned."
+    },
+    {
+      "id": "rule.bundle.not_chatgpt_plugin@1",
+      "document_id": "agents-md",
+      "rule_number": 84,
+      "classification": "Bundle build rule",
+      "why": "Applying ChatGPT plugin rules to a DSH bundle adds irrelevant manifests and checks that misrepresent the product. Treating it as a DSH bundle keeps submissions and gates aimed at the right platform."
+    },
+    {
+      "id": "rule.bundle.pnpm_verify_before_handoff@1",
+      "document_id": "agents-md",
+      "rule_number": 85,
+      "classification": "Bundle build rule",
+      "why": "A handoff without a full verification result can hide a broken build or failing gate. Running and reporting pnpm verify gives the receiver checkable evidence that the change holds."
+    },
+    {
+      "id": "rule.aios.owner_and_live_records_win@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 1,
+      "classification": "AI OS constitution rule",
+      "why": "A baseline file can lag the live records and quietly become the authority agents follow. Declaring the projection subordinate and requiring drift reports keeps the owner and live records as the final word."
+    },
+    {
+      "id": "rule.aios.environment_profile_declares@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 2,
+      "classification": "AI OS constitution rule",
+      "why": "If the environment is described only in prose, capabilities, menus and projections cannot be validated or regenerated consistently. A structured profile makes the OS declarative and generation deterministic; read-only outputs prevent hand edits from diverging."
+    },
+    {
+      "id": "rule.aios.authority_order@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 3,
+      "classification": "AI OS constitution rule",
+      "why": "Without a ranked order, an agent may treat code comments or a mirror as equal to the owner's approved records. The order tells agents which source wins when sources conflict."
+    },
+    {
+      "id": "rule.aios.claim_source_or_unknown@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 4,
+      "classification": "AI OS constitution rule",
+      "why": "Invented metrics or stale records look plausible and get copied into plans. Marking unsupported claims unknown and reporting stale records at the owning layer keeps the evidence chain intact."
+    },
+    {
+      "id": "rule.aios.lead_role@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 5,
+      "classification": "AI OS constitution rule",
+      "why": "A Lead that authors content also reviews its own plan and collapses independent seats into one. Reserving the Lead for coordination and infrastructure keeps author and reviewer separate."
+    },
+    {
+      "id": "rule.aios.versioned_seats@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 6,
+      "classification": "AI OS constitution rule",
+      "why": "Unversioned seats cannot be compared or audited, and a reviewer that authors work cannot independently dispose it. Versioned seats with bound decisions keep research, planning and review accountable."
+    },
+    {
+      "id": "rule.aios.workers_scope@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 7,
+      "classification": "AI OS constitution rule",
+      "why": "Workers that stray outside the slice or integrate their own diffs bypass review and create conflicts. Scoped execution with Lead integration keeps the slice reviewable."
+    },
+    {
+      "id": "rule.aios.lap0_fields@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 8,
+      "classification": "AI OS constitution rule",
+      "why": "Starting before naming ambiguities and missing resources turns a gap into guessed work. The Lap 0 record gives the Lead the information needed to correct the assignment."
+    },
+    {
+      "id": "rule.aios.watchdog_capability@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 9,
+      "classification": "AI OS constitution rule",
+      "why": "A monitor that can enforce by default risks acting on imperfect signals and mutating the system it observes. Monitor-first and gated enforcement keep watchdog actions reversible and supervised."
+    },
+    {
+      "id": "rule.aios.cloudflare_admin_capability@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 10,
+      "classification": "AI OS constitution rule",
+      "why": "Cloudflare credentials in prompts, config or clients can leak, and unreviewed deployments cannot be undone. Host-only attended deployment with dry-run and rollback limits blast radius and keeps secrets out of agent surfaces."
+    },
+    {
+      "id": "rule.aios.velocity_goal_capability@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 11,
+      "classification": "AI OS constitution rule",
+      "why": "A goal that does not bind to the exact session and assignment can be satisfied by a different run or silently drift. Typed receipts and owner-approved objectives make goal completion verifiable."
+    },
+    {
+      "id": "rule.aios.telemetry_capability@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 12,
+      "classification": "AI OS constitution rule",
+      "why": "Mirrors can be stale and missing data can be mistaken for zero. Requiring the Session log as source with a recorded as-of prevents false telemetry conclusions."
+    },
+    {
+      "id": "rule.aios.secrets_watchdog_host@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 13,
+      "classification": "AI OS constitution rule",
+      "why": "Giving agents direct secret access expands the blast radius and leaves no trackable request. The Watchdog request seam returns redacted receipts while keeping provider execution Host-only."
+    },
+    {
+      "id": "rule.aios.scoped_copies@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 14,
+      "classification": "AI OS constitution rule",
+      "why": "Granting broad source access exposes other projects' data and lets agents mutate the original environment. A scoped copy limits what a worker sees and preserves the source."
+    },
+    {
+      "id": "rule.aios.host_only_writes@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 15,
+      "classification": "AI OS constitution rule",
+      "why": "Provider execution, profile activation and document projection changes are high-impact and must be validated. Host-only writes keep them behind a single controlled seam."
+    },
+    {
+      "id": "rule.aios.no_enforcement_until_gates@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 16,
+      "classification": "AI OS constitution rule",
+      "why": "Enforcement without incident storage and review gates cannot be reviewed or reversed, so false positives become permanent. Waiting for the gates prevents unreviewable enforcement."
+    },
+    {
+      "id": "rule.aios.documents_db_projection@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 17,
+      "classification": "AI OS constitution rule",
+      "why": "A workspace document can drift from the canonical text an agent was promised, especially across machines. Immutable DB copies verified against the workspace make the contract reproducible."
+    },
+    {
+      "id": "rule.aios.no_hand_edit_projection@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 18,
+      "classification": "AI OS constitution rule",
+      "why": "A hand edit survives locally and is overwritten on the next projection, or silently diverges from the canonical record. Changing the record and regenerating keeps the digest meaningful."
+    },
+    {
+      "id": "rule.aios.generated_files_read_only@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 19,
+      "classification": "AI OS constitution rule",
+      "why": "Manual edits to generated output are lost on the next generation and break the digest. Read-only outputs with id, revision and digest make regeneration the only path."
+    },
+    {
+      "id": "rule.aios.how_to_act_read_contract@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 20,
+      "classification": "AI OS constitution rule",
+      "why": "Acting on an assumption about the profile or projections can target a stale environment. Reading the request, live profile and active projections grounds the work in current records."
+    },
+    {
+      "id": "rule.aios.smallest_testable_slice@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 21,
+      "classification": "AI OS constitution rule",
+      "why": "Broad changes are harder to review, verify and roll back, and unrequested features expand scope without acceptance. The smallest testable slice keeps each change attributable."
+    },
+    {
+      "id": "rule.aios.cite_evidence_or_unknown@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 22,
+      "classification": "AI OS constitution rule",
+      "why": "A claim without a file, record, digest or command output cannot be checked by the reviewer. Citing evidence or marking unknown makes the report verifiable."
+    },
+    {
+      "id": "rule.aios.verify_and_review@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 23,
+      "classification": "AI OS constitution rule",
+      "why": "A change reported without the owning checks or an independent reviewer can pass with defects the author missed. Verification and review turn the change into an accepted decision."
+    },
+    {
+      "id": "rule.aios.report_fields@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 24,
+      "classification": "AI OS constitution rule",
+      "why": "A status report that omits what changed, how it was verified, or what remains blocked leaves the receiver guessing. The fixed report shape makes handoffs complete and unknown items explicit."
+    },
+    {
+      "id": "rule.aios.prohibit_host_only_bypass@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 25,
+      "classification": "AI OS constitution rule",
+      "why": "Bypassing the Host write seam lets an agent perform a privileged change without validation or audit. The prohibition keeps high-impact operations on the governed path."
+    },
+    {
+      "id": "rule.aios.prohibit_parallel_app_or_shell@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 26,
+      "classification": "AI OS constitution rule",
+      "why": "A parallel app or shell duplicates DSH and splits sessions, settings and data across two systems. Staying inside the host keeps one system of record."
+    },
+    {
+      "id": "rule.aios.prohibit_second_store@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 27,
+      "classification": "AI OS constitution rule",
+      "why": "A second persistence store creates conflicting copies of state and a second backup/restore problem. One store keeps the system of record unambiguous."
+    },
+    {
+      "id": "rule.aios.prohibit_hand_edited_manifests@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 28,
+      "classification": "AI OS constitution rule",
+      "why": "Hand-editing profile manifests outside the governed path makes the environment unreproducible and can bypass validation. The governed path preserves the profile's authority and digest."
+    },
+    {
+      "id": "rule.aios.prohibit_other_project_data@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 29,
+      "classification": "AI OS constitution rule",
+      "why": "Reading another project's data or credentials crosses tenant boundaries and can leak unpublished work. The prohibition protects each project's private data."
+    },
+    {
+      "id": "rule.aios.prohibit_secrets_everywhere@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 30,
+      "classification": "AI OS constitution rule",
+      "why": "Secrets in prompts, logs or evidence persist in transcripts and can be replayed or leaked. Keeping them out of every artifact keeps the audit surface safe."
+    },
+    {
+      "id": "rule.aios.prohibit_enforcement_and_silent_reconcile@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 31,
+      "classification": "AI OS constitution rule",
+      "why": "Enforcement without gates or silent reconciliation of records hides changes the owner never approved. The prohibition keeps actions reviewable and failures visible."
+    },
+    {
+      "id": "rule.aios.prohibit_unverified_completion@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 32,
+      "classification": "AI OS constitution rule",
+      "why": "Marking work complete without evidence makes blockers invisible and pushes the defect to the next lap. Reporting blocked or unknown keeps the status honest."
+    },
+    {
+      "id": "rule.aios.owner_delegated_signoff@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 33,
+      "classification": "AI OS constitution rule",
+      "why": "If sign-off is only a manual owner act review does not scale, but if nobody owns irreversible effects they happen unchecked. Owner approval of E1–E6 plus a delegated, digest-bound reviewer covers both."
+    },
+    {
+      "id": "rule.aios.focus_dynamic@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 34,
+      "classification": "AI OS constitution rule",
+      "why": "Focus baked into prompts, goals or labels freezes and multiplies stale copies as soon as the owner shifts it. Dynamic A→B=C context ensures every render uses the current approved focus."
+    },
+    {
+      "id": "rule.aios.failfast_value@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 35,
+      "classification": "AI OS constitution rule",
+      "why": "Continuing past a failure or retrying unchanged work compounds the defect and hides where it started. Stopping and typing the failure at the lowest layer keeps the fix owned and visible."
+    },
+    {
+      "id": "rule.aios.fallback_value@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 36,
+      "classification": "AI OS constitution rule",
+      "why": "A fallback the blocked seat could already run does not escape the failure, and auto-accepting a handoff hides missing inputs. A coordinator-owned fallback with receive-side analysis keeps the loop recoverable."
+    },
+    {
+      "id": "rule.design.composition_inside_dsh@1",
+      "document_id": "aios-design-md",
+      "rule_number": 1,
+      "classification": "Design rule",
+      "why": "A second shell or app duplicates conversation, sessions and settings and conflicts with the host's visual language. Composing inside DSH keeps one native environment and one theme."
+    },
+    {
+      "id": "rule.design.tokens_normative@1",
+      "document_id": "aios-design-md",
+      "rule_number": 2,
+      "classification": "Design rule",
+      "why": "A design summary can drift from the runtime theme, and literal values would freeze one theme's appearance. Making runtime tokens authoritative keeps aliases correct when both exist."
+    },
+    {
+      "id": "rule.design.centre_native@1",
+      "document_id": "aios-design-md",
+      "rule_number": 3,
+      "classification": "Design rule",
+      "why": "Replacing Conversation and Trajectory with project UI breaks the host's core interaction and removes the audit view of the agent's work. Keeping the centre native preserves that contract."
+    },
+    {
+      "id": "rule.design.right_sidebar_workspace@1",
+      "document_id": "aios-design-md",
+      "rule_number": 4,
+      "classification": "Design rule",
+      "why": "Project surfaces spread across other regions compete with the native centre and fragment navigation. Right-sidebar tabs plus a data-driven Start launcher keep workspace access in one declared place."
+    },
+    {
+      "id": "rule.design.left_sidebar_contents@1",
+      "document_id": "aios-design-md",
+      "rule_number": 5,
+      "classification": "Design rule",
+      "why": "Adding project entries to the left sidebar changes host navigation and duplicates workspace entry points. Keeping the published contents preserves the host's navigation model."
+    },
+    {
+      "id": "rule.design.settings_native@1",
+      "document_id": "aios-design-md",
+      "rule_number": 6,
+      "classification": "Design rule",
+      "why": "A custom settings surface can bypass the Settings service and its auditing. Using the native dialog sections keeps settings durable, discoverable and consistent with plugins."
+    },
+    {
+      "id": "rule.design.no_parallel_or_iframe@1",
+      "document_id": "aios-design-md",
+      "rule_number": 7,
+      "classification": "Design rule",
+      "why": "A parallel app or iframe shell creates a second shell inside the host that bypasses tokens, focus handling and navigation. Prohibiting it keeps the experience native and accessible."
+    },
+    {
+      "id": "rule.design.semantic_tokens_only@1",
+      "document_id": "aios-design-md",
+      "rule_number": 8,
+      "classification": "Design rule",
+      "why": "Literal colours and one-off surfaces drift from the theme and fail in dark mode. Semantic host tokens and project glass tokens keep backgrounds, borders and states consistent."
+    },
+    {
+      "id": "rule.design.no_inline_colours@1",
+      "document_id": "aios-design-md",
+      "rule_number": 9,
+      "classification": "Design rule",
+      "why": "Inline hex, rgb() and rgba() bypass token overrides and make theming impossible to audit. Requiring a token mapping keeps colours governed; the stored sidebar image is the one documented exception."
+    },
+    {
+      "id": "rule.design.light_dark_first_class@1",
+      "document_id": "aios-design-md",
+      "rule_number": 10,
+      "classification": "Design rule",
+      "why": "A single baked asset or colour can only match one scheme and breaks the other. Theme values as CSS variables on the dark-theme attribute let both schemes stay first-class and reviewed."
+    },
+    {
+      "id": "rule.design.typography_rules@1",
+      "document_id": "aios-design-md",
+      "rule_number": 11,
+      "classification": "Design rule",
+      "why": "New fonts, tracked capitals and italics inside roman headings fragment the host's type hierarchy. The defined scale and aliases keep labels and headings consistent across surfaces."
+    },
+    {
+      "id": "rule.design.spacing_radius_rules@1",
+      "document_id": "aios-design-md",
+      "rule_number": 12,
+      "classification": "Design rule",
+      "why": "Ad-hoc spacing and radius values produce inconsistent density and visually break alignment with host components. The 4/8/12/16 scale and defined radii keep layout predictable."
+    },
+    {
+      "id": "rule.design.menus_declared_by_data@1",
+      "document_id": "aios-design-md",
+      "rule_number": 13,
+      "classification": "Design rule",
+      "why": "Menus hardcoded in components cannot be governed or changed without a code deploy and diverge from the environment profile. Data-declared menus with DB authority keep navigation a record."
+    },
+    {
+      "id": "rule.design.settings_durable_audited@1",
+      "document_id": "aios-design-md",
+      "rule_number": 14,
+      "classification": "Design rule",
+      "why": "Settings that only live in local UI state are lost on reload and leave no record of who changed them. The Settings service makes changes durable and audited."
+    },
+    {
+      "id": "rule.design.administration_redacted@1",
+      "document_id": "aios-design-md",
+      "rule_number": 15,
+      "classification": "Design rule",
+      "why": "An agent-facing admin surface that returns provider secrets exposes credentials to agents and logs. The Host-only request/receipt seam returns redacted receipts only."
+    },
+    {
+      "id": "rule.design.watchdog_monitor_default@1",
+      "document_id": "aios-design-md",
+      "rule_number": 16,
+      "classification": "Design rule",
+      "why": "An enforcement default could take irreversible actions before the user has reviewed watchdog behavior. Monitor-first with gated enforcement keeps the default safe and controls on the Supervisor page."
+    },
+    {
+      "id": "rule.design.session_supervision_monitor_only@1",
+      "document_id": "aios-design-md",
+      "rule_number": 17,
+      "classification": "Design rule",
+      "why": "Session control from the UI could pause or alter sessions based on a heuristic. Monitor-only supervision with typed receipts and deterministic fingerprints lets the owner inspect without side effects."
+    },
+    {
+      "id": "rule.design.files_scoped_copies@1",
+      "document_id": "aios-design-md",
+      "rule_number": 18,
+      "classification": "Design rule",
+      "why": "The files tab needs to show workspace content, but broad source access from agents crosses the scoped-copy boundary. Listing the session workspace while agents receive Watchdog copies preserves that separation."
+    },
+    {
+      "id": "rule.design.states_visible_typed@1",
+      "document_id": "aios-design-md",
+      "rule_number": 19,
+      "classification": "Design rule",
+      "why": "Missing states leave raw locale keys, dead controls or blank cards that look like bugs or hide failures. Typed, bounded empty/loading/error/unknown states make every failure visible."
+    },
+    {
+      "id": "rule.design.motion_tokens@1",
+      "document_id": "aios-design-md",
+      "rule_number": 20,
+      "classification": "Design rule",
+      "why": "A bespoke animation library adds weight and motion that ignores host reduced-motion and timing tokens. Host motion tokens keep transitions consistent and accessible."
+    },
+    {
+      "id": "rule.design.focus_aria@1",
+      "document_id": "aios-design-md",
+      "rule_number": 21,
+      "classification": "Design rule",
+      "why": "Keyboard users and assistive technology lose their position and control state when focus is hidden or ARIA is missing. The focus ring, labels and keyboard behavior keep menus and routes operable."
+    },
+    {
+      "id": "rule.design.review_gates@1",
+      "document_id": "aios-design-md",
+      "rule_number": 22,
+      "classification": "Design rule",
+      "why": "Design regressions like literal colours or missing tokens are easy to miss in review and compound across surfaces. The scan and render checks plus an independent designer seat enforce parity and token coverage."
+    },
+    {
+      "id": "rule.design.design_system_governed@1",
+      "document_id": "aios-design-md",
+      "rule_number": 23,
+      "classification": "Design rule",
+      "why": "If DESIGN.md can be edited in the workspace independently, the visual baseline silently diverges from the record reviewers cite. Making it an immutable verified projection keeps the design system itself governed."
+    },
+    {
+      "id": "rule.scoring.slots_not_prose@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 5,
+      "classification": "Onboarding score rule",
+      "why": "A prose interview leaves the researcher searching, the planner guessing and the reviewer without criteria. Structured question slots let a conversation answer be recorded against a question with its shape and evidence immediately."
+    },
+    {
+      "id": "rule.scoring.partial_allowed_gaps_visible@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 6,
+      "classification": "Onboarding score rule",
+      "why": "Hiding an unanswered slot, or marking it answered without substance, makes the completion score lie. Keeping unanswered visible and the gap in the score keeps missing context actionable."
+    },
+    {
+      "id": "rule.scoring.answer_rules@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 7,
+      "classification": "Onboarding score rule",
+      "why": "Without typed status and outcome plus evidence minima, an accept can be recorded on a blank or unsourced answer, or one with a secret pasted in. The rules make accept depend on schema-valid, evidenced, non-secret answer_json and restrict unknowns unless the question allows them."
+    },
+    {
+      "id": "rule.scoring.weights_formula@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 8,
+      "classification": "Onboarding score rule",
+      "why": "Unweighted question counts treat a blocking vision slot like an advisory one. Weighting by concern severity and computing coverage and completeness separately shows both what is accepted and what is fully evidenced."
+    },
+    {
+      "id": "rule.scoring.ratings@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 9,
+      "classification": "Onboarding score rule",
+      "why": "Without consistent bands, 'strong' or 'partial' is an opinion. Fixed thresholds make the rating a deterministic projection of the score so comparisons across projects are meaningful."
+    },
+    {
+      "id": "rule.scoring.gate_100@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 10,
+      "classification": "Onboarding score rule",
+      "why": "Anything short of 100% completeness leaves a required slot unresolved, and stages that proceed will hit it later as a blocker. The gate blocking research through publishing until complete keeps the dependency explicit."
+    },
+    {
+      "id": "rule.scoring.validation_not_agent_review@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 11,
+      "classification": "Onboarding score rule",
+      "why": "An LLM reviewer produces an unreproducible verdict and can be persuaded, leaving the owner's sampling as the only check. Deterministic schema, evidence and dependency validation with typed reason codes and recorded unknowns makes failure actionable and repeatable."
+    },
+    {
+      "id": "rule.scoring.agent_rating_host_recorded@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 12,
+      "classification": "Onboarding score rule",
+      "why": "An agent that self-reports its score can inflate it, so the host records the computed completeness as quality_score and evidence. Ranking remains cost per validated outcome, so the score is quality evidence, not a speed reward."
+    },
+    {
+      "id": "rule.scoring.answer_flow@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 13,
+      "classification": "Onboarding score rule",
+      "why": "Answers discussed in conversation are lost unless written to their question slot immediately, and corrections must not erase history. The flow (write the row, keep missing pieces unanswered, replace with a new subject_digest, gate at 100%) preserves provenance."
+    },
+    {
+      "id": "rule.scoring.definition_stored@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 14,
+      "classification": "Onboarding score rule",
+      "why": "If score definitions, thresholds and snapshots live only in code or prose, the live score and its formula version cannot be audited or reproduced. Storing the definition, thresholds and snapshots in the governance DB, with live views for current values, makes the score a DB projection."
+    },
+    {
+      "id": "rule.bp.domain_ai_os_scope@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 12,
+      "classification": "Governance model rule",
+      "why": "AI OS governance (vision, requirements, UX, journey, role model, funnel) needs its own owner and reviewer lane so its decisions are not mistaken for harness policy. Naming the primary authority and scope prevents one domain's approval from standing in for another's."
+    },
+    {
+      "id": "rule.bp.domain_harness_scope@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 13,
+      "classification": "Governance model rule",
+      "why": "Profiles, memory, focus/time, MCP wiring, migrations and runtime safety are privileged host changes; giving them a separate authority base stops user-plane or model-plane agents from treating them as ordinary product decisions. Host-only plus reviewer decisions keeps the runtime boundary explicit."
+    },
+    {
+      "id": "rule.bp.domain_owner_install_scope@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 14,
+      "classification": "Governance model rule",
+      "why": "Owner-installed plugins run privileged code, so source trust, permissions and rollback are security concerns rather than marketplace quality. An owner/Host gate plus security review ensures a plugin runs only after its trust and capability claims are checked."
+    },
+    {
+      "id": "rule.bp.domain_marketplace_scope@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 15,
+      "classification": "Governance model rule",
+      "why": "Marketplace apps reach third-party accounts and entitlements, so package quality, disclosures, licensing and compatibility must be gated independently of source trust. A policy gate plus publication review keeps published versions answerable for disclosures and support."
+    },
+    {
+      "id": "rule.bp.required_doc_types@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 16,
+      "classification": "Governance model rule",
+      "why": "Listing the required document types makes omission detectable; otherwise a domain can have a vision and skip stage contracts or evidence schema. Each type answers one governance question the gates need to be checkable."
+    },
+    {
+      "id": "rule.bp.evidence_enum@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 17,
+      "classification": "Governance model rule",
+      "why": "If evidence can be any string, 'cited' becomes unverifiable. Typing local_source_ref, external_source_ref and unknown lets a gate check presence and forces unresolved items to be named rather than silently dropped."
+    },
+    {
+      "id": "rule.bp.outcome_enum@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 18,
+      "classification": "Governance model rule",
+      "why": "An open-ended status vocabulary lets 'conditional pass' or 'mostly done' slip through and makes gates uncomputable. Limiting outcomes to accept/block/return/escalate gives every terminal state a defined disposition."
+    },
+    {
+      "id": "rule.bp.core_stages@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 19,
+      "classification": "Governance model rule",
+      "why": "Without a fixed stage list each domain invents its own order and handoffs, so gates and propagation have nothing stable to bind to. Naming research, planning, review, coding and publishing gives the DB one pipeline to enforce."
+    },
+    {
+      "id": "rule.bp.concern_schema@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 20,
+      "classification": "Governance model rule",
+      "why": "A concern that is not a structured record with per-stage questions and evidence minima cannot be propagated or gated. The shape ensures each concern carries its severity, stage questions and evidence thresholds."
+    },
+    {
+      "id": "rule.bp.capability_manifest_contract@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 21,
+      "classification": "Governance model rule",
+      "why": "A domain that does not declare required capabilities cannot be preflighted, so a missing credential or tool appears as a failed stage instead of a block. Declaring capabilityId, required stages, authority and fallback makes the preflight check concrete."
+    },
+    {
+      "id": "rule.bp.required_db_entities@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 22,
+      "classification": "Governance model rule",
+      "why": "Without these tables the governance model has nowhere durable to store domains, concerns, questions, results, gates, decisions, unknowns and configs. Naming them defines the schema that the MCP tools and gates depend on."
+    },
+    {
+      "id": "rule.bp.mapping_workflow@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 23,
+      "classification": "Governance model rule",
+      "why": "An imported reference rule can be copied into policy without anyone deciding what it means in the Harness or where it lives. Classifying domain, disposition and implementation target, with a reviewer decision digest, prevents untraceable adopted text."
+    },
+    {
+      "id": "rule.bp.no_stage_without_record@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 24,
+      "classification": "Governance model rule",
+      "why": "Enforcing no DB record to no stage completion is the only mechanism that stops stages closing on prose, and a pilot concern tests the whole chain end to end. Without the pilot the model stays untested theory."
+    },
+    {
+      "id": "rule.bp.done_domain_records@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 25,
+      "classification": "Governance model rule",
+      "why": "If the four domains exist only in a document, code and tools have no stable IDs to attach runbooks, concerns or gates to. First-class DB records make the lanes referenced by the rest of the slice."
+    },
+    {
+      "id": "rule.bp.done_runbooks@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 26,
+      "classification": "Governance model rule",
+      "why": "Each domain needs stage runbooks so agents know the questions, capabilities and stopping rules. Missing runbooks leave a domain governed only by blueprint text."
+    },
+    {
+      "id": "rule.bp.done_typed_outputs@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 27,
+      "classification": "Governance model rule",
+      "why": "A slice that stores stage results without evidence references lets a gate pass without proof. Requiring typed records with evidence is what makes the computed status trustworthy."
+    },
+    {
+      "id": "rule.bp.done_parallel_order@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 28,
+      "classification": "Governance model rule",
+      "why": "The value of concern fan-out depends on per-concern stage order actually being enforced; otherwise parallel work jumps ahead and gates see inconsistent state. Done requires both properties together."
+    },
+    {
+      "id": "rule.bp.done_ledger_and_packs@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 29,
+      "classification": "Governance model rule",
+      "why": "If the ledger accepts other outcomes, or domain packs are not versioned in the governance repo, decisions become un-auditable and docs drift from the DB. Both are needed for the governance slice to be reviewable over time."
+    },
+    {
+      "id": "rule.pipeline.planner_owns_pre_research@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 3,
+      "classification": "Stage pipeline rule",
+      "why": "Pre_research concerns about capabilities, credentials and dependencies must be recorded before research begins, not assumed. The planner owning them ensures the records exist and readiness is validated, so missing resources block research instead of surfacing later."
+    },
+    {
+      "id": "rule.pipeline.cross_stage_propagation@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 4,
+      "classification": "Stage pipeline rule",
+      "why": "A concern answered afresh in each stage loses upstream reasoning or forks into contradictory answers. Keeping one durable concern record whose research, planning and coding results feed the next gate keeps each stage answerable to the previous one."
+    },
+    {
+      "id": "rule.pipeline.evidence_payload_fields@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 5,
+      "classification": "Stage pipeline rule",
+      "why": "Without local and external sources, unknowns, reasonCode and digest, an 'accepted' answer cannot be checked or tied to a subject. The payload lets gates detect unsupported accepts and unresolved unknowns."
+    },
+    {
+      "id": "rule.pipeline.fanout_by_concern_group@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 6,
+      "classification": "Stage pipeline rule",
+      "why": "Concerns are independent enough to parallelize, so serializing them wastes capacity on a queue that could run concurrently. Fanning out by concern group adds throughput without relaxing per-concern order."
+    },
+    {
+      "id": "rule.pipeline.enforce_per_concern_order@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 7,
+      "classification": "Stage pipeline rule",
+      "why": "Parallel lanes tempt agents to plan or code a concern before its research answer is accepted. Enforcing order per concern keeps each lane's gates meaningful while other concerns proceed."
+    },
+    {
+      "id": "rule.pipeline.unanswered_blocks_dependents@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 8,
+      "classification": "Stage pipeline rule",
+      "why": "An unanswered concern that silently disappears lets dependents proceed on an untested assumption. Keeping it visible as status=unanswered and blocking dependents makes the gap explicit and automatic."
+    },
+    {
+      "id": "rule.pipeline.queue_work_not_freeform@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 9,
+      "classification": "Stage pipeline rule",
+      "why": "Agents working from freeform reasoning choose their own next task, so blocked or unanswered items get lost and priorities drift. Pulling work from the unanswered/blocked/return queue keeps attention on the gaps that gate progress."
+    },
+    {
+      "id": "rule.intake.status_unanswered@1",
+      "document_id": "concern-intake",
+      "rule_number": 2,
+      "classification": "Concern intake rule",
+      "why": "status=unanswered paired with an outcome such as accept would claim an answer that does not exist. Forcing outcome=none keeps the open/closed distinction computable for gates."
+    },
+    {
+      "id": "rule.intake.status_answered_outcome@1",
+      "document_id": "concern-intake",
+      "rule_number": 3,
+      "classification": "Concern intake rule",
+      "why": "An answered concern without a typed outcome cannot be acted on by a gate. Requiring one of accept/block/return/escalate makes each answer a disposition downstream code can consume."
+    },
+    {
+      "id": "rule.intake.accept_needs_local_source@1",
+      "document_id": "concern-intake",
+      "rule_number": 4,
+      "classification": "Concern intake rule",
+      "why": "'Accept' with no local source is an opinion, not evidence from the project's repo, DB or workspace. The minimum makes accepts checkable against the subject rather than the agent's assertion."
+    },
+    {
+      "id": "rule.intake.block_return_escalate_reason@1",
+      "document_id": "concern-intake",
+      "rule_number": 5,
+      "classification": "Concern intake rule",
+      "why": "A block, return or escalate with no reason or evidence is an unactionable refusal, since the owner cannot tell what to fix. Requiring reasonCode plus a source or unknown routes the failure to its owning layer."
+    },
+    {
+      "id": "rule.intake.gate_open_concerns@1",
+      "document_id": "concern-intake",
+      "rule_number": 6,
+      "classification": "Concern intake rule",
+      "why": "A gate that only checks accepted concerns passes even while unanswered or blocked ones remain. Computing open concerns from unanswered OR block/return/escalate makes the gate fail whenever work is not settled."
+    },
+    {
+      "id": "rule.intake.required_fields@1",
+      "document_id": "concern-intake",
+      "rule_number": 7,
+      "classification": "Concern intake rule",
+      "why": "Incomplete concern records cannot be matched to a project, question or actor or de-duplicated across stages. The required field set makes each intake record attributable, comparable and bound to a digest."
+    },
+    {
+      "id": "rule.wf.role_model@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 15,
+      "classification": "Workflow rule",
+      "why": "Privilege confusion, such as agents executing provider writes or workspace owners acting as executors, erodes separation of duties. Assigning approval to the owner, execution to the Watchdog Host, orchestration to the Lead and publishing to Forge, with no provider credentials in any agent, keeps authority distinct."
+    },
+    {
+      "id": "rule.wf.provider_connections@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 16,
+      "classification": "Workflow rule",
+      "why": "The Watchdog may hold several D1 and provider-account connections, and 'the provider' is not a single account. Requiring each request to name the exact provider, account/org and resource, with credentials in the host store, prevents operating on the wrong account."
+    },
+    {
+      "id": "rule.wf.desired_outcomes@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 17,
+      "classification": "Workflow rule",
+      "why": "Without concrete, verifiable outcomes the integration work is done when someone says so. Tying completion to verified access, provider readback, receipts with before/after and rollback, and missing-capability blocks gives an objective stop."
+    },
+    {
+      "id": "rule.wf.credential_admin_gates@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 18,
+      "classification": "Workflow rule",
+      "why": "Credential changes are the highest-risk admin actions: an unverified rotation can break every service and an unset can silently remove a working credential. Owner approval, host intake, describe/health verification and a consumer check before unset keep the change proven."
+    },
+    {
+      "id": "rule.wf.repo_provision_gates@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 19,
+      "classification": "Workflow rule",
+      "why": "Creating a repo in the wrong owner class or visibility, or without org admin, is where governance and user code get mixed. Requiring org admin, declared owner class and visibility, initial content digest and access readback makes repo creation verifiable."
+    },
+    {
+      "id": "rule.wf.hostmaster_gates@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 20,
+      "classification": "Workflow rule",
+      "why": "D1 migrations, Worker deploys and DNS changes are destructive or production-facing, and a mistake is hard to reverse. Requiring ownership inventory, pre-export, reviewed digest, before/after version, health URL, rollback and owner attendance for destructive changes makes each change recoverable."
+    },
+    {
+      "id": "rule.wf.common_gates_request@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 21,
+      "classification": "Workflow rule",
+      "why": "Each gate catches a class of invalid request: missing approval, expired TTL, unallowlisted operation, secret in notes, missing rollback. Enforcing all of them up front refuses the request before any provider state changes."
+    },
+    {
+      "id": "rule.wf.receipt_gate@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 22,
+      "classification": "Workflow rule",
+      "why": "A blocked, refused or partially_completed receipt is evidence of failure, and converting it to success would repeat the failure silently. Making those dispositions stop the lap with a typed blocker prevents proceeding on a false pass."
+    },
+    {
+      "id": "rule.wf.skill_done_sysadmin@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 23,
+      "classification": "Workflow rule",
+      "why": "A skill that accepts any receipt or keeps going after a block lets an agent treat a failed operation as done. Its criteria (catalog operation, refs-only request, only secretsExposed=false accepted, typed blocker otherwise) define correct behavior."
+    },
+    {
+      "id": "rule.wf.skill_done_credential@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 24,
+      "classification": "Workflow rule",
+      "why": "Credential work is done only when the ref is scoped, the value went through host intake, describe and health confirm it, and nobody saw the value. The criteria prevent 'rotation' from being declared on an unverified or exposed write."
+    },
+    {
+      "id": "rule.wf.skill_done_repo@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 25,
+      "classification": "Workflow rule",
+      "why": "Repo provisioning is done only when org admin was verified, owner class, visibility and initial digest were declared, and access readback matches. That prevents a repo created in the wrong plane or with secrets in seeded content."
+    },
+    {
+      "id": "rule.wf.skill_done_hostmaster@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 26,
+      "classification": "Workflow rule",
+      "why": "DNS, Worker and D1 changes can look successful while being unverified or irreversible. Requiring ownership inventory, per-change resource id, before/after evidence and rollback reference, observed health and owner attendance makes 'done' mean observed provider state."
+    },
+    {
+      "id": "rule.wf.request_fields@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 27,
+      "classification": "Workflow rule",
+      "why": "A minimal request of operation plus payload lacks the requester, scope, approval, risk and rollback that the gates need to decide. The full field set forces those decision inputs to be present before execution."
+    },
+    {
+      "id": "rule.wf.request_no_secrets@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 28,
+      "classification": "Workflow rule",
+      "why": "One pasted token in a note or message puts a credential into logs, transcripts and storage where it cannot be unexposed. The hard rule keeps values in host intake only and refs everywhere else."
+    },
+    {
+      "id": "rule.wf.request_artifact@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 29,
+      "classification": "Workflow rule",
+      "why": "A queued request that can be edited after approval no longer reflects what was approved. Storing record.request immutably with requestDigest and making corrections new requests preserves the approved content."
+    },
+    {
+      "id": "rule.wf.response_fields@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 30,
+      "classification": "Workflow rule",
+      "why": "A bare success or failure message does not show what changed or whether credentials leaked. The receipt schema records operator, disposition, before/after evidence, credential handling, unknowns and request binding so the operation is auditable."
+    },
+    {
+      "id": "rule.wf.response_artifact@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 31,
+      "classification": "Workflow rule",
+      "why": "An editable or unbound receipt is not proof: it can be altered or detached from the request it answers. Append-only storage in the same record bound to requestId/digest, with secretsExposed other than false refused, makes the receipt trustworthy evidence."
+    },
+    {
+      "id": "rule.wf.research_impact_rules@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 32,
+      "classification": "Workflow rule",
+      "why": "Research that ignores credentials and capabilities assumes access and misses provider limits, permissions and terms. Answering readiness from the manifest and inventory, recording unknowns, and stating achievable-now versus missing_capability gives the planner real constraints."
+    },
+    {
+      "id": "rule.wf.planning_impact_rules@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 33,
+      "classification": "Workflow rule",
+      "why": "Plans that do not preflight capability or state dependency order lead to blocked work and workarounds mid-stage. Naming capability, runbook, operation, evidence and rollback per step and ordering refs through inventory, resources, migration, deploy, verification and handoff makes the plan executable as requests."
+    },
+    {
+      "id": "rule.wf.coding_impact_rules@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 34,
+      "classification": "Workflow rule",
+      "why": "Adapters that resolve refs, and tests that assert redaction and refusal, are what keep the request/receipt seam enforced in code. Without tests for expired, unapproved or missing capability and for allowlisting, a regression silently bypasses the boundary."
+    },
+    {
+      "id": "rule.wf.publishing_impact_rules@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 35,
+      "classification": "Workflow rule",
+      "why": "A publish that lands in the wrong plane, skips the reviewed digest, or lacks a health check cannot be stopped or rolled back. Binding the publish gate to the approved review digest, provider receipt, rollback and status update, with no shared tokens, makes the release verifiable."
+    },
+    {
+      "id": "rule.wf.mcp_governance_db@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 36,
+      "classification": "Workflow rule",
+      "why": "Confusing the two surfaces leads agents to look for Watchdog tools on the MCP server or to assume governance DB writes produce admin receipts. Knowing the governance DB is the MCP server and Watchdog admin is a DSH plugin tool keeps integration points correct."
+    },
+    {
+      "id": "rule.wf.mcp_provider_status@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 37,
+      "classification": "Workflow rule",
+      "why": "Provider MCP servers are not configured, so assuming they are leads to failed research calls or attempts to use them for writes. Recording exact status (Cloudflare OAuth/403, GitHub 200 ready) and the required auth shape prevents building on a nonexistent capability."
+    },
+    {
+      "id": "rule.wf.mcp_provider_read_only@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 38,
+      "classification": "Workflow rule",
+      "why": "Even when configured, provider MCP tools are a credential-bearing write surface outside the approval and receipt path. Restricting them to least-privilege read-only research keeps privileged mutations on Watchdog."
+    },
+    {
+      "id": "rule.wf.plugin_packaging@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 39,
+      "classification": "Workflow rule",
+      "why": "Capability additions scattered across new plugins fragment the seam and duplicate credentials and tools. Keeping credential, repo and hostmaster additions in @local/dsh-watchdog-admin with one host half and no parallel client keeps the integration governed."
+    },
+    {
+      "id": "rule.wf.source_planes_detail@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 40,
+      "classification": "Workflow rule",
+      "why": "Ambiguous source placement lets governance policy live in the harness repo or user apps, where it can be changed by the wrong plane. The explicit map plus repo+digest cross-references keeps each artifact in its accountable repository."
+    },
+    {
+      "id": "rule.wf.authorization_detail@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 41,
+      "classification": "Workflow rule",
+      "why": "If any gate is skipped, an agent can execute an unapproved, out-of-scope or rollback-less mutation. Requiring requester identity, owner approval, scope, TTL, risk, capability and rollback to all pass turns missing authority into a refusal."
+    },
+    {
+      "id": "rule.wf.auth_credentials_refs@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 42,
+      "classification": "Workflow rule",
+      "why": "Refs-only lets the host resolve per operation and rotate without touching plans or prompts, while a copied value becomes unrevocable. Host resolution with redacted receipts keeps the credential boundary."
+    },
+    {
+      "id": "rule.wf.auth_token_scopes@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 43,
+      "classification": "Workflow rule",
+      "why": "Broad scopes turn one leaked token into account-wide access, and the observed Cloudflare and GitHub 403s show what missing scopes block. Least-privilege scopes per capability plus recorded observed boundaries prevent over-granting or assuming access."
+    },
+    {
+      "id": "rule.wf.auth_provider_planes@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 44,
+      "classification": "Workflow rule",
+      "why": "A shared token between the governance and user/apps planes collapses the account separation. Distinct tokens per plane, and never putting HOST_TOKEN in the agent connector, keeps the boundary enforced at the token level."
+    },
+    {
+      "id": "rule.wf.auth_repo_and_audit@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 45,
+      "classification": "Workflow rule",
+      "why": "Without owner-only repo access, Forge gates and immutable request/receipt pairs, a change can be pushed or merged without a passing gate or traced back. The rules bind each privileged mutation to an operator, digest and rollback."
+    },
+    {
+      "id": "rule.wf.rate_provider_limits@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 46,
+      "classification": "Workflow rule",
+      "why": "Provider limits are external and apply even when our middleware does nothing; exceeding them (for example Cloudflare 1,200 requests per 5 minutes, then 429 for 5 minutes) stalls every operation using that token. Recorded limits let budgets stay below them and explain 429 handling."
+    },
+    {
+      "id": "rule.wf.rate_proposed_policy@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 47,
+      "classification": "Workflow rule",
+      "why": "Unbounded calls, timeouts and retries turn a slow provider into a hung lap and can trip provider 429s. The draft bounds per request, limits retries to idempotent GET, forbids blind mutation retries and turns 429 into a typed blocked receipt."
+    },
+    {
+      "id": "rule.sep.two_accounts_no_shared_tokens@1",
+      "document_id": "resource-separation",
+      "rule_number": 2,
+      "classification": "Security & separation rule",
+      "why": "A token that works in both planes defeats separation even when two accounts exist. Belonging to exactly one plane means a leaked user token cannot read or write governance records."
+    },
+    {
+      "id": "rule.sep.sensitive_stays_governance@1",
+      "document_id": "resource-separation",
+      "rule_number": 3,
+      "classification": "Security & separation rule",
+      "why": "Governance tables, credential refs, receipts or system secrets in a user workspace or repo are reachable by user-plane agents and cannot be protected there. Keeping them only in the Glaude Gode account removes that exposure path."
+    },
+    {
+      "id": "rule.sep.secrets_host_held@1",
+      "document_id": "resource-separation",
+      "rule_number": 4,
+      "classification": "Security & separation rule",
+      "why": "A credential value in a plan, DB row, profile or prompt can be copied, logged or leaked, while a ref can be rotated without rewriting artifacts. Host-held values with execution through the Watchdog adapter keep the value boundary intact."
+    },
+    {
+      "id": "rule.sep.db_sor_receipts@1",
+      "document_id": "resource-separation",
+      "rule_number": 5,
+      "classification": "Security & separation rule",
+      "why": "If a privileged operation can claim success without a redacted receipt, there is no proof of what happened or that secrets stayed hidden. Requiring secretsExposed=false and stopping on blocked or partial receipts ensures promotion only follows verified work."
+    },
+    {
+      "id": "rule.sep.system_metadata_stays_system@1",
+      "document_id": "resource-separation",
+      "rule_number": 6,
+      "classification": "Security & separation rule",
+      "why": "App catalog, publishers, licences and entitlements are system records that determine trust and access; in the user account user-plane tokens could mutate them. Installed-app data and personal settings properly stay user-plane so governance is not mixed with personal state."
+    },
+    {
+      "id": "rule.sep.cross_account_copy@1",
+      "document_id": "resource-separation",
+      "rule_number": 7,
+      "classification": "Security & separation rule",
+      "why": "The only legitimate way to move data across planes is a scoped, expiring copy with a receipt, since a shared token or direct path bypasses the boundary permanently. Requiring sourceWritable=false, symlinkEscape=false and expiry keeps the copy auditable and bounded."
+    },
+    {
+      "id": "rule.sep.github_governance_repo_only@1",
+      "document_id": "resource-separation",
+      "rule_number": 8,
+      "classification": "Security & separation rule",
+      "why": "Governance docs in the harness or a user repo can be edited through the code-review flow and mixed with implementation changes. Keeping policies, domain packs, decision records and separation docs in AI-OS-Governance makes them owner/system-controlled."
+    },
+    {
+      "id": "rule.sep.github_child_repos@1",
+      "document_id": "resource-separation",
+      "rule_number": 9,
+      "classification": "Security & separation rule",
+      "why": "Copying code into the governance repo makes policy and implementation one artifact and blurs which digest was reviewed. Naming the child repo and commit/digest in the parent keeps the clause traceable without duplicating code."
+    },
+    {
+      "id": "rule.sep.github_multi_repo_links@1",
+      "document_id": "resource-separation",
+      "rule_number": 10,
+      "classification": "Security & separation rule",
+      "why": "Independent child repos drift silently if the parent does not record the ref. Explicit repo+ref/digest links make drift visible without forcing submodules."
+    },
+    {
+      "id": "rule.sep.github_no_secrets@1",
+      "document_id": "resource-separation",
+      "rule_number": 11,
+      "classification": "Security & separation rule",
+      "why": "A repo is copied, cloned and forked, so a secret or personal data committed there is effectively public. Ref-by-name only plus no personal data keeps credentials out of history."
+    },
+    {
+      "id": "rule.sep.github_access_boundary@1",
+      "document_id": "resource-separation",
+      "rule_number": 12,
+      "classification": "Security & separation rule",
+      "why": "Shared write identities across planes let an app or user agent modify governance records. Owner/system-only access to governance org repos and no shared write identities preserve separation of duties."
+    },
+    {
+      "id": "rule.sep.user_marketplace_no_governance@1",
+      "document_id": "resource-separation",
+      "rule_number": 13,
+      "classification": "Security & separation rule",
+      "why": "If user or marketplace agents can approve governance changes, the governed can govern themselves. Treating review and acceptance records as governance data that only governance authority can mutate prevents that."
+    },
+    {
+      "id": "rule.sep.invariants_planes@1",
+      "document_id": "resource-separation",
+      "rule_number": 14,
+      "classification": "Security & separation rule",
+      "why": "Stating the cross-plane invariants as one set makes any violation (shared token, governance data in the user account, receipt-less mutation) a direct defect rather than a judgment call. 'Unknown is not zero' keeps account ownership open until verified so nobody assumes a clean state."
+    },
+    {
+      "id": "rule.cp.authority_order@1",
+      "document_id": "core-plan",
+      "rule_number": 1,
+      "classification": "Core plan invariant",
+      "why": "When instructions conflict, engineers and agents otherwise pick the most convenient or most recent one. A fixed order from system instructions through owner records, DB APIs, repo contracts and runtime projections determines precedence so the authoritative record wins over generated files."
+    },
+    {
+      "id": "rule.cp.data_authority@1",
+      "document_id": "core-plan",
+      "rule_number": 2,
+      "classification": "Core plan invariant",
+      "why": "Without naming one system of record and one change flow, copies drift and edits happen in projections. race_team_findings D1 as system of record with the Worker control plane, repo as source/publishing, profiles as projections, Watchdog secret authority and fail-closed stale projections makes authority single-valued."
+    },
+    {
+      "id": "rule.cp.invariant_durable_object@1",
+      "document_id": "core-plan",
+      "rule_number": 3,
+      "classification": "Core plan invariant",
+      "why": "Without ownerClass, scope IDs, schema version, revision and digest, a record cannot be attributed, migrated or verified against its subject. The fields make every durable object auditable and referenceable."
+    },
+    {
+      "id": "rule.cp.invariant_capabilities_closed@1",
+      "document_id": "core-plan",
+      "rule_number": 4,
+      "classification": "Core plan invariant",
+      "why": "If user or marketplace layers can remove or bypass a required system capability, security controls become optional at install time. Closed over installation means additions are allowed and removals or overrides are not."
+    },
+    {
+      "id": "rule.cp.invariant_db_authority@1",
+      "document_id": "core-plan",
+      "rule_number": 5,
+      "classification": "Core plan invariant",
+      "why": "Generated files otherwise become a second authority that diverges from DB records. Generating profile, menu, document, app and resource surfaces from the DB, with files never the destination, keeps the DB as the only source."
+    },
+    {
+      "id": "rule.cp.invariant_deny_by_default@1",
+      "document_id": "core-plan",
+      "rule_number": 6,
+      "classification": "Core plan invariant",
+      "why": "Without deny-by-default, a missing grant is read as allowed and access grows by omission. Requiring an explicit policy, role, entitlement or grant resolved in order makes permission decisions deterministic and least-privilege."
+    },
+    {
+      "id": "rule.cp.invariant_secrets_watchdog@1",
+      "document_id": "core-plan",
+      "rule_number": 7,
+      "classification": "Core plan invariant",
+      "why": "A provider token or client secret in a plan, DB row, profile, repo or prompt can be read by anyone holding that artifact. Keeping values with Watchdog and refs everywhere else is the invariant that makes rotation and redaction possible."
+    },
+    {
+      "id": "rule.cp.invariant_scoped_grants@1",
+      "document_id": "core-plan",
+      "rule_number": 8,
+      "classification": "Core plan invariant",
+      "why": "Ambient provider credentials can be used for anything the account allows, while a scoped lease with purpose, quota and expiry limits blast radius and attributes use. The invariant prevents capability from becoming blanket access."
+    },
+    {
+      "id": "rule.cp.invariant_install_receipt@1",
+      "document_id": "core-plan",
+      "rule_number": 9,
+      "classification": "Core plan invariant",
+      "why": "An install that is only a record or only a receipt cannot prove both authorization and execution. Requiring an installed record plus a Host execution receipt, and forbidding self-granted system authority, keeps marketplace code from escalating."
+    },
+    {
+      "id": "rule.cp.invariant_no_parallel_ui@1",
+      "document_id": "core-plan",
+      "rule_number": 10,
+      "classification": "Core plan invariant",
+      "why": "A parallel shell duplicates state and bypasses DSH's native surfaces, splitting the UI contract. Using Conversation, Trajectory, the right Sidebar, Settings and Plugins keeps one vehicle and one set of session controls."
+    },
+    {
+      "id": "rule.cp.invariant_privileged_receipt@1",
+      "document_id": "core-plan",
+      "rule_number": 11,
+      "classification": "Core plan invariant",
+      "why": "A privileged mutation without evidence and receipt cannot be verified or rolled back, and an untracked failure gets retried blindly. Requiring evidence plus receipt and typed stopping failures prevents compounding the failure."
+    },
+    {
+      "id": "rule.cp.invariant_enforcement_monitor_only@1",
+      "document_id": "core-plan",
+      "rule_number": 12,
+      "classification": "Core plan invariant",
+      "why": "Automatic enforcement before incident persistence, disposition and independent review would let the system punish on unverified signals. Monitor-only until those exist keeps enforcement accountable and reversible."
+    },
+    {
+      "id": "rule.cp.invariant_unknown_not_zero@1",
+      "document_id": "core-plan",
+      "rule_number": 13,
+      "classification": "Core plan invariant",
+      "why": "A missing metric, record or provider response reported as 0 or success turns an absence into a false fact. Reporting unknown or blocked preserves the gap so it is investigated rather than acted on."
+    },
+    {
+      "id": "rule.cp.principle_dsh_vehicle@1",
+      "document_id": "core-plan",
+      "rule_number": 14,
+      "classification": "Core plan invariant",
+      "why": "If the AI OS is built as a parallel app, it duplicates DSH's plugin and session model and diverges from the vehicle it runs in. Composing plugin rows, DB records, projections and Host/Watchdog services keeps the architecture coherent."
+    },
+    {
+      "id": "rule.cp.velocity_capacity_cap@1",
+      "document_id": "core-plan",
+      "rule_number": 15,
+      "classification": "Core plan invariant",
+      "why": "Without an owner or environment-set cap, agents may spawn unbounded seats and saturate providers or dilute quality. Making maxAgents owner-controlled, with the reference value of 8, bounds concurrency."
+    },
+    {
+      "id": "rule.cp.velocity_ratio@1",
+      "document_id": "core-plan",
+      "rule_number": 16,
+      "classification": "Core plan invariant",
+      "why": "A ratio needs a stable denominator and a floor to distinguish idle from underutilized parallelizable work. running_agents/maxAgents with an initial at-least-50% floor for parallelizable work provides that measure."
+    },
+    {
+      "id": "rule.cp.velocity_average_deployed@1",
+      "document_id": "core-plan",
+      "rule_number": 17,
+      "classification": "Core plan invariant",
+      "why": "Averaging over wall clock or counting idle seats inflates deployment. The time-weighted average of actively running seats over the declared measurement window measures actual concurrency and excludes queued and idle seats."
+    },
+    {
+      "id": "rule.cp.velocity_telemetry_samples@1",
+      "document_id": "core-plan",
+      "rule_number": 18,
+      "classification": "Core plan invariant",
+      "why": "Board prose, completed tasks and lifetime counts overstate concurrency; only sampled running-state telemetry reflects active seats. Deriving the average from telemetry samples prevents invented velocity."
+    },
+    {
+      "id": "rule.cp.velocity_single_thread_reason@1",
+      "document_id": "core-plan",
+      "rule_number": 19,
+      "classification": "Core plan invariant",
+      "why": "Not every phase can or should be parallel, and treating single-threaded work as failure pushes needless spawning. Recording singleThreadReason and the true bottleneck makes the exception explicit rather than penalized."
+    },
+    {
+      "id": "rule.cp.velocity_quality_gates_win@1",
+      "document_id": "core-plan",
+      "rule_number": 20,
+      "classification": "Core plan invariant",
+      "why": "Optimizing the ratio can push agents to rubber-stamp work so concurrency stays high. Stating that validated outcomes at quality beat a high ratio prevents gaming the velocity measure."
+    },
+    {
+      "id": "rule.cp.velocity_cap_is_limit@1",
+      "document_id": "core-plan",
+      "rule_number": 21,
+      "classification": "Core plan invariant",
+      "why": "A cap read as a quota encourages spawning agents without useful work just to hit the number. Treating it as an upper limit keeps capacity tied to real tasks."
+    },
+    {
+      "id": "rule.cp.velocity_no_invented_targets@1",
+      "document_id": "core-plan",
+      "rule_number": 22,
+      "classification": "Core plan invariant",
+      "why": "Numeric velocity targets chosen before telemetry are guesses that become commitments. Requiring the owner to approve targets per goal and environment after telemetry exists prevents fabricated benchmarks."
+    },
+    {
+      "id": "rule.cp.nongoal_voice_shell@1",
+      "document_id": "core-plan",
+      "rule_number": 23,
+      "classification": "Core plan invariant",
+      "why": "Voice-first and themed shells are expensive styling work that does not advance the DB-authoritative core. Explicitly excluding them prevents scope creep into appearance."
+    },
+    {
+      "id": "rule.cp.nongoal_parallel_panel@1",
+      "document_id": "core-plan",
+      "rule_number": 24,
+      "classification": "Core plan invariant",
+      "why": "A parallel main panel, left-sidebar app or non-DSH shell would fork the product and duplicate state. Keeping the DSH surface prevents building a competing UI."
+    },
+    {
+      "id": "rule.cp.nongoal_payment_storefront@1",
+      "document_id": "core-plan",
+      "rule_number": 25,
+      "classification": "Core plan invariant",
+      "why": "Billing and storefront work before the licensing model is fixed would encode wrong pricing and entitlement assumptions into code. Deferring it keeps the licensing model as the decision point."
+    },
+    {
+      "id": "rule.cp.nongoal_auto_enforcement@1",
+      "document_id": "core-plan",
+      "rule_number": 26,
+      "classification": "Core plan invariant",
+      "why": "Autonomous enforcement before incidents can be persisted, dispositioned and independently reviewed would act on unverified signals with no appeal. Deferring it keeps the monitor-first invariant intact."
+    },
+    {
+      "id": "rule.cp.nongoal_external_research_first@1",
+      "document_id": "core-plan",
+      "rule_number": 27,
+      "classification": "Core plan invariant",
+      "why": "External searching before the library gate shows a gap burns time and ignores the owner's existing library. Requiring a library gap first focuses research on what is actually missing."
+    },
+    {
+      "id": "rule.cp.nongoal_secrets_in_artifacts@1",
+      "document_id": "core-plan",
+      "rule_number": 28,
+      "classification": "Core plan invariant",
+      "why": "Secrets in plans, configs, workspace files or prompts are the easiest way to leak credentials into logs, repos and transcripts. The explicit non-goal backs the Watchdog secret invariant."
+    },
+    {
+      "id": "rule.map.disposition_codes@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 1,
+      "classification": "Source mapping rule",
+      "why": "Without a shared code set, 'we keep this' cannot be distinguished from 'we adapt it' or 'we have not reviewed it'. The adopt/adapt/reject/pending semantics let each reference clause carry a decision implementation can follow."
+    },
+    {
+      "id": "rule.map.reference_only@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 2,
+      "classification": "Source mapping rule",
+      "why": "The AIOS reference is a presented corpus, not the Harness's law, and treating it as authoritative would import rules without an owner decision. Keeping it as input and Harness AGENTS, memory and DB records as authority prevents silent adoption."
+    },
+    {
+      "id": "rule.map.no_clause_implemented_without_target@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 3,
+      "classification": "Source mapping rule",
+      "why": "A clause can be declared adopted with no target, so no code, gate or doc ever reflects it. Requiring a bound target and a verification record makes implementation checkable."
+    },
+    {
+      "id": "rule.map.target_bindings@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 4,
+      "classification": "Source mapping rule",
+      "why": "Implementation targets vary across DB, MCP, runbook, gate, docs and config records; without a fixed class set mappings are unsearchable and unenforceable. The list gives each clause one concrete home."
+    },
+    {
+      "id": "rule.map.db_config_authoritative@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 5,
+      "classification": "Source mapping rule",
+      "why": "If file copies of memory, design or capability config can be edited and acted on, they fork from the DB. Making the DB authoritative and files projections keeps drift reportable rather than operative."
+    },
+    {
+      "id": "rule.map.clause_extraction_steps@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 6,
+      "classification": "Source mapping rule",
+      "why": "Jumping from a reference document to a rule without extraction and rationale leaves clauses unnormalized and untraceable to a source section. The steps produce rule_id, domain, disposition, evidence, target and a reviewer decision."
+    },
+    {
+      "id": "rule.map.completion_criteria@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 7,
+      "classification": "Source mapping rule",
+      "why": "Without explicit criteria, a partial matrix looks done and unreviewed clauses stay hidden. The 100% dispositions, target bindings and verification statuses plus a reviewer decision per package define what complete means."
+    },
+    {
+      "id": "rule.deploy.host_only_boundary@1",
+      "document_id": "deploy-plan",
+      "rule_number": 1,
+      "classification": "Deployment rule",
+      "why": "Cloudflare changes executed with agent credentials bypass approval, receipts and scoping, and the phase 1 to 3 plan depends on Host-only execution. Keeping that boundary means privileged operations stay with the host even when agents orchestrate."
+    },
+    {
+      "id": "rule.deploy.governance_first_sequence@1",
+      "document_id": "deploy-plan",
+      "rule_number": 2,
+      "classification": "Deployment rule",
+      "why": "Mixing broader Harness work into the deploy makes the governance slice untestable and rollback ambiguous. Freezing scope, deploying DB, API and MCP, then standing up the docs repo before expansion lets governance be proven first with clean evidence."
+    },
+    {
+      "id": "rule.deploy.governance_scope@1",
+      "document_id": "deploy-plan",
+      "rule_number": 3,
+      "classification": "Deployment rule",
+      "why": "An unfiltered branch mixes UI and onboarding edits with migrations, so the reviewed diff is not the governance change. Naming included and excluded surfaces produces a standalone slice that can be tested and promoted on its own."
+    },
+    {
+      "id": "rule.deploy.phase0_gate@1",
+      "document_id": "deploy-plan",
+      "rule_number": 4,
+      "classification": "Deployment rule",
+      "why": "The slice must lint and test cleanly on its own before promotion, since a dirty or untested branch makes later receipts unattributable. The exit gate proves the carve-out actually stands alone."
+    },
+    {
+      "id": "rule.deploy.phase1_receipt@1",
+      "document_id": "deploy-plan",
+      "rule_number": 5,
+      "classification": "Deployment rule",
+      "why": "D1 migrations can fail midway or leave objects unqueryable, and without a before digest, result, health check and rollback reference there is no proof or recovery path. The receipt and the exit gate (objects exist, no errors) make the migration verifiable."
+    },
+    {
+      "id": "rule.deploy.phase2_parity@1",
+      "document_id": "deploy-plan",
+      "rule_number": 6,
+      "classification": "Deployment rule",
+      "why": "Source can expose governance tools while the deployed Worker differs, so REST and MCP disagree and agents call missing tools. Deploying from the same reviewed digest and recording authenticated tools/list parity, with drift treated as a blocker, keeps both surfaces honest."
+    },
+    {
+      "id": "rule.deploy.phase3_watchdog_seam@1",
+      "document_id": "deploy-plan",
+      "rule_number": 7,
+      "classification": "Deployment rule",
+      "why": "Every governance-affecting admin action must go through request and receipt with secretsExposed=false, bounded scope and rollback proof, and partial or blocked receipts cannot be promoted. The dry-run and attended operation prove the seam actually works."
+    },
+    {
+      "id": "rule.deploy.phase4_docs_repo@1",
+      "document_id": "deploy-plan",
+      "rule_number": 8,
+      "classification": "Deployment rule",
+      "why": "Governance docs living in the harness repo or nowhere cannot serve as source of truth. Creating the dedicated repo with policies, runbooks, schemas, receipts, status and cross-links makes the governance model publishable."
+    },
+    {
+      "id": "rule.deploy.phase5_checkpoint@1",
+      "document_id": "deploy-plan",
+      "rule_number": 9,
+      "classification": "Deployment rule",
+      "why": "Without a checkpoint listing explicit pass/fail for schema, REST, MCP parity, receipts and rollback, prose can smooth over a gap. Any failure producing a typed block prevents silent promotion."
+    },
+    {
+      "id": "rule.deploy.minimum_acceptance@1",
+      "document_id": "deploy-plan",
+      "rule_number": 10,
+      "classification": "Deployment rule",
+      "why": "Stating the minimum acceptance set prevents 'governance ready' from being declared with a dirty branch, unverified deploy or untested rollback. Each item is a condition the owner can check before promotion."
+    },
+    {
+      "id": "rule.readme.one_host_per_profile@1",
+      "document_id": "aios-readme",
+      "rule_number": 1,
+      "classification": "AI OS README rule",
+      "why": "Two hosts sharing a profile's storage or resuming the same session can corrupt session state and race on writes. Isolated roots and one host per profile keep sessions coherent."
+    },
+    {
+      "id": "rule.readme.profile_composition@1",
+      "document_id": "aios-readme",
+      "rule_number": 2,
+      "classification": "AI OS README rule",
+      "why": "Profiles that mix bundles and patches ad hoc become unreproducible, so a clean environment cannot be trusted for testing. The ordered bundle plus one patch layer, with dev and web defined, keeps composition predictable."
+    },
+    {
+      "id": "rule.readme.document_projections_checked@1",
+      "document_id": "aios-readme",
+      "rule_number": 3,
+      "classification": "AI OS README rule",
+      "why": "A projection can drift from its immutable DB copy through a hand edit or failed regenerate. The digest and workspace check fails on drift so the published contract is always the recorded one."
+    },
+    {
+      "id": "rule.readme.loop_and_authority@1",
+      "document_id": "aios-readme",
+      "rule_number": 4,
+      "classification": "AI OS README rule",
+      "why": "Without a fixed loop and stated authority, agents skip evidence or gates and the owner's role in policy is ambiguous. The sequence and owner/DB split keep every lap governed and recoverable."
+    },
+    {
+      "id": "rule.governance.printable_from_db@1",
+      "document_id": "governance-requirements",
+      "rule_number": 1,
+      "classification": "Governance requirement",
+      "why": "Governance that lives only in hand-maintained prose cannot be counted, classified or regenerated consistently across AGENTS.md and DESIGN.md. Printing numbered rules with their classification and why from governance_rules makes the published documents auditable projections rather than editable originals."
+    },
+    {
+      "id": "rule.bp.vision_structured_fields@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 30,
+      "classification": "Governance document rule",
+      "why": "Structured vision fields make the domain's target outcome checkable against stage contracts instead of interpretable prose."
+    },
+    {
+      "id": "rule.bp.concern_catalog_seed@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 31,
+      "classification": "Concern catalog rule",
+      "why": "A fixed seeded catalog and severities prevent each domain from inventing or omitting readiness concerns and make missing prerequisites visible as typed records."
+    },
+    {
+      "id": "rule.bp.implementation_sequence@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 32,
+      "classification": "Governance model rule",
+      "why": "Sequencing schema, tools, seeds and a pilot before enforcement avoids rolling out an unproven governance model and keeps the first slice testable."
+    },
+    {
+      "id": "rule.bp.stage_dependency_declaration@1",
+      "document_id": "governance-blueprint",
+      "rule_number": 33,
+      "classification": "Governance model rule",
+      "why": "An explicit dependency shape makes the per-concern stage order machine-checkable rather than implicit in prose."
+    },
+    {
+      "id": "rule.pipeline.pre_research_gate_checks@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 10,
+      "classification": "Concern pipeline rule",
+      "why": "Research cannot produce useful results if the problem, access, dependencies, audience and compliance baseline are not established first."
+    },
+    {
+      "id": "rule.pipeline.pre_planning_gate_checks@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 11,
+      "classification": "Concern pipeline rule",
+      "why": "Planning may not start on incomplete research; the gate exposes missing requirements, constraints, contracts and risks before a plan is committed."
+    },
+    {
+      "id": "rule.pipeline.pre_coding_gate_checks@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 12,
+      "classification": "Concern pipeline rule",
+      "why": "Coding on unfrozen contracts or without test, security, rollback and release controls creates rework and unsafe releases."
+    },
+    {
+      "id": "rule.pipeline.pre_research_concern_groups@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 13,
+      "classification": "Concern pipeline rule",
+      "why": "The listed onboarding concern groups define the minimum durable questions an intake must open so no readiness dimension is silently skipped."
+    },
+    {
+      "id": "rule.pipeline.pre_planning_concern_groups@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 14,
+      "classification": "Concern pipeline rule",
+      "why": "These concerns force research to resolve architecture, data, security, environment and governance questions before planning is accepted."
+    },
+    {
+      "id": "rule.pipeline.pre_coding_concern_groups@1",
+      "document_id": "concern-pipeline",
+      "rule_number": 15,
+      "classification": "Concern pipeline rule",
+      "why": "These concerns ensure coding starts only with testable requirements, frozen contracts, controls, operational readiness and objective go/no-go criteria."
+    },
+    {
+      "id": "rule.intake.status_enum@1",
+      "document_id": "concern-intake",
+      "rule_number": 8,
+      "classification": "Concern intake rule",
+      "why": "A closed status enum prevents prose-only states and lets gates compute open and routed concerns deterministically."
+    },
+    {
+      "id": "rule.intake.outcome_enum_with_none@1",
+      "document_id": "concern-intake",
+      "rule_number": 9,
+      "classification": "Concern intake rule",
+      "why": "The explicit none value distinguishes an unanswered concern from an answered one and prevents a default accept."
+    },
+    {
+      "id": "rule.map.amendment_lifecycle@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 8,
+      "classification": "Mapping rule",
+      "why": "Without a versioned amendment path, governance changes lose history and cannot be compared or audited across revisions."
+    },
+    {
+      "id": "rule.map.privacy_publishing_evidence@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 9,
+      "classification": "Mapping rule",
+      "why": "Privacy obligations that stop at one domain or skip publishing evidence leave release claims unproven in exactly the stage that exposes users."
+    },
+    {
+      "id": "rule.map.security_sandboxing_watchdog_seam@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 10,
+      "classification": "Mapping rule",
+      "why": "A sandboxing model that bypasses the Watchdog seam would create a second privileged execution path outside the receipted Host boundary."
+    },
+    {
+      "id": "rule.map.workspace_integration_optional@1",
+      "document_id": "mapping-matrix",
+      "rule_number": 11,
+      "classification": "Mapping rule",
+      "why": "Keeping the workspace extension optional prevents unscoped integration governance from expanding the baseline without an owner request."
+    },
+    {
+      "id": "rule.cp.plane_system_requirements@1",
+      "document_id": "core-plan",
+      "rule_number": 29,
+      "classification": "Core plan rule",
+      "why": "The system plane defines the governance and administration boundary; unstated required capabilities or install paths would let the plane silently lose control of the runtime."
+    },
+    {
+      "id": "rule.cp.plane_user_boundaries@1",
+      "document_id": "core-plan",
+      "rule_number": 30,
+      "classification": "Core plan rule",
+      "why": "Without explicit user-plane limits, a personal workspace could escalate into system authority, cross-account access or provider credential control."
+    },
+    {
+      "id": "rule.cp.plane_marketplace_boundaries@1",
+      "document_id": "core-plan",
+      "rule_number": 31,
+      "classification": "Core plan rule",
+      "why": "Marketplace distribution must be bounded by entitlement, capability grants and system review so third-party apps cannot take on system or provider authority."
+    },
+    {
+      "id": "rule.cp.data_model_planes@1",
+      "document_id": "core-plan",
+      "rule_number": 32,
+      "classification": "Core plan rule",
+      "why": "An explicit record-family split makes ownership, authority and projection boundaries concrete before schema and migration work begins."
+    },
+    {
+      "id": "rule.cp.velocity_goal_fields_required@1",
+      "document_id": "core-plan",
+      "rule_number": 33,
+      "classification": "Core plan rule",
+      "why": "Without declared capacity, target and measurement window, velocity cannot be measured against an approved goal and targets would be invented after the fact."
+    },
+    {
+      "id": "rule.cp.velocity_observed_fields@1",
+      "document_id": "core-plan",
+      "rule_number": 34,
+      "classification": "Core plan rule",
+      "why": "A fixed observed-field set makes velocity claims attributable to telemetry samples and exposes unknowns instead of zero."
+    },
+    {
+      "id": "rule.cp.velocity_goal_alignment@1",
+      "document_id": "core-plan",
+      "rule_number": 35,
+      "classification": "Core plan rule",
+      "why": "Alignment to the declared goal prevents activity from being counted as progress when sessions and assignments target something else."
+    },
+    {
+      "id": "rule.cp.velocity_schema_parity_before_claim@1",
+      "document_id": "core-plan",
+      "rule_number": 36,
+      "classification": "Core plan rule",
+      "why": "Claiming parity before the goal-level fields exist would present an unmeasured capability as implemented."
+    },
+    {
+      "id": "rule.cp.slice_c0_scope@1",
+      "document_id": "core-plan",
+      "rule_number": 37,
+      "classification": "Core plan slice rule",
+      "why": "C0 fixes authority and profile integrity first; without it every later slice would build on unverified DB authority and non-reset-safe profiles."
+    },
+    {
+      "id": "rule.cp.slice_c0_acceptance@1",
+      "document_id": "core-plan",
+      "rule_number": 38,
+      "classification": "Core plan slice rule",
+      "why": "Every C0 acceptance item is evidence that DB authority, active projections and isolated profiles are actually true rather than claimed."
+    },
+    {
+      "id": "rule.cp.slice_c1_scope@1",
+      "document_id": "core-plan",
+      "rule_number": 39,
+      "classification": "Core plan slice rule",
+      "why": "A single ownership, role and policy model is the prerequisite for every later boundary; without it authority decisions are ad hoc."
+    },
+    {
+      "id": "rule.cp.slice_c1_acceptance@1",
+      "document_id": "core-plan",
+      "rule_number": 40,
+      "classification": "Core plan slice rule",
+      "why": "These checks prove effective access is deny-by-default, namespaced and drift-visible before callers depend on it."
+    },
+    {
+      "id": "rule.cp.slice_c2_scope@1",
+      "document_id": "core-plan",
+      "rule_number": 41,
+      "classification": "Core plan slice rule",
+      "why": "A typed manifest and installation record is what lets authority, grants and rollback be checked per app instead of inferred from the runtime."
+    },
+    {
+      "id": "rule.cp.slice_c2_acceptance@1",
+      "document_id": "core-plan",
+      "rule_number": 42,
+      "classification": "Core plan slice rule",
+      "why": "The acceptance checks prove installation is receipted, reversible and cannot be used to gain undeclared authority."
+    },
+    {
+      "id": "rule.cp.slice_c3_scope@1",
+      "document_id": "core-plan",
+      "rule_number": 43,
+      "classification": "Core plan slice rule",
+      "why": "Scoped, attributable resource grants are required before provider access can be granted without ambient credentials or untracked usage."
+    },
+    {
+      "id": "rule.cp.slice_c3_acceptance@1",
+      "document_id": "core-plan",
+      "rule_number": 44,
+      "classification": "Core plan slice rule",
+      "why": "These checks prove grants are scoped, revocable, attributed and secret-free before resource middleware becomes live."
+    },
+    {
+      "id": "rule.cp.slice_c4_scope@1",
+      "document_id": "core-plan",
+      "rule_number": 45,
+      "classification": "Core plan slice rule",
+      "why": "Profiles are the runtime composition boundary; generating them from DB records with isolated roots keeps overlays controlled and resets non-destructive."
+    },
+    {
+      "id": "rule.cp.slice_c4_acceptance@1",
+      "document_id": "core-plan",
+      "rule_number": 46,
+      "classification": "Core plan slice rule",
+      "why": "These checks prove generated composition is deterministic, system layers are locked and profile reset cannot erase user data."
+    },
+    {
+      "id": "rule.cp.slice_c5_scope@1",
+      "document_id": "core-plan",
+      "rule_number": 47,
+      "classification": "Core plan slice rule",
+      "why": "Telemetry with explicit attribution and no invented baselines is what makes velocity and cost-per-outcome claims verifiable."
+    },
+    {
+      "id": "rule.cp.slice_c5_acceptance@1",
+      "document_id": "core-plan",
+      "rule_number": 48,
+      "classification": "Core plan slice rule",
+      "why": "Acceptance requires demonstrated attribution, monitor-only detection and honest unknowns rather than dashboard prose."
+    },
+    {
+      "id": "rule.cp.slice_c6_scope@1",
+      "document_id": "core-plan",
+      "rule_number": 49,
+      "classification": "Core plan slice rule",
+      "why": "Menus must be projections of DB records with ownership and entitlement checks, not bespoke UI that bypasses the authority model."
+    },
+    {
+      "id": "rule.cp.slice_c6_acceptance@1",
+      "document_id": "core-plan",
+      "rule_number": 50,
+      "classification": "Core plan slice rule",
+      "why": "These checks prevent a parallel shell and ensure displayed actions and settings match effective authority in both themes."
+    },
+    {
+      "id": "rule.cp.slice_c7_scope@1",
+      "document_id": "core-plan",
+      "rule_number": 51,
+      "classification": "Core plan slice rule",
+      "why": "Licensing and publishing need auditable records and receipts before marketplace distribution can be trusted; billing stays an explicit owner decision."
+    },
+    {
+      "id": "rule.cp.slice_c7_acceptance@1",
+      "document_id": "core-plan",
+      "rule_number": 52,
+      "classification": "Core plan slice rule",
+      "why": "Acceptance proves the entitlement lifecycle is auditable and revocation actually removes activation authority."
+    },
+    {
+      "id": "rule.cp.owner_decisions_pending@1",
+      "document_id": "core-plan",
+      "rule_number": 53,
+      "classification": "Core plan rule",
+      "why": "Treating a recommendation as approval would let unreviewed identity, profile, release and target decisions become binding governance."
+    },
+    {
+      "id": "rule.deploy.phase0_branch_and_diff@1",
+      "document_id": "deploy-plan",
+      "rule_number": 11,
+      "classification": "Deploy plan rule",
+      "why": "A named branch, isolated files and checksum baseline make the governance slice reviewable and rollback-able instead of mixed with unrelated changes."
+    },
+    {
+      "id": "rule.deploy.dirty_surface_not_unit@1",
+      "document_id": "deploy-plan",
+      "rule_number": 12,
+      "classification": "Deploy plan rule",
+      "why": "Promoting mixed changes couples unrelated risk and makes rollback ambiguous; a governance-only slice keeps promotion verifiable."
+    },
+    {
+      "id": "rule.deploy.source_not_production_proof@1",
+      "document_id": "deploy-plan",
+      "rule_number": 13,
+      "classification": "Deploy plan rule",
+      "why": "Treating source assets as deployed would hide an unapplied migration or unregistered route behind optimistic reporting."
+    },
+    {
+      "id": "rule.deploy.phase4_docs_repo_structure@1",
+      "document_id": "deploy-plan",
+      "rule_number": 14,
+      "classification": "Deploy plan rule",
+      "why": "A fixed policy/runbook/schema/receipt/status layout makes governance authority portable, reviewable and linked to the implementation it governs."
+    },
+    {
+      "id": "rule.sep.plane_cloudflare_layout@1",
+      "document_id": "resource-separation",
+      "rule_number": 15,
+      "classification": "Resource separation rule",
+      "why": "The account-level resource split is the boundary that prevents user or marketplace access from reaching governance data and secrets."
+    },
+    {
+      "id": "rule.sep.cutover_credentials@1",
+      "document_id": "resource-separation",
+      "rule_number": 16,
+      "classification": "Resource separation rule",
+      "why": "Cutover cannot proceed with missing or mis-scoped credentials; host-only provisioning keeps the values out of repositories and agent context."
+    },
+    {
+      "id": "rule.sep.cutover_host_executor@1",
+      "document_id": "resource-separation",
+      "rule_number": 17,
+      "classification": "Resource separation rule",
+      "why": "Migration and deployment authority must remain a receipted Host executor operation rather than an agent-side command."
+    },
+    {
+      "id": "rule.sep.cutover_deploy_governance@1",
+      "document_id": "resource-separation",
+      "rule_number": 18,
+      "classification": "Resource separation rule",
+      "why": "Applying the slice without resolving the migration collision or recording receipts risks a partially applied schema and unresolvable deployment state."
+    },
+    {
+      "id": "rule.sep.cutover_repoint_rotate@1",
+      "document_id": "resource-separation",
+      "rule_number": 19,
+      "classification": "Resource separation rule",
+      "why": "Stale endpoints or unrotated tokens would leave the old account able to reach governance after the split."
+    },
+    {
+      "id": "rule.sep.cutover_remove_user_account@1",
+      "document_id": "resource-separation",
+      "rule_number": 20,
+      "classification": "Resource separation rule",
+      "why": "Leaving governance remnants in the user account defeats the separation and keeps governance data exposed to the user plane."
+    },
+    {
+      "id": "rule.sep.cutover_verify_boundary@1",
+      "document_id": "resource-separation",
+      "rule_number": 21,
+      "classification": "Resource separation rule",
+      "why": "A separation that is only asserted is not proven; negative access checks and redacted receipts establish the boundary actually holds."
+    },
+    {
+      "id": "rule.sep.github_target_ownership@1",
+      "document_id": "resource-separation",
+      "rule_number": 22,
+      "classification": "Resource separation rule",
+      "why": "Explicit repository ownership prevents implementation, user projects and reference material from being confused with the governance source of truth."
+    },
+    {
+      "id": "rule.sep.github_cutover_create_private@1",
+      "document_id": "resource-separation",
+      "rule_number": 23,
+      "classification": "Resource separation rule",
+      "why": "The governance baseline needs an owner-controlled private remote; an unadministered org or public repo would break the access boundary."
+    },
+    {
+      "id": "rule.sep.github_cutover_move_docs@1",
+      "document_id": "resource-separation",
+      "rule_number": 24,
+      "classification": "Resource separation rule",
+      "why": "Governance documents left in the implementation repo become a second uncontrolled copy of authority."
+    },
+    {
+      "id": "rule.sep.github_cutover_children_record@1",
+      "document_id": "resource-separation",
+      "rule_number": 25,
+      "classification": "Resource separation rule",
+      "why": "Recording child repo + digest and user-plane ownership makes drift and cross-plane leakage visible without merging unrelated repos."
+    },
+    {
+      "id": "rule.sep.github_cutover_verify@1",
+      "document_id": "resource-separation",
+      "rule_number": 26,
+      "classification": "Resource separation rule",
+      "why": "Verification after the move confirms access, secrecy and link integrity rather than assuming the cutover succeeded."
+    },
+    {
+      "id": "rule.sep.open_owner_decisions@1",
+      "document_id": "resource-separation",
+      "rule_number": 27,
+      "classification": "Resource separation rule",
+      "why": "Assuming a pending owner decision would silently choose a migration strategy, account ownership or org identity that the owner has not approved."
+    },
+    {
+      "id": "rule.watchdog.integration_provider_scope@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 48,
+      "classification": "integration-scope",
+      "why": "Defines the boundary of what the Watchdog may manage through the selected providers. Without it, requests could drift into unsupported provider services and outside the approved integration scope."
+    },
+    {
+      "id": "rule.watchdog.capability_scope@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 49,
+      "classification": "capability-scope",
+      "why": "The capability manifest names System Administration, Repo Management and Hostmaster, but each capability must also have a bounded remit. This prevents an operation being executed under a capability that does not authorize it."
+    },
+    {
+      "id": "rule.watchdog.required_runbooks@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 50,
+      "classification": "runbook-contract",
+      "why": "The runbook table is the required operating surface for each capability, and each step must expose endpoint and gate metadata, not just question and onBlock. Without this, runbooks stay a staging document rather than executable DB records."
+    },
+    {
+      "id": "rule.watchdog.inventory_partial_unknowns@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 51,
+      "classification": "inventory-unknowns",
+      "why": "Partial inventory failures such as the Cloudflare Access-app and user-token 403s must remain visible instead of collapsing into a false success. This makes provider parity gaps explicit and typed."
+    },
+    {
+      "id": "rule.watchdog.rollback_verification@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 52,
+      "classification": "rollback-verification",
+      "why": "Recording a rollback reference is not the same as proving the original state was restored. Binding the original request and verifying the post-rollback state prevents an unverified rollback from being reported as done."
+    },
+    {
+      "id": "rule.watchdog.required_skills@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 53,
+      "classification": "skills",
+      "why": "The done criteria for the skills already exist, but the source also requires the skill set itself to exist and watchdog-system-administration to be extended. Without this, agents lack the skill surface for credential, repo and hostmaster requests."
+    },
+    {
+      "id": "rule.watchdog.request_enums@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 54,
+      "classification": "request-schema",
+      "why": "The request schema lists these fields but not their allowed values. Constraining the enumerations prevents invalid environments, approval modes, capability ids or operations from passing validation."
+    },
+    {
+      "id": "rule.watchdog.request_storage_fields@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 55,
+      "classification": "request-storage",
+      "why": "The request artifact contract is only actionable if its storage location and controlling record fields are defined. This keeps the DSH store and the future governance DB table aligned."
+    },
+    {
+      "id": "rule.watchdog.evidence_payload_attachment@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 56,
+      "classification": "evidence-handling",
+      "why": "Provider evidence can contain sensitive operational detail and must remain bound to the receipt. Copying it into prompts or repo data creates leakage and stale-evidence risk."
+    },
+    {
+      "id": "rule.watchdog.credential_write_seam@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 57,
+      "classification": "credential-routing",
+      "why": "The race-team credential page currently writes credentials directly, bypassing the Watchdog request/receipt trail. Routing every credential write through the Watchdog seam closes that governance gap."
+    },
+    {
+      "id": "rule.watchdog.single_operation_per_request@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 58,
+      "classification": "request-boundary",
+      "why": "Single-operation requests keep authorization, scope, rollback and receipts attributable to one action. Batching multiple operations would blur approval and evidence boundaries."
+    },
+    {
+      "id": "rule.watchdog.tool_timeout_declared@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 59,
+      "classification": "timeout-enforcement",
+      "why": "DSH only enforces per-tool timeouts where the tool declares them, and cloudflare_parity_inventory currently declares none. This is part of the proposed middleware timeout policy that is not yet current behaviour."
+    },
+    {
+      "id": "rule.watchdog.rate_token_bucket@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 60,
+      "classification": "rate-limiting",
+      "why": "Provider limits are global per token or account and a single request cap does not prevent exhausting them. A per-account token bucket keeps aggregate Watchdog traffic under the published limits."
+    },
+    {
+      "id": "rule.watchdog.request_ttl_and_copy_limits@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 61,
+      "classification": "resource-limits",
+      "why": "The current request and resource-copy limits define bounded operational envelopes. Recording them prevents silent changes to TTL or copy scope."
+    },
+    {
+      "id": "rule.watchdog.first_slice_order@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 62,
+      "classification": "implementation-sequence",
+      "why": "The ordered slice prevents capability work from starting on adapters before the credential seam and host executor exist. It also records the required implementation order and the tools that are not yet implemented."
+    },
+    {
+      "id": "rule.watchdog.repo_access_inventory@1",
+      "document_id": "watchdog-workflow",
+      "rule_number": 63,
+      "classification": "repo-access",
+      "why": "Repository creation receipts prove the provisioning result but not ongoing access/protection state. Confirming it by inventory prevents publishing into a repository whose protections have drifted."
+    },
+    {
+      "id": "rule.onboarding.question_schema@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 15,
+      "classification": "question-schema",
+      "why": "The scoring and validation logic depends on each question carrying its shape, weight, evidence minimums, unknowns rule and gate id. Without this field contract the deterministic score cannot be computed consistently."
+    },
+    {
+      "id": "rule.onboarding.question_dependencies@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 16,
+      "classification": "question-dependencies",
+      "why": "Dependency validation must use the stored question graph, not a generic ordering check. Examples such as integrations before capabilities and runbooks before skills encode real prerequisite semantics."
+    },
+    {
+      "id": "rule.onboarding.score_capability@1",
+      "document_id": "onboarding-scoring",
+      "rule_number": 17,
+      "classification": "capability-manifest",
+      "why": "The score's pre_research capability uses local authority and blocks when missing. Registering it in the manifest makes preflight able to detect the capability rather than assuming it exists."
+    },
+    {
+      "id": "rule.core.instruction_chain_budget@1",
+      "document_id": "agents-md",
+      "rule_number": 86,
+      "classification": "instruction-chain-budget",
+      "why": "The agent-instructions loader enforces a 65,536-byte chain budget; exceeding it would drop or fail the standing contract. The rule keeps the durable operating contract loadable in every new session."
+    },
+    {
+      "id": "rule.core.rulings_never_expire@1",
+      "document_id": "agents-md",
+      "rule_number": 87,
+      "classification": "durable-rulings",
+      "why": "Long sessions lose owner rulings; the durable log explicitly binds old rulings so they cannot be quietly dropped because they predate the current task."
+    },
+    {
+      "id": "rule.values.allowance_record_authoritative@1",
+      "document_id": "agents-md",
+      "rule_number": 88,
+      "classification": "allowance-authority",
+      "why": "Prevents an agent from fabricating a lap, revision or chance allowance or treating a guessed allowance as policy; the coordinator-owned record is the only source."
+    },
+    {
+      "id": "rule.memory.operating_contract_placement@1",
+      "document_id": "agents-md",
+      "rule_number": 89,
+      "classification": "memory-map",
+      "why": "Fixes where the standing contract lives versus live role records so agents do not duplicate or relocate it."
+    },
+    {
+      "id": "rule.memory.role_briefing_seam@1",
+      "document_id": "agents-md",
+      "rule_number": 90,
+      "classification": "role-briefing-seam",
+      "why": "Replaces the temporary briefing message with the DB role prompt sections and fails closed when the record is missing instead of falling back to prose."
+    },
+    {
+      "id": "rule.memory.semantic_memory_d1@1",
+      "document_id": "agents-md",
+      "rule_number": 91,
+      "classification": "semantic-memory",
+      "why": "The durable rulings currently live only in AGENTS.md; this slice gives them a queryable, evidence-backed store instead of prompt memory."
+    },
+    {
+      "id": "rule.memory.global_project_inheritance@1",
+      "document_id": "agents-md",
+      "rule_number": 92,
+      "classification": "global-project-memory",
+      "why": "Prevents a project-local settings row from weakening locked global memory rules while allowing local edits where permitted."
+    },
+    {
+      "id": "rule.focus.time_pdr_authority@1",
+      "document_id": "agents-md",
+      "rule_number": 93,
+      "classification": "focus-time-authority",
+      "why": "Records the planned authority move so the file projections become caches rather than a second source of truth."
+    },
+    {
+      "id": "rule.repo.worktree_agents_copy@1",
+      "document_id": "agents-md",
+      "rule_number": 94,
+      "classification": "worktree-contract",
+      "why": "Prevents assuming the root checkout's contract applies inside a worktree and alerts the team that worktrees need the committed or copied contract."
+    },
+    {
+      "id": "rule.aios.os_data_not_prompt@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 37,
+      "classification": "aios-definition",
+      "why": "Clarifies that the OS is composed of governed records and plugin rows rather than prompt text or a separate application."
+    },
+    {
+      "id": "rule.aios.environment_profile_layers@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 38,
+      "classification": "profile-layers",
+      "why": "Fixes the required layer model for environment profiles so profiles are composed from the same layer vocabulary."
+    },
+    {
+      "id": "rule.aios.capability_record_fields@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 39,
+      "classification": "capability-record",
+      "why": "A capability without authority, maturity, resources, policies, blocker and fallback cannot be gated or recovered consistently."
+    },
+    {
+      "id": "rule.aios.profile_projections@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 40,
+      "classification": "profile-projections",
+      "why": "Defines the deterministic output set generated from the profile so every consumer surface comes from one source."
+    },
+    {
+      "id": "rule.aios.required_base_capabilities@1",
+      "document_id": "aios-agents-md",
+      "rule_number": 41,
+      "classification": "required-capabilities",
+      "why": "Makes the four core capabilities mandatory in every base profile rather than optional per profile."
+    },
+    {
+      "id": "rule.design.right_sidebar_tab_behavior@1",
+      "document_id": "aios-design-md",
+      "rule_number": 24,
+      "classification": "right-sidebar-tabs",
+      "why": "Pins the expected workspace interaction so the right Sidebar behaves as a dockable host surface."
+    },
+    {
+      "id": "rule.design.settings_controls_scope@1",
+      "document_id": "aios-design-md",
+      "rule_number": 25,
+      "classification": "settings-controls",
+      "why": "Ensures the settings surface covers the host controls users expect rather than a partial custom panel."
+    },
+    {
+      "id": "rule.design.administration_surfaces@1",
+      "document_id": "aios-design-md",
+      "rule_number": 26,
+      "classification": "administration-surfaces",
+      "why": "Keeps administration in the native DSH surfaces instead of adding another shell."
+    },
+    {
+      "id": "rule.design.font_alias_range@1",
+      "document_id": "aios-design-md",
+      "rule_number": 27,
+      "classification": "typography-aliases",
+      "why": "Constrains custom font sizes to the declared alias scale so typography stays tokenized."
+    },
+    {
+      "id": "rule.readme.document_projection_identity@1",
+      "document_id": "aios-readme",
+      "rule_number": 5,
+      "classification": "document-projection",
+      "why": "Binds the README to its registered document projection identity so drift checks target the right record."
+    },
+    {
+      "id": "rule.readme.baseline_profile@1",
+      "document_id": "aios-readme",
+      "rule_number": 6,
+      "classification": "baseline-profile",
+      "why": "Pins the baseline profile path and digest so profiles and generated projections can be verified against the intended revision."
+    },
+    {
+      "id": "rule.readme.profile_generator_validation@1",
+      "document_id": "aios-readme",
+      "rule_number": 7,
+      "classification": "profile-generator",
+      "why": "A deterministic digest and reference validation prevent invalid or non-reproducible generated surfaces from reaching the workspace."
+    },
+    {
+      "id": "rule.readme.watchdog_provider_execution_gated@1",
+      "document_id": "aios-readme",
+      "rule_number": 8,
+      "classification": "provider-execution-gate",
+      "why": "Prevents enabling provider execution through an unreviewed adapter or agent credential path."
+    }
+  ]
+}
