@@ -9,7 +9,9 @@ import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 
 export const ARCHIVE_SCHEMA_VERSION = 1
-export const ARCHIVE_PART_MAX_CHARS = 200000
+// D1 rejects any SQL statement longer than 100,000 bytes (SQLITE_TOOBIG). Keep
+// each base64 chunk plus its INSERT overhead comfortably below that limit.
+export const ARCHIVE_PART_MAX_CHARS = 64000
 export const ARCHIVE_OBJECT_KINDS = Object.freeze(['seed', 'live-state', 'local-storage', 'rendered'])
 export const ARCHIVE_OBJECT_STATUSES = Object.freeze(['captured', 'unavailable'])
 

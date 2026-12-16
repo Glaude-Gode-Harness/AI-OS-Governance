@@ -94,6 +94,7 @@ test('normalizeBoardState refuses duplicate ids', () => {
 })
 
 test('encodeArchiveBlob gzips, bounds chunks and round-trips exact bytes', () => {
+  assert.ok(ARCHIVE_PART_MAX_CHARS <= 90000, 'chunk size must stay below D1 100KB statement limit')
   const raw = Buffer.from('x'.repeat(5000))
   const encoded = encodeArchiveBlob(raw, 10)
   assert.equal(encoded.encoding, 'gzip+base64')
