@@ -1,7 +1,8 @@
 # AI-OS Governance — Glaude Gode
 
-**Status:** local staging draft, 2026-12-15 (UTC). Target remote:
-`https://github.com/Glaude-Gode-Harness/AI-OS-Governance`.
+**Status:** published, 2026-12-16 (UTC). Remote:
+`https://github.com/Glaude-Gode-Harness/AI-OS-Governance`. PR #1 (P0+P1 old-board
+archive, one-way import and DB work record) is merged.
 
 This repository holds the **governance documents** for the Glaude Gode AI OS. It is
 separate from the Harness implementation and from user workspaces and apps.
@@ -26,7 +27,8 @@ The full resource map, rules and cutover sequence are in
   domain blueprint, AIOS→Harness mapping scaffold, concern pipeline/schemas,
   Cloudflare deploy plan, DB seed pack 0014 and credential-entry slice docs.
 - **Now:** the three-plane model in [`core/ai-os-core-plan.v1.json`](core/ai-os-core-plan.v1.json)
-  (status `peer_review`), the validated SQL slice (migrations `0012`–`0014` + seed),
+  (status `peer_review`), the SQL slice (migrations `0014`–`0019` deployed to the
+  governance D1; `0025`–`0026` merged, live apply pending a host/Watchdog receipt),
   and the owner decisions recorded in this repo.
 
 The comparison, including gaps and dispositions, is in
@@ -50,6 +52,19 @@ The comparison, including gaps and dispositions, is in
 | `db/0017_governance_rules.sql` + `db/seeds/0017-governance-rules.seed.*` | governance rules: one row per rule, unique `rule.<slug>@<version>`; 416 rules across 14 documents | deployed to governance D1 |
 | `db/0018_governance_printable_rules.sql` + `db/seeds/0018-*` | per-document numbering, classification and why; `governance_documents` + `governance_rule_documents_v` | deployed to governance D1 |
 | `db/0019_governance_stage_results_guards.sql` + `db/selftests/` | orphan project guard triggers, append-only `governance_stage_results_history`, project-delete guard, D1 gate self-test fixture | deployed to governance D1 |
+| `db/0025_work_record.sql` | P1 work record: project, repo_binding, goal, stage, task, deliverable, evidence, gate_result, decision, session_binding, board_event; additive, state-machine guards | merged; live apply needs host/Watchdog receipt |
+| `db/0026_board_archive.sql` | P0 old-board archive: immutable snapshot, manifest, raw chunks and normalized rows (UPDATE/DELETE refused) | merged; live apply needs host/Watchdog receipt |
+| `docs/plans/P0-STATUS-MAPPING.md` | P0 old-board baseline counts and status mapping | accepted |
+| `docs/plans/P1-LEGACY-STATUS-MAPPING.md` | legacy status → P1 `0025` enums (minimal, lossy; archive keeps originals) | accepted |
+| `docs/plans/P1-WORK-RECORD.md` | P1 work-record tables, constraints, reuse backfill plan | merged |
+| `scripts/board-archive.mjs` | P0 archive manifest + read-only snapshot builder (pure functions, no I/O) | active |
+| `scripts/board-import.mjs` | one-way import: archived old-board rows → P1 tables | active |
+| `scripts/board-legacy-status.mjs` | legacy status mapping into P1 enums | active |
+| `scripts/board-work-record.mjs` | P1 reuse mapping and backfill plan (`task.id` = `planning_assignments.id`) | active |
+| `scripts/backfill-work-record.mjs` | dry-run backfill from a snapshot; `--emit-sql` for a host executor; never writes to a live DB | active |
+| `scripts/seed-app-builders.mjs` | seeds the app-builders template catalog into governance D1 | active |
+| `scripts/test-*.mjs` | tests for archive, import, legacy status and work record (`node scripts/test-<name>.mjs`) | active |
+| `printed/` | governance documents printed from the DB (`AGENTS.md`, `aios-AGENTS.md`, `aios-DESIGN.md`, `governance-all.md`), generated 2026-12-15 | generated; DB wins on drift |
 | `scripts/print-governance.mjs` | prints governance documents (AGENTS.md, DESIGN.md, ...) from the DB with numbered rules, classification and why | active |
 | `integrations/CLOUDFLARE-MCP-CONNECTION.md` | Cloudflare API MCP connection: OAuth, scopes, verified D1 read/write, governance boundary | active (agent-facing; receipt seam pending) |
 | `integrations/CLOUDFLARE-OS.md` | Cloudflare OS and GlaudeGodeCodeLab: gadgets, blueprints, gatekeepers, capability boundary | research captured 2026-12-15; no deploy |
@@ -73,14 +88,16 @@ The comparison, including gaps and dispositions, is in
   reference implementation by repository and commit digest, never by copy.
 - Secret values never enter this repository. Credential references only.
 
-## Known blockers (2026-12-15)
+## Known blockers (as last recorded 2026-12-15; re-verify)
 
-1. `Glaude-Gode-Harness/AI-OS-Governance` does not exist yet; the active GitHub token
-   cannot create it (`403 You need admin access to the organization`).
+1. ~~Repository did not exist~~ — resolved: repo created and PR #1 merged.
 2. Cloudflare credential refs (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) are
    now in the host credential store, but the Watchdog inventory receipt is `blocked`
    with `Cloudflare members inventory failed: HTTP 404` — the account/token pair is
    not accepted or lacks access.
 3. The Watchdog Cloudflare host adapter implements only `inventory`; there is no host
    executor for `apply_migration` / `deploy_service`.
-4. The DB slice exists in two checkouts with colliding migration numbers (`0012`/`0013`).
+4. ~~Colliding `0012`/`0013` migrations in two checkouts~~ — not present in this repo;
+   migrations here are `0014`–`0019`, `0025`, `0026`. Confirm the other checkout is retired.
+5. `0025`/`0026` are not applied to live D1 until a host/Watchdog `apply_migration`
+   receipt bound to account id + database id exists (see blocker 3).
