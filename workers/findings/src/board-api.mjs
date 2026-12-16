@@ -221,7 +221,11 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
       body.toStatus, task.project_id, task.id, openLimit,
     ]
     const updated = await db.run(sql, params)
-    if (updated.changes !== 1) {
+    // D1's meta.changes counts rows changed by triggers too (task status events insert
+    // two board_event rows), so a successful transition reports 3, not 1. A failed
+    // predicate changes nothing and reports 0. Treat any positive change count as the
+    // row update succeeding; the CAS and WIP predicates are in the UPDATE itself.
+    if (updated.changes < 1) {
       const current = await db.first('SELECT status, revision FROM task WHERE id = ?', [task.id])
       if (!current || current.revision !== body.expectedRevision || current.status !== task.status) {
         return json(409, { ok: false, error: 'cas_conflict', current })

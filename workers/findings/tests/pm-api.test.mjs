@@ -1292,3 +1292,45 @@ test('bootstrap/dashboard: watch posture unavailable is explicit; automation dis
   assert.equal(dashboard.watch.available, false)
   assert.equal(dashboard.automation.status, 'disabled')
 })
+
+// Regression: Cloudflare D1's meta.changes counts rows changed by triggers. A task
+// status UPDATE fires two board_event insert triggers, so D1 reports 3 changes for a
+// successful transition (SQLite's local run() reports 1). The command handler must not
+// treat that as a failed CAS; it must return 200 and write board_command.
+test('board command accepts D1 trigger-inflated changes count and logs board_command', async () => {
+  const { env, db } = makeEnv()
+  db.prepare("UPDATE board_automation_config SET value_json='1' WHERE key='enabled'").run()
+  db.prepare("UPDATE board_automation_config SET value_json='\"proj-race-team\"' WHERE key='pilot_project_id'").run()
+  const d1 = env.FINDINGS_DB
+  const origPrepare = d1.prepare.bind(d1)
+  d1.prepare = (sql) => {
+    const stmt = origPrepare(sql)
+    return {
+      bind: (...params) => {
+        const bound = stmt.bind(...params)
+        return {
+          all: () => bound.all(),
+          first: () => bound.first(),
+          run: async () => {
+            const result = await bound.run()
+            if (/^\s*UPDATE\s+task\b/i.test(sql) && Number(result?.meta?.changes) === 1) {
+              return { meta: { changes: 3 } }
+            }
+            return result
+          },
+        }
+      },
+    }
+  }
+  const created = await createTask(env, { ownerSession: 's-owner', autoAssign: false })
+  const res = await post(env, '/api/board/command', {
+    kind: 'transition', taskId: created.task.id, toStatus: 'in_progress', expectedRevision: 1,
+    idempotencyKey: 'd1-trigger-changes-regression', actor: 'rt/lead', reason: 'regression test',
+  })
+  const data = expectOk(res, 200)
+  assert.equal(data.to, 'in_progress')
+  assert.equal(data.revision, 2)
+  const command = db.prepare('SELECT idempotency_key, task_id FROM board_command WHERE idempotency_key = ?').get('d1-trigger-changes-regression')
+  assert.ok(command, 'board_command row must be written when changes > 1')
+  assert.equal(command.task_id, created.task.id)
+})
