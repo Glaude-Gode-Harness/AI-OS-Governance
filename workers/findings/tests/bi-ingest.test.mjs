@@ -134,7 +134,7 @@ test('W7 research + template sync ingest end-to-end into a real SQLite BI schema
   const count = (sql) => env._bi.prepare(sql).get().c
   const synthetic = env._bi.prepare("SELECT COUNT(*) AS c FROM source_documents WHERE id = 'source:owner-directive'").get().c
   assert.equal(synthetic, 1)
-  for (const [table, expected] of [['source_documents', 10], ['source_passages', 177], ['evidence', 177], ['claims', 177], ['nodes', 830], ['node_versions', 830], ['edges', 1383], ['edge_versions', 1383], ['verticals', 4], ['vertical_examples', 79], ['rules', 20], ['rule_sources', 66]]) {
+  for (const [table, expected] of [['source_documents', 10], ['source_passages', 177], ['evidence', 177], ['claims', 177], ['claim_citations', 177], ['nodes', 830], ['node_versions', 830], ['edges', 1383], ['edge_versions', 1383], ['verticals', 4], ['vertical_examples', 79], ['rules', 20], ['rule_sources', 66]]) {
     assert.equal(count(`SELECT COUNT(*) AS c FROM ${table}`), expected, `${table} count`)
   }
   assert.equal(env._bi.prepare("SELECT COUNT(*) AS c FROM evidence WHERE evidence_status = 'verified'").get().c, 0)

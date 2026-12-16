@@ -1,6 +1,6 @@
 # BI read API / MCP — minimal deployable surface proposal
 
-Status: proposal only (no code, no deploy). Owner approval required before the Worker
+Status: implemented in `workers/findings/src/bi-read.mjs` (HTTP `/api/bi/read/*` + 8 MCP tools) with `BI_READ_PRINCIPAL` scoping; owner deploy + principal provisioning pending (no live deploy). Original proposal below. Owner approval required before the Worker
 deploy and before any principal/API-key provisioning. Based on
 `/home/jason/.dsh/storages/bi-20261216/BI-SCHEMA-DESIGN.md` §3 and the live setup:
 one deployed findings Worker (`race-team-findings`, `FINDINGS_DB`) already serves REST +

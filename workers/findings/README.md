@@ -70,8 +70,8 @@ by an agent with credentials. Path:
    applied by the Host operator with owner approval) holds the allowlist:
    `root`, `mainModule`, `compatibilityDate`, `compatibilityFlags`, the exact
    `bindings` set (d1 `FINDINGS_DB` fdfa0143-…, d1 `BI_DB` fe7ea3c5-…, plain_text
-   ENVIRONMENT=production, MCP_SERVER_NAME=race-team-findings) and
-   `keepBindings: [secret_text]`.
+   ENVIRONMENT=production, MCP_SERVER_NAME=race-team-findings, BI_READ_PRINCIPAL=bi-reader)
+   and `keepBindings: [secret_text]`.
 2. The owner-approved request has operation `deploy_worker`, target
    `{provider: cloudflare, resourceType: worker, resourceRef: "6ebd…/race-team-findings"}`
    and a `payloadRef` manifest (`schema: watchdog_worker_deploy@1`) bound by
@@ -84,7 +84,7 @@ by an agent with credentials. Path:
    present. It then calls the Cloudflare Workers Script Upload API:
    `PUT https://api.cloudflare.com/client/v4/accounts/{account_id}/workers/scripts/race-team-findings`
    with `multipart/form-data`: a `metadata` JSON part `{main_module: "src/index.mjs",
-   compatibility_date: "2026-12-12", bindings: [...], keep_bindings: ["secret_text"]}`
+   compatibility_date: "2026-12-12", bindings: [... including plain_text BI_READ_PRINCIPAL=bi-reader], keep_bindings: ["secret_text"]}`
    plus one `application/javascript+module` part per module path (relative ES-module
    imports resolve inside the uploaded module set). `keep_bindings: ["secret_text"]`
    preserves the existing FINDINGS_TOKEN/HOST_TOKEN secrets; secret values are never
@@ -95,9 +95,56 @@ by an agent with credentials. Path:
    Worker version stays available for an owner-approved rollback redeploy.
    Requires no `nodejs_compat` flag (the Worker uses pure-JS SHA-256).
 
-Deployment of this binding/routes requires the owner-approved `deploy_worker`
-request (not applied yet); after deploy: `GET /health`, then one owner-approved
-`bi.ingest` and `sync_templates` Host request against the live BI D1.
+Deployment of this binding/routes (and the read API below) requires the
+owner-approved `deploy_worker` request (not applied yet); one Worker deploy activates
+`BI_DB`, `/api/bi/*`, and the read API. After deploy verify: `GET /health` 200;
+`/api/bi/ingest` without a host token 401/403; a read with a valid `bi.read` principal
+returns `schema_version: bi.read@1`, and without a principal/grant returns 403. Then the
+owner-approved BI principal seed apply_migration, `bi.ingest` and `sync_templates` Host
+requests against the live BI D1.
+
+### BI read API / MCP (implemented, not deployed)
+
+`workers/findings/src/bi-read.mjs` implements the scoped read surface from
+`docs/plans/BI-READ-API-MCP-PROPOSAL.md` against `env.BI_DB` only (read-only; no
+cross-DB query):
+
+- HTTP `GET /api/bi/read/{search,claim,vertical,rules,template,product,weight-profile,boost-state}`
+  (bearer FINDINGS_TOKEN; `POST` → 405) and the same eight tools on the existing
+  `/mcp` server: `bi_search`, `bi_get_claim`, `bi_get_vertical`, `bi_list_rules`,
+  `bi_get_template`, `bi_get_product`, `bi_get_weight_profile`, `bi_get_boost_state`.
+- Principal: `env.BI_READ_PRINCIPAL` (wrangler var `bi-reader`) is resolved to an
+  active `principals` row; it must have `bi.read` via `principal_roles` +
+  `role_permissions` (non-expired). Missing/unconfigured/disabled/no-permission →
+  403. The findings bearer alone is not a BI identity.
+- Scope is applied in SQL: any `bi.read` principal may read `global` rows; a
+  `vertical`/`product`/`profile` grant (or a global `*` grant) is required for scoped
+  rows and direct lookups; edges returned for a claim are scope-filtered and never
+  expand the caller's scope. Out-of-scope or missing rows return an explicit
+  `unknown` (`out_of_scope` / `not_found`), never an inferred value.
+- Every response includes `schema_version: bi.read@1`, `scope`, `as_of`,
+  `citations`, `unknowns`, `status` (`ok`/`partial`/`unknown`). `bi_list_rules` caps
+  at 20 with sources; `bi_get_weight_profile` and `bi_get_boost_state` are
+  read-only; unknown/unverified data is explicit.
+- Ingestion now also writes `claim_citations` from `claims[].evidence_ids` (role:
+  claim→supports, explanation→context, example→example, proof→proof), so
+  `bi_get_claim`/`bi_search` citations resolve to source URL, locator, quote,
+  quote_sha256 and mapped evidence_status.
+- Owner provisioning (not applied; owner-approved DB write when awake): the seed SQL is
+  `workers/findings/seed/bi-principal-seed-20261216.sql` (idempotent INSERT OR IGNORE):
+  principal `principal:bi-reader` (service, subject `bi-reader`, active), role
+  `role:bi.reader` (`bi.reader`), `role_permissions('role:bi.reader','bi.read')`, and
+  `principal_roles('principal:bi-reader','role:bi.reader','global','*','rt/owner',…)`.
+  The initial grant is global `*` (all scopes); narrow it by replacing the
+  `principal_roles` row with vertical/product/profile grants if the owner prefers.
+  Apply it through the governed path as an owner-approved Watchdog **apply_migration**
+  request against `platform-economics-bi` (payload/file `migration:` resourceRef =
+  `/home/jason/src/AI-OS-Governance/workers/findings/seed/bi-principal-seed-20261216.sql`
+  under the existing `migrationRoots` `/home/jason/src/AI-OS-Governance`; include
+  `migration_sha256:<64-hex>` and `schema_objects:33_tables_4_views_14_triggers`; the
+  adapter verifies unchanged schema counts + pre/post export; no schema objects change)
+  plus the owner-approved Worker deploy that sets the `BI_READ_PRINCIPAL` var
+  (`bi-reader`). Until both land the read endpoints return 403/503.
 
 ### Status normalization map (reviewers)
 
@@ -117,7 +164,8 @@ values are preserved where a column exists:
 | `ruleSources[].source_document_id = source:owner-directive` | placeholder `source_documents` row `source:owner-directive` (`source_kind=owner_statement`, `access_status=unknown`, `metadata_source=bi-ingest:rule_sources_placeholder`) | counted in receipt as `syntheticSourceDocuments: 1`; envelope `sourceDocuments` stays 9 | `rule_sources.source_document_id` is a FK and the owner directive is not one of the 9 extracted documents |
 | `ruleOwnerRefs` | `rules.owner` comma-joined (rule 20: both refs) | `ruleOwnerRefs` count in receipt; no dedicated table | no rule_owner_refs table in the live schema |
 | `ingestionRun.status` `staged` | `ingestion_runs.status` lifecycle `started` → `completed` (or `failed`) | `counts_json` holds runtime counts (incl. syntheticSourceDocuments), `digest` = envelope run digest | run lifecycle must reflect Host execution, not staging |
-| `claims[]` extra fields (`evidence_ids`, `original_kind`, `extraction_metadata`) | not in `claims` columns | carried by the graph (claim node `node_id`, `supported_by` edges, node version `properties_json` with `original_kind`) | `claims` table is the core projection; graph keeps provenance |
+| `claims[]` `evidence_ids` | `claim_citations` rows (claim_id, evidence_id, citation_role: claim→supports, explanation→context, example→example, proof→proof) | source URL/locator/quote/quote_sha256/evidence_status resolve through `evidence` | citations must be queryable by read API |
+| `claims[]` other extra fields (`original_kind`, `extraction_metadata`) | not in `claims` columns | carried by the graph (claim node `node_id`, `supported_by` edges, node version `properties_json` with `original_kind`) | `claims` table is the core projection; graph keeps provenance |
 
 ## Data model
 

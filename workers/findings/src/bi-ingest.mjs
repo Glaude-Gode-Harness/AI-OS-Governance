@@ -259,6 +259,10 @@ export function validateResearchEnvelope(envelope) {
     if (!isNonEmpty(c?.scope_id)) errors.push(`claim ${c?.id}: scope_id required`)
     if (!CLAIM_STATUSES.includes(c?.status)) errors.push(`claim ${c?.id}: invalid status ${c?.status}`)
     if (c?.node_id && !nodeIds.has(c.node_id)) errors.push(`claim ${c?.id}: node_id ${c.node_id} not in nodes`)
+    if (c?.evidence_ids !== undefined && !Array.isArray(c.evidence_ids)) errors.push(`claim ${c?.id}: evidence_ids must be an array`)
+    for (const eid of Array.isArray(c?.evidence_ids) ? c.evidence_ids : []) {
+      if (!evidenceIds.has(eid)) errors.push(`claim ${c?.id}: evidence_id ${eid} not in evidence`)
+    }
   }
   for (const v of verticals) {
     if (!isNonEmpty(v?.slug) || !isNonEmpty(v?.name)) errors.push(`vertical ${v?.id}: slug and name required`)
@@ -515,6 +519,15 @@ export function buildResearchStatements(n) {
       revision: c.revision ?? 1, created_at: c.created_at ?? ts, updated_at: c.updated_at ?? c.created_at ?? ts,
       author_session: c.author_session ?? null,
     }))
+  }
+  const citationRole = { claim: 'supports', explanation: 'context', example: 'example', proof: 'proof' }
+  for (const c of n.claims) {
+    for (const eid of Array.isArray(c.evidence_ids) ? c.evidence_ids : []) {
+      out.push(insert('claim_citations', {
+        claim_id: c.id, evidence_id: eid, citation_role: citationRole[c.claim_kind] ?? 'context',
+        locator: null, note: null, created_at: c.created_at ?? ts,
+      }))
+    }
   }
   for (const e of n.edges) {
     out.push(insert('edges', {
