@@ -161,6 +161,17 @@
       "runbook": "rb/host-routing@2026-12"
     },
     {
+      "operation": "profile_config_apply",
+      "capability": "cap.hostmaster",
+      "provider": "dsh",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["host.profilePatchRef", "host.expectedProfileConfigSha256", "host.overrideRef", "host.overrideSha256", "host.backupRef"],
+      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
+      "gates": ["owner-approved profile config change", "profile cordis.patch.yml and package.json backup", "exact override sha and before config sha", "atomic write and reload verification"],
+      "runbook": "rb/host-routing@2026-12"
+    },
+    {
       "operation": "board_seed_cutover",
       "capability": "cap.hostmaster",
       "provider": "dsh",

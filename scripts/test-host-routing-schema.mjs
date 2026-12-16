@@ -5,12 +5,12 @@ import { readFileSync } from 'node:fs'
 const ROOT = new URL('..', import.meta.url).pathname
 const request = JSON.parse(readFileSync(`${ROOT}schemas/watchdog-admin-request.schema.json`, 'utf8'))
 const catalog = JSON.parse(readFileSync(`${ROOT}schemas/watchdog-operation-catalog.json`, 'utf8'))
-const HOST_OPS = ['profile_repoint', 'board_seed_cutover', 'legacy_state_write_refusal', 'legacy_checkout_archive']
+const HOST_OPS = ['profile_repoint', 'profile_config_apply', 'board_seed_cutover', 'legacy_state_write_refusal', 'legacy_checkout_archive']
 
 test('request schema adds the four host operations and the optional host object', () => {
   for (const op of HOST_OPS) assert.ok(request.properties.operation.enum.includes(op), op)
   assert.ok(request.properties.host, 'host object required')
-  for (const field of ['profileRef', 'expectedProfileSha256', 'backupRef', 'linkChanges', 'boardRef', 'commit', 'projectionEndpoint', 'failClosed', 'fileRef', 'baselineRef', 'expectedStateSha256', 'expectedBytes', 'checkoutRefs', 'baselineSha256', 'ownerConfirmationRef']) {
+  for (const field of ['profileRef', 'expectedProfileSha256', 'profilePatchRef', 'expectedProfileConfigSha256', 'overrideRef', 'overrideSha256', 'backupRef', 'linkChanges', 'boardRef', 'commit', 'projectionEndpoint', 'failClosed', 'fileRef', 'baselineRef', 'expectedStateSha256', 'expectedBytes', 'checkoutRefs', 'baselineSha256', 'ownerConfirmationRef']) {
     assert.ok(request.properties.host.properties[field], field)
   }
   assert.equal(request.properties.host.properties.failClosed.type, 'boolean')
