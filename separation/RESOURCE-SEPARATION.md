@@ -2,6 +2,7 @@
 
 **Status:** draft for owner approval  
 **Captured:** 2026-12-15 (UTC)  
+**Reconciled:** 2026-12-16 (UTC) — current-state sections updated from verified 2026-12-16 evidence; 2026-12-15 measurements preserved and marked historical.
 **Owner directive (this session):**
 - Governance documents go to `https://github.com/Glaude-Gode-Harness/AI-OS-Governance`.
 - The original source is `https://github.com/gateway-global-ai/aios-governing-docs`
@@ -71,7 +72,9 @@ Rules:
    (`sourceWritable=false`, `symlinkEscape=false`) and expires; never a shared token
    or a direct path.
 
-### 2.2 Current state (measured 2026-12-15)
+### 2.2 Current state
+
+#### 2026-12-15 measurements (historical; superseded where contradicted)
 
 | Fact | Value | Evidence |
 |---|---|---|
@@ -88,10 +91,25 @@ Rules:
 | Governance D1 (new Glaude Gode account) | `race-team-findings` uuid `fdfa0143-9dff-4868-b8aa-b65d7da51023` created 2026-12-15T10:53:48Z; migrations 0001–0015 + seeds 0014/0015 applied (130 statements, 0 failures): 4 domains, 37 concerns, 23 onboarding questions, 30 dependencies, 1 gate, 9 capability manifests, 3 memory configs, 3 design configs | [observed] D1 API; receipt in `db/DB-PROVISIONING-RECEIPT-2026-12-15.json` |
 | Live Worker governance endpoints | not advertised by the Worker root; governance MCP tools exist in source only | [observed] GET `/`; source `cloudflare/findings/src/governance.mjs` |
 
-**Inference, to verify once credentials exist:** because the new Glaude Gode account
-is empty, the existing `race-team-findings` Worker/D1 must be in the
+**Historical inference (superseded):** because the new Glaude Gode account
+was reported empty, the existing `race-team-findings` Worker/D1 had to be in the
 jason@hetibank.com account. That would place governance-adjacent data in the user
-account and is exactly what this separation must move.
+account and is exactly what this separation is meant to move.
+
+#### Verified 2026-12-16
+
+The current values are in this block. The 2026-12-15 table above is retained as
+evidence history; its account/D1/Worker facts and inference are superseded below.
+
+| Fact | Value | Evidence |
+|---|---|---|
+| Governance Cloudflare account | **Glaude Gode** account `6ebd6fd405000633fd2129468f69c9da` | [observed] `CLOUDFLARE_ACCOUNT_ID` credential ref; D1 + Workers API 2026-12-16 |
+| Governance D1 | `race-team-findings`, id `fdfa0143-9dff-4868-b8aa-b65d7da51023`, binding `FINDINGS_DB`; `d1_migrations` ledger 30 — `0025_work_record`, `0026_board_archive`, `0027_board_automation`, `0028_repo_authority`, `0029_board_automation_activation`, `0030_watchdog_relay_poll_index` applied 2026-12-15T23:59:27Z–2026-12-16T03:12:24Z | [observed] D1 query 2026-12-16; `workers/findings/wrangler.toml`; migration ledger |
+| Governance Worker | `race-team-findings` at `https://race-team-findings.glaudegode.workers.dev`; live version `7d3c2794-54c6-4149-b46a-be5d1beb3dd8` deployed 2026-12-16T03:21:02Z | [observed] `/health` 2026-12-16; `wrangler deployments list`; deploy receipt `p2deploy-boardroute-20261216-0321` completed (`exe_85690b181515a7c3f849`) |
+| Worker source | `workers/findings/` in `AI-OS-Governance` at commit `99087c5`; board route included in PR #3 `43d131b` | [observed] git; deploy receipt `p2deploy-boardroute-20261216-0321` |
+| P1/P0/P2/P3 migration receipts | 0025 `p1apply-20261215-235840` (completed); 0026 `p0archive-20261216-001300` (partially_completed; archive insert `p0archive-insert-20261216-001820` completed); 0027 `p2apply0027-20261216-0059` (completed); 0028 `p3apply0028-20261216-0057` (completed); 0029 `p2activate0029-20261216-0311` (completed); 0030 `p3apply0030-20261216-0312` (completed) | [observed] admin request reads 2026-12-16; D1 ledger 30 |
+| Host credential refs | `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` resolve and are accepted for D1 and Workers operations; the 2026-12-15 member-inventory HTTP 404 result is historical and was not re-tested in this pass | [observed] D1/Worker API 2026-12-16; historical admin request reads |
+| Legacy (superseded) endpoints | Old `race-team-findings.sparkling-sky-bb67.workers.dev` and old D1 `db45ec95-ee12-4bf1-b2f3-b35fe02a5ed7` are not the current environment; the migration to one authoritative environment is recorded in finding `migration-6ebd-complete-20261215` | [observed] findings DB; the 2026-12-15 history above |
 
 ### 2.3 Cloudflare cutover sequence
 
@@ -127,7 +145,7 @@ account and is exactly what this separation must move.
 
 | Plane | GitHub owner | Repository | Role |
 |---|---|---|---|
-| **System — Governance** | org `Glaude-Gode-Harness` | **`AI-OS-Governance`** (target; **does not exist yet**) | Parent governance repo: constitution, domain packs, concern catalogs, stage contracts, gates, schemas, runbooks, decision ledger, resource separation and source traceability |
+| **System — Governance** | org `Glaude-Gode-Harness` | **`AI-OS-Governance`** (**exists**; origin/main `43d131b`; PRs #1–#3 merged 2026-12-16) | Parent governance repo: constitution, domain packs, concern catalogs, stage contracts, gates, schemas, runbooks, decision ledger, resource separation and source traceability |
 | **System — implementation (child repos)** | org `Glaude-Gode-Harness` | child repos, one per implementation/domain (e.g. Harness core, governance DB/Worker, plugin-owner-install, plugin-marketplace) — **to be created/moved** | Code and deployment artifacts that implement the governance docs; the parent repo references each child repo and the implementing commit digest |
 | **User — Personal Projects** | `Platform-Economics/*` (current) | `Assumable-Loan-Marketplace`, `platform-economics-site`, `mls-plugin-pro`, `lvr-association`, … | User/business project workspaces; no governance decisions or system secrets |
 | **Marketplace / plugins (implementation)** | `Platform-Economics/*` (current) | `dsh-bundles` (plugin market index), plugin/app repos | Licensed app packages and marketplace index |
@@ -152,7 +170,9 @@ Rules:
 6. **User and marketplace planes cannot approve or mutate governance.** Review and
    acceptance records are governance data.
 
-### 3.2 Current state (measured 2026-12-15)
+### 3.2 Current state
+
+#### 2026-12-15 measurements (historical; superseded where contradicted)
 
 | Fact | Value | Evidence |
 |---|---|---|
@@ -164,21 +184,47 @@ Rules:
 | Harness checkout remote | `https://github.com/Platform-Economics/dsh-race-team.git`; main = `1a7cba5` = `origin/main`; worktree `dsh-88b56faa-3aac` = `e9a4f73` (local only, not pushed) | [observed] git |
 | Local staging of this repo | `/home/jason/src/AI-OS-Governance` (git initialised, local commit only; no remote) | [observed] |
 
-### 3.3 GitHub cutover sequence
+**Historical note:** the zero-repo count, 404, 403, local-only staging and old harness
+remote describe 2026-12-15; they are superseded by the 2026-12-16 block below.
+
+#### Verified 2026-12-16
+
+| Fact | Value | Evidence |
+|---|---|---|
+| Org / repos | `Glaude-Gode-Harness` exists; `AI-OS-Governance` and `AI-OS-Harness` exist | [observed] git remotes + `git ls-remote` 2026-12-16 |
+| `AI-OS-Governance` | remote `https://github.com/Glaude-Gode-Harness/AI-OS-Governance.git`; `origin/main` = `43d131b`; PRs #1 `c723d47`, #2 `252a881`, #3 `43d131b` merged; clean checkout | [observed] `git log`, `git ls-remote`, `git status` 2026-12-16 |
+| `AI-OS-Harness` | remote `https://github.com/Glaude-Gode-Harness/AI-OS-Harness.git`; main = `7de7fbf`; PR #1 merged | [observed] `git ls-remote`, `git log` 2026-12-16 |
+| Git access | stored git credential reads both remotes (`git ls-remote` works); the 2026-12-15 gh CLI token PideaAI 404 on the governance repo is historical — `gh` org-admin access was not re-tested in this pass | [observed] git 2026-12-16; historical note |
+| Local staging | `/home/jason/src/AI-OS-Governance` is on main `43d131b` with origin; docs reconciliation worktree `/home/jason/.agents/worktrees/aios-docs-20261216` on branch `docs/reconcile-separation-20261216` | [observed] `git worktree list` 2026-12-16 |
+
+### 3.3 GitHub cutover sequence — status
 
 1. An org admin creates `Glaude-Gode-Harness/AI-OS-Governance` (private) — or grants
-   the active token admin access to the org. Current token gets 403.
+   the active token admin access to the org. At 2026-12-15 the active token got 403.
+   **Status 2026-12-16: completed** — repo exists; PRs #1–#3 merged on main `43d131b`.
 2. Push the staged repo (`/home/jason/src/AI-OS-Governance`) as the initial commit.
+   **Status 2026-12-16: completed** — remote `origin/main` = `43d131b`.
 3. Move the governance documents out of the harness checkout (`governance/` in
    `/home/jason/dev-interface` — currently untracked) into the governance repo; do not
    commit them to `Platform-Economics/dsh-race-team`.
+   **Status 2026-12-16: partially completed** — tracked governance docs live in this
+   repo, but untracked `governance/` copies are still present in
+   `/home/jason/dev-interface` (observed) and were not removed in this docs-only pass.
 4. Create/reparent child repos under `Glaude-Gode-Harness` for system implementation
    (Harness core, governance DB/Worker, domain packs as decided) and record their
    repo + digest in the parent governance repo.
+   **Status 2026-12-16: partially completed** — `AI-OS-Harness` exists (main
+   `7de7fbf`, PR #1 merged); `workers/findings/` is in `AI-OS-Governance` (commit
+   `99087c5`); other child repos and digest records remain pending.
 5. Keep user projects and apps under `Platform-Economics` (or their own owners);
    record their ownership in the separation table; no governance records there.
+   **Status 2026-12-16: not re-verified** — ownership is recorded in this document;
+   no new evidence was collected in this pass.
 6. Verify: `AI-OS-Governance` is readable by governance roles only; no secrets are
    present; harness repo has no governance docs; child repo links resolve.
+   **Status 2026-12-16: partially verified** — git read access to both org repos
+   works via the stored credential; no full secrets/access audit was run and `gh`
+   org-admin access was not re-tested.
 
 ---
 
@@ -249,3 +295,10 @@ Rules:
    account; confirm if different.
 4. Which GitHub identity/credentials the governance org uses; the active token cannot
    administer the org today.
+
+**Status note (2026-12-16):** item 2 is partly answered by §2.2 — the governance D1 and
+Worker now run in the Glaude Gode account, and the migration to one authoritative
+environment is recorded in finding `migration-6ebd-complete-20261215`; formal
+retirement/cleanup of the legacy environment remains an owner decision. Items 1, 3
+and 4 remain open; git read access works (verified in §3.2), while org-admin
+identity/credential was not re-tested in this pass.
