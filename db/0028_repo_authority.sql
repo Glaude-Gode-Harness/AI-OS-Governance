@@ -147,6 +147,21 @@ WHEN NEW.worktree_id IS NOT NULL AND NOT EXISTS (
 )
 BEGIN SELECT RAISE(ABORT, 'task_binding worktree does not match repo_binding'); END;
 
+-- UPDATE paths are guarded too: moving a binding to another project's repo must fail even
+-- when worktree_id is NULL; a worktree cannot be moved to another repo binding after
+-- registration (archive it and register a new worktree).
+CREATE TRIGGER IF NOT EXISTS trg_task_binding_project_guard_update BEFORE UPDATE OF task_id, repo_binding_id ON task_binding
+WHEN (
+  SELECT project_id FROM task WHERE id = NEW.task_id
+) <> (
+  SELECT project_id FROM repo_binding WHERE id = NEW.repo_binding_id
+)
+BEGIN SELECT RAISE(ABORT, 'task_binding project does not match repo_binding project'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_worktree_repo_binding_immutable BEFORE UPDATE OF repo_binding_id ON worktree
+WHEN NEW.repo_binding_id <> OLD.repo_binding_id
+BEGIN SELECT RAISE(ABORT, 'worktree repo_binding_id is immutable; archive and register a new worktree'); END;
+
 -- If the evidence itself names a repo binding, the identity row must not contradict it; and a
 -- task binding, when present, must agree with the identity's repo and commit.
 CREATE TRIGGER IF NOT EXISTS trg_evidence_identity_repo_guard BEFORE INSERT ON evidence_identity

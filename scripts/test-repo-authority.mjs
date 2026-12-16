@@ -141,6 +141,31 @@ test('binding and identity guards refuse project, repo and worktree mismatches',
   assert.throws(() => addIdentity(db, { commit: SHA }), /does not match task_binding repo/)
 })
 
+test('task_binding UPDATE to another project repo is refused even with worktree_id NULL', () => {
+  const db = makeDb()
+  seedProject(db)
+  seedProject(db, { projectId: 'P-2', repoId: 'R-2', taskId: 'T-2', evidenceId: 'EV-2' })
+  addTaskBinding(db, { taskId: 'T-1', repoId: 'R-1', worktreeId: null })
+  assert.throws(
+    () => db.prepare("UPDATE task_binding SET repo_binding_id='R-2', revision=2 WHERE task_id='T-1'").run(),
+    /project does not match/,
+  )
+  assert.equal(db.prepare("SELECT repo_binding_id FROM task_binding WHERE task_id='T-1'").get().repo_binding_id, 'R-1')
+})
+
+test('worktree UPDATE of repo_binding_id is refused after registration', () => {
+  const db = makeDb()
+  seedProject(db)
+  seedProject(db, { projectId: 'P-2', repoId: 'R-2', taskId: 'T-2', evidenceId: 'EV-2' })
+  addWorktree(db)
+  addTaskBinding(db)
+  assert.throws(
+    () => db.prepare("UPDATE worktree SET repo_binding_id='R-2', revision=2 WHERE id='W-1'").run(),
+    /repo_binding_id is immutable/,
+  )
+  assert.equal(db.prepare("SELECT repo_binding_id FROM worktree WHERE id='W-1'").get().repo_binding_id, 'R-1')
+})
+
 test('invalid worktree commit, worktree transition and classification values are refused', () => {
   const db = makeDb()
   seedProject(db)
