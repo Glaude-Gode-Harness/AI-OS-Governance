@@ -127,3 +127,18 @@ is recorded, and pre-repair self-attested records are quarantined (never Host pr
 `planning_assignment_create` / `create_governed_bi_lap`. See
 `integrations/WATCHDOG-RELAY.md` §4 and `schemas/watchdog-admin-request.schema.json`
 (`create_governed_bi_lap`, `planning_assignment_create`, `payloadRef`).
+
+## BI W7 Host ingestion (staged, not deployed)
+
+The findings Worker (`workers/findings`) now carries the Host-authorised W7 ingestion
+operations `bi.ingest` and `sync_templates` (`POST /api/bi/ingest`,
+`POST /api/bi/sync-templates`, bearer + `x-host-token`) backed by an additive `BI_DB`
+binding to `platform-economics-bi`. The request schema enum and operation catalog include
+both operations (`provider: race_team_findings`). The Host-side provider operations live
+in `@local/dsh-watchdog-admin` (`FINDINGS_OPERATIONS`), so BI writes run only through
+owner-approved Watchdog requests + receipts. Validation, idempotency, counts and
+normalisation rules are documented in `workers/findings/README.md`; tests cover the
+verified staging envelopes (177 claims / 830 nodes / 1383 edges; 41 links / 543
+attachments) against the real BI schema in SQLite. Deployment of the Worker binding/routes
+and a live run require owner approval. The scoped read API/MCP proposal is in
+`docs/plans/BI-READ-API-MCP-PROPOSAL.md`.
