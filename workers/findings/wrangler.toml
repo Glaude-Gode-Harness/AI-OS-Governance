@@ -1,0 +1,15 @@
+name = "race-team-findings"
+account_id = "6ebd6fd405000633fd2129468f69c9da"
+main = "src/index.mjs"
+compatibility_date = "2026-12-12"
+workers_dev = true
+
+[vars]
+ENVIRONMENT = "production"
+MCP_SERVER_NAME = "race-team-findings"
+
+[[d1_databases]]
+binding = "FINDINGS_DB"
+database_name = "race-team-findings"
+database_id = "fdfa0143-9dff-4868-b8aa-b65d7da51023"
+migrations_dir = "migrations"

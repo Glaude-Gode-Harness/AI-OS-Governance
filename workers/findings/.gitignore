@@ -1,0 +1,4 @@
+.dev.vars
+.wrangler/
+node_modules/
+seed/capy-findings.private.json
