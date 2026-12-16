@@ -54,7 +54,7 @@ The comparison, including gaps and dispositions, is in
 | `db/0018_governance_printable_rules.sql` + `db/seeds/0018-*` | per-document numbering, classification and why; `governance_documents` + `governance_rule_documents_v` | deployed to governance D1 |
 | `db/0019_governance_stage_results_guards.sql` + `db/selftests/` | orphan project guard triggers, append-only `governance_stage_results_history`, project-delete guard, D1 gate self-test fixture | deployed to governance D1 |
 | `db/0025_work_record.sql` | P1 work record: project, repo_binding, goal, stage, task, deliverable, evidence, gate_result, decision, session_binding, board_event; additive, state-machine guards | applied to governance D1 (ledger 25; `p1apply-20261215-235840` completed) |
-| `db/0031_approval_routing.sql` + `workers/findings/src/approval-routing.mjs` | DB-governed Watchdog approval routing: versioned owner-approved routing policy, one owner-approved plan envelope per lap with immutable per-step digest pins, independent rt/reviewer decision reference and Host receipt reference; binds to 0025/0027 `approval_request`/`decision`/`gate_result`/`task` records | implemented and tested; **not applied to live D1** until an owner-approved Host migration request; seed policy `arp-2026-12-1` awaits E2 owner approval |
+| `db/0031_approval_routing.sql`, `db/0032_approval_routing_plan_delegation.sql` + `workers/findings/src/approval-routing.mjs` | DB-governed Watchdog approval routing: versioned owner-approved routing policy, one owner-approved plan envelope per lap with immutable per-step digest pins, independent rt/reviewer decision reference and Host receipt reference; mode (`monitor`/`enforce`) and strictness (`strict`/`moderate`) settings; binds to 0025/0027 `approval_request`/`decision`/`gate_result`/`task` records | implemented and tested; migrations 0031/0032 applied to live D1 via owner-authorized Host-operator receipts (ledger 32, 2026-12-16); draft policy `arp-2026-12-2` awaits E2 owner approval `apr-policy-2026-12-2` |
 | `db/0026_board_archive.sql` | P0 old-board archive: immutable snapshot, manifest, raw chunks and normalized rows (UPDATE/DELETE refused) | applied to governance D1 (ledger 26; `p0archive-20261216-001300` partially completed; archive insert `p0archive-insert-20261216-001820` completed) |
 | `docs/plans/P0-STATUS-MAPPING.md` | P0 old-board baseline counts and status mapping | accepted |
 | `docs/plans/P1-LEGACY-STATUS-MAPPING.md` | legacy status → P1 `0025` enums (minimal, lossy; archive keeps originals) | accepted |
@@ -81,19 +81,28 @@ The comparison, including gaps and dispositions, is in
 | `schemas/watchdog-admin-request.schema.json` | request schema `watchdog_admin_request@1` | baseline |
 | `schemas/watchdog-admin-receipt.schema.json` | receipt schema `watchdog_admin_receipt@1` | baseline |
 
-## DB-governed Watchdog approval routing (0031)
+## DB-governed Watchdog approval routing (0031–0032, modes and strictness)
 
 The Watchdog Host resolves approval routing from DB records instead of code prose or
 owner-only per-request checks. `approval_routing_policy` is versioned and only an
-owner-approved E2 policy is active; the seed policy is a draft awaiting owner approval
-and the Host keeps the previous owner-approval behavior until then. One owner-approved
-`approval_plan_envelope` per lap pins the plan digest and its immutable
-`approval_plan_step` request/payload digests. Routine delegated steps require an
-independent active `rt/reviewer` decision (`independent_decision_reference` +
-`decision`) bound to the pinned subject digest, signer identity, policy and evidence
-refs; owner-reserved operations, unknown operations, risky requests and E1-E6 stay
-owner-approved. Delegated execution is governed by the plan envelope expiry and records
-a `receipt_reference` for project-management readback. The API is Host-only
+owner-approved E2 policy is active. Migration 0032 retires the superseded `arp-2026-12-1`
+draft and seeds `arp-2026-12-2` (`2026-12.2`) as a draft with pending E2 owner approval
+`apr-policy-2026-12-2`; the Host keeps owner-route behavior until the owner approves it.
+One owner-approved `approval_plan_envelope` per lap pins the plan digest and its
+immutable `approval_plan_step` request/payload digests. The plan-level rule
+`plan-delegated-privileged-provider-mutations` routes `deploy_worker`, `apply_migration`
+and `create_resource` (provider `cloudflare`) to `delegated_reviewer` when strictness is
+`moderate`: one owner-approved plan plus an independent active `rt/reviewer` decision
+(`independent_decision_reference` + `decision`) bound to the pinned subject digest,
+signer identity, policy and evidence refs. Other owner-reserved host operations, unknown
+operations and E1-E6 stay owner-approved. The owner sets `watchdog.mode`
+(`monitor`/`enforce`) and `watchdog.strictness` (`strict`/`moderate`) through the Harness
+Supervisor; those writes are Host-only. `monitor` is observe-only (the Host records the
+would-be route and executes); `strict` keeps the three privileged operations under
+individual owner approval; the owner-selected activation default is Enforce + Moderate.
+Delegated execution is governed by the plan envelope expiry and records a
+`receipt_reference` for project-management readback. See
+`integrations/WATCHDOG-APPROVAL-ROUTING.md`. The API is Host-only
 (`workers/findings/src/approval-routing.mjs`, REST under `/api/approval-routing/*`,
 MCP read tools plus Host-only decision writes). `rb/owner-signoff@2026-12` is the
 signing runbook for the delegated position; its staging payload is
@@ -119,11 +128,13 @@ Host `runbook_create` request path. See
    failed: HTTP 404`, 2026-12-15, historical). The current refs successfully query the
    governance D1 and list/deploy the Worker (2026-12-16); the member-inventory endpoint
    was not re-tested in this pass — re-verify the Watchdog inventory receipt.
-3. The Watchdog Cloudflare admin host adapter implements only `inventory`; it has no
-   dedicated `apply_migration` / `deploy_service` executor. The 2026-12-16 migrations
-   and Worker deploy were executed through the Watchdog host/operator receipt path
-   (requests + execution receipts; `d1_migrations` ledger 30). Keep the adapter gap
-   open; do not treat it as resolved.
+3. The Watchdog Cloudflare admin host adapter supports `inventory`, `create_resource`,
+   `apply_migration` and `deploy_worker`, but it deliberately refuses `apply_migration`
+   on the protected governance D1 `fdfa0143-9dff-4868-b8aa-b65d7da51023`
+   (`cloudflare.d1.protectedDatabaseIds`). Migrations 0031/0032 and the earlier migrations
+   were applied through the owner-authorized Host-operator receipt path with pre/post
+   exports; `d1_migrations` ledger 32 (0031 applied 2026-12-16T21:31:54Z, 0032 applied
+   2026-12-16T21:47:49Z). Keep the protected-D1 adapter gap open; do not treat it as resolved.
 4. ~~Colliding `0012`/`0013` migrations in two checkouts~~ — not present in this repo;
    migrations here are `0014`–`0019` and `0025`–`0030`. Confirm the other checkout is
    retired.

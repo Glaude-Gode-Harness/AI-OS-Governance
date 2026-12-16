@@ -356,9 +356,11 @@ async function handleApi(request, env, url) {
     if (!tokenOk(request, env)) return unauthorized()
     return handleMcp(request, env, hostTokenOk(request, env))
   }
-  const watchdogPaths = ['/watch_dog', '/watch_dog/project', '/check_status', '/health_check', '/request_log', '/turn_on', '/turn_off', '/set_mode_enforcement', '/set_mode_monitor']
+  const watchdogPaths = ['/watch_dog', '/watch_dog/project', '/check_status', '/health_check', '/request_log', '/turn_on', '/turn_off', '/set_mode_enforcement', '/set_mode_monitor', '/set_strictness_strict', '/set_strictness_moderate']
   if (watchdogPaths.includes(path)) {
     if (!tokenOk(request, env)) return unauthorized()
+    // Read posture can be bearer-only; changing the watchdog mode or strictness is a Host operation.
+    if (request.method !== 'GET' && !hostTokenOk(request, env)) return unauthorized()
     const watchdogResponse = await handleWatchdogApi(request, env, url)
     return watchdogResponse ? json(watchdogResponse.body, watchdogResponse.status) : json({ error: 'not found' }, 404)
   }

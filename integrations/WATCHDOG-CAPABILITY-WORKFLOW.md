@@ -50,16 +50,22 @@ gates, runbook) is in
 
 | Role | Authority |
 |---|---|
-| `rt/owner` | Final authority: approvals, focus, policy, acceptance, irreversible/external effects |
-| `watchdog-system-administrator` (Host) | Executes allowlisted operations; resolves credential refs; returns redacted receipts; never returns secret values |
+| `rt/owner` | Final authority: approvals, focus, policy, acceptance, irreversible/external effects. Approves the E2 routing policy and one lap plan; may owner-approve any individual request. |
+| `watchdog-system-administrator` (Host) | Executes allowlisted operations; resolves credential refs; enforces the owner-set monitor/enforce mode and strict/moderate strictness; returns redacted receipts; never returns secret values |
 | `rt/lead` | Orchestrates the lap; opens requests; never holds provider credentials |
-| `rt/researcher` / `rt/planner` / `rt/reviewer` | Answer concerns; plan against the capability manifest; independently review; none may execute provider writes |
+| `rt/researcher` / `rt/planner` / `rt/reviewer` | Answer concerns; plan against the capability manifest; independently review. An active `rt/reviewer` may hold delegated plan-step sign-off; none may execute provider writes |
 | `rt/publishing` | Publishes through Forge (branch/PR/checks); no force-push, no merge without gate |
 | Workspace/account owner (User plane) | Delegated workspace authority; no system authority, no provider credentials |
 
 **Rule:** agents may create `watchdog_admin_request@1` records and read
 `watchdog_admin_receipt@1` receipts. They never receive provider credentials and never
-write provider state directly.
+write provider state directly. Approval routing is DB-governed: see
+[`WATCHDOG-APPROVAL-ROUTING.md`](WATCHDOG-APPROVAL-ROUTING.md). The owner sets
+`monitor`/`enforce` mode and `strict`/`moderate` strictness through the Supervisor
+watchdog settings; changing them is a Host-only write. `monitor` is observe-only and
+never blocks; `enforce` applies the active policy; `strict` keeps privileged provider
+mutations individually owner-approved; `moderate` allows one owner-approved lap plan
+with an independent rt/reviewer decision and Host receipt per step.
 
 ---
 
@@ -211,7 +217,7 @@ Schema: [`watchdog-admin-receipt.schema.json`](../schemas/watchdog-admin-receipt
 3. capability exists in the capability manifest (`capability_check`); missing ⇒ `block`
    with `reasonCode: missing_capability`;
 4. provider and operation are allowlisted by the adapter registry;
-5. approval present and unexpired (`approval.mode` + `ownerDecisionRef`);
+5. approval present and unexpired (`approval.mode` + `ownerDecisionRef`), or an active owner-approved routing policy + owner-approved plan envelope + independent rt/reviewer decision for a delegated step; the owner-set mode/strictness applies (see `WATCHDOG-APPROVAL-ROUTING.md`);
 6. scope environment explicit; TTL expires;
 7. no secret values in the request or notes;
 8. a rollback strategy is recorded when the action is destructive;
@@ -230,8 +236,10 @@ Schema: [`watchdog-admin-receipt.schema.json`](../schemas/watchdog-admin-receipt
   environment; ownership verified by inventory; D1 migration requires pre-export,
   ordered/idempotent migration and a verification query; Worker deploy requires reviewed
   source digest, before/after version, health URL; DNS changes require record
-  name/type/value/TTL and rollback record; destructive/production actions are
-  owner-attended.
+  name/type/value/TTL and rollback record; destructive/production actions require
+   owner approval — one owner-approved plan in moderate mode, or individual owner
+   approval in strict mode (and in monitor mode the Host records the would-be route and
+   executes observe-only).
 
 ---
 

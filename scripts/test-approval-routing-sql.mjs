@@ -12,6 +12,7 @@ const SQL = [
   readFileSync(`${ROOT}db/0027_board_automation.sql`, 'utf8'),
   readFileSync(`${ROOT}db/0028_repo_authority.sql`, 'utf8'),
   readFileSync(`${ROOT}db/0031_approval_routing.sql`, 'utf8'),
+  readFileSync(`${ROOT}db/0032_approval_routing_plan_delegation.sql`, 'utf8'),
 ]
 const HEX = 'a'.repeat(64)
 const STEP_HEX = 'b'.repeat(64)
@@ -38,7 +39,7 @@ function ownerApprove(db, approvalRequestId, decisionId, digest, outcome = 'appr
   db.prepare('UPDATE approval_request SET status=?, decision_id=?, decided_at=? WHERE id=?').run(status, decisionId, at, approvalRequestId)
 }
 
-function addPlan(db, { approvalRequestId = 'apr-plan', requestId = 'plan-approval:ape-1', envelopeId = 'ape-1', stepId = 'aps-1', stepRequestId = 'war-step-1', policyId = 'arp-2026-12-1', planDigest = HEX, stepDigest = STEP_HEX, route = 'delegated_reviewer', roleId = 'rt/reviewer' } = {}) {
+function addPlan(db, { approvalRequestId = 'apr-plan', requestId = 'plan-approval:ape-1', envelopeId = 'ape-1', stepId = 'aps-1', stepRequestId = 'war-step-1', policyId = 'arp-2026-12-2', planDigest = HEX, stepDigest = STEP_HEX, route = 'delegated_reviewer', roleId = 'rt/reviewer' } = {}) {
   db.prepare("INSERT INTO approval_request (id, request_id, task_id, gate_result_id, scope, subject_digest, requested_by, required_outcome, status, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?)")
     .run(approvalRequestId, requestId, 't1', null, 'task', planDigest, 'session-lead', 'approve', at, '2099-01-01T00:00:00.000Z')
   db.prepare('INSERT INTO approval_plan_envelope (id, project_id, task_id, plan_ref, plan_digest, requested_by, author_session, approval_request_id, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
@@ -51,12 +52,13 @@ test('0031 creates the routing records and seeds a draft policy with a pending o
   const db = makeDb()
   const names = db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name IN ('approval_routing_policy','approval_plan_envelope','approval_plan_step','independent_decision_reference','receipt_reference','v_approval_routing_readback') ORDER BY name").all().map(r => r.name)
   assert.deepEqual(names, ['approval_plan_envelope', 'approval_plan_step', 'approval_routing_policy', 'independent_decision_reference', 'receipt_reference', 'v_approval_routing_readback'])
-  const policy = db.prepare('SELECT * FROM approval_routing_policy').get()
-  assert.equal(policy.id, 'arp-2026-12-1')
-  assert.equal(policy.version, '2026-12.1')
+  const oldPolicy = db.prepare("SELECT * FROM approval_routing_policy WHERE id='arp-2026-12-1'").get()
+  assert.equal(oldPolicy.status, 'retired')
+  const policy = db.prepare("SELECT * FROM approval_routing_policy WHERE id='arp-2026-12-2'").get()
+  assert.equal(policy.version, '2026-12.2')
   assert.equal(policy.status, 'draft')
-  assert.equal(policy.rules_digest, '27699c570453f73055fcc00bc3833f3917c9e0d5c6e29e04ae798a9e7b872b7e')
-  const ar = db.prepare('SELECT status, scope, subject_digest FROM approval_request WHERE id=?').get('apr-policy-2026-12-1')
+  assert.equal(policy.rules_digest, '4710a3739e5e11103ded2a151510bad6aa5302457d044074a6445c7137f8418b')
+  const ar = db.prepare('SELECT status, scope, subject_digest FROM approval_request WHERE id=?').get('apr-policy-2026-12-2')
   assert.equal(ar.status, 'pending')
   assert.equal(ar.scope, 'E2')
   assert.equal(ar.subject_digest, policy.rules_digest)
@@ -64,28 +66,31 @@ test('0031 creates the routing records and seeds a draft policy with a pending o
 
 test('policy: draft-only insert, immutable rules, owner-only activation, single active, auto-retire, no delete', () => {
   const db = makeDb()
-  const policy = db.prepare('SELECT * FROM approval_routing_policy').get()
-  assert.throws(() => db.prepare("INSERT INTO approval_routing_policy (id, version, status, rules_json, rules_digest, approval_request_id, requested_by, created_at) VALUES ('p2','v2','active','{}',?, 'apr-policy-2026-12-1','x',?)").run(HEX, at), /must start as draft/)
-  assert.throws(() => db.prepare("UPDATE approval_routing_policy SET rules_json='{}' WHERE id='arp-2026-12-1'").run(), /immutable/)
-  assert.throws(() => db.prepare("UPDATE approval_routing_policy SET status='active' WHERE id='arp-2026-12-1'").run(), /owner decision/)
+  const policy = db.prepare("SELECT * FROM approval_routing_policy WHERE id='arp-2026-12-2'").get()
+  assert.throws(() => db.prepare("INSERT INTO approval_routing_policy (id, version, status, rules_json, rules_digest, approval_request_id, requested_by, created_at) VALUES ('p2','v2','active','{}',?, 'apr-policy-2026-12-2','x',?)").run(HEX, at), /must start as draft/)
+  assert.throws(() => db.prepare("UPDATE approval_routing_policy SET rules_json='{}' WHERE id='arp-2026-12-2'").run(), /immutable/)
+  assert.throws(() => db.prepare("UPDATE approval_routing_policy SET status='active' WHERE id='arp-2026-12-2'").run(), /owner decision/)
 
   db.prepare("INSERT INTO approval_request (id, request_id, task_id, gate_result_id, scope, subject_digest, requested_by, required_outcome, status, created_at) VALUES ('apr-policy-2','policy-approval:arp-2',NULL,NULL,'E2',?,'host','approve','pending',?)").run(HEX, at)
-  db.prepare("INSERT INTO approval_routing_policy (id, version, status, rules_json, rules_digest, approval_request_id, requested_by, created_at) VALUES ('arp-2','2026-12.2','draft','{}',?, 'apr-policy-2','host',?)").run(HEX, at)
+  db.prepare("INSERT INTO approval_routing_policy (id, version, status, rules_json, rules_digest, approval_request_id, requested_by, created_at) VALUES ('arp-2','2026-12.3','draft','{}',?, 'apr-policy-2','host',?)").run(HEX, at)
 
-  ownerApprove(db, 'apr-policy-2026-12-1', 'dec-policy-1', policy.rules_digest)
-  assert.equal(db.prepare("SELECT status FROM approval_routing_policy WHERE id='arp-2026-12-1'").get().status, 'active')
+  ownerApprove(db, 'apr-policy-2026-12-2', 'dec-policy-1', policy.rules_digest)
+  assert.equal(db.prepare("SELECT status FROM approval_routing_policy WHERE id='arp-2026-12-2'").get().status, 'active')
 
   ownerApprove(db, 'apr-policy-2', 'dec-policy-2', HEX)
-  assert.equal(db.prepare("SELECT status FROM approval_routing_policy WHERE id='arp-2026-12-1'").get().status, 'retired')
+  assert.equal(db.prepare("SELECT status FROM approval_routing_policy WHERE id='arp-2026-12-2'").get().status, 'retired')
   assert.equal(db.prepare("SELECT status FROM approval_routing_policy WHERE id='arp-2'").get().status, 'active')
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM approval_routing_policy WHERE status='active'").get().n, 1)
+  // Approving the superseded 0031 E2 request cannot activate the retired draft.
+  ownerApprove(db, 'apr-policy-2026-12-1', 'dec-policy-old', '27699c570453f73055fcc00bc3833f3917c9e0d5c6e29e04ae798a9e7b872b7e')
+  assert.equal(db.prepare("SELECT id FROM approval_routing_policy WHERE status='active'").get().id, 'arp-2')
   assert.throws(() => db.prepare("DELETE FROM approval_routing_policy WHERE id='arp-2'").run(), /retained|delete/)
 })
 
 test('plan envelope and step: immutable pins, pending-only step inserts, active policy binding, digest-pinned receipts', () => {
   const db = makeDb()
-  const policy = db.prepare('SELECT * FROM approval_routing_policy').get()
-  ownerApprove(db, 'apr-policy-2026-12-1', 'dec-policy', policy.rules_digest)
+  const policy = db.prepare("SELECT * FROM approval_routing_policy WHERE id='arp-2026-12-2'").get()
+  ownerApprove(db, 'apr-policy-2026-12-2', 'dec-policy', policy.rules_digest)
   addPlan(db, {})
   assert.throws(() => db.prepare("UPDATE approval_plan_step SET subject_digest=? WHERE id='aps-1'").run('c'.repeat(64)), /immutable/)
   assert.throws(() => db.prepare("DELETE FROM approval_plan_step WHERE id='aps-1'").run(), /retained|delete/)
@@ -105,8 +110,8 @@ test('plan envelope and step: immutable pins, pending-only step inserts, active 
 
 test('independent decision reference: digest, signer identity and rt/reviewer position are enforced and append-only', () => {
   const db = makeDb()
-  const policy = db.prepare('SELECT * FROM approval_routing_policy').get()
-  ownerApprove(db, 'apr-policy-2026-12-1', 'dec-policy', policy.rules_digest)
+  const policy = db.prepare("SELECT * FROM approval_routing_policy WHERE id='arp-2026-12-2'").get()
+  ownerApprove(db, 'apr-policy-2026-12-2', 'dec-policy', policy.rules_digest)
   addPlan(db, {})
   ownerApprove(db, 'apr-plan', 'dec-plan', HEX)
 

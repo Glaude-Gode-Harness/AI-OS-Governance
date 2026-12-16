@@ -20,6 +20,7 @@ const RISK_FLAGS = ['irreversible', 'destructive', 'sensitive']
 const SCOPE_CLASSES = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6']
 const OUTCOMES = ['approve', 'return', 'escalate', 'block']
 const ROUTES = ['owner', 'delegated_reviewer']
+const STRICT_OWNER_OPERATIONS = new Set(['deploy_worker', 'apply_migration', 'create_resource'])
 const MATCH_KEYS = ['operations', 'providers', 'anyRiskFlags', 'noRiskFlags', 'scopeClasses']
 const MAX_LIMIT = 500
 
@@ -97,12 +98,16 @@ function matchRule(match, descriptor) {
 }
 
 /** Resolve one operation class against the active DB policy row. Unknown => owner. */
-export function resolvePolicyRoute(policyRow, descriptor) {
+export function resolvePolicyRoute(policyRow, descriptor, settings = {}) {
+  const mode = settings.mode === 'monitor' ? 'monitor' : 'enforce'
+  const strictness = settings.strictness === 'strict' ? 'strict' : 'moderate'
+  const watchdogEnabled = settings.enabled !== false
+  const enforcement = { mode, strictness, watchdogEnabled }
   if (!policyRow || policyRow.status !== 'active') {
     return {
       ok: true, source: 'no-active-policy', route: 'owner', ruleId: null, roleId: null,
       requiresPlanEnvelope: false, requiresIndependentDecision: false,
-      policy: null,
+      policy: null, ...enforcement,
     }
   }
   let rules
@@ -119,6 +124,19 @@ export function resolvePolicyRoute(policyRow, descriptor) {
     risk: descriptor.risk,
     scopeClasses: descriptor.scopeClasses,
   }
+  const policy = { id: policyRow.id, version: policyRow.version, rulesDigest: policyRow.rules_digest }
+  // Strict mode keeps privileged provider mutations under individual owner approval.
+  // Moderate mode lets the policy's plan-delegated rule route them under one owner-approved
+  // plan plus an independent rt/reviewer decision per step.
+  if (strictness === 'strict' && STRICT_OWNER_OPERATIONS.has(normalized.operation) && rules.rules.length > 0) {
+    const match = rules.rules.find((rule) => matchRule(rule.match, normalized) && rule.route === 'delegated_reviewer')
+    if (match) {
+      return {
+        ok: true, source: 'strict-mode', route: 'owner', ruleId: null, roleId: null,
+        requiresPlanEnvelope: false, requiresIndependentDecision: false, policy, ...enforcement,
+      }
+    }
+  }
   for (const rule of rules.rules) {
     if (!matchRule(rule.match, normalized)) continue
     return {
@@ -129,7 +147,14 @@ export function resolvePolicyRoute(policyRow, descriptor) {
       roleId: rule.roleId ?? null,
       requiresPlanEnvelope: rule.requiresPlanEnvelope === true,
       requiresIndependentDecision: rule.requiresIndependentDecision === true,
-      policy: { id: policyRow.id, version: policyRow.version, rulesDigest: policyRow.rules_digest },
+      policy,
+      ...enforcement,
+    }
+  }
+  if (strictness === 'strict' && STRICT_OWNER_OPERATIONS.has(normalized.operation) && rules.defaultRoute === 'delegated_reviewer') {
+    return {
+      ok: true, source: 'strict-mode', route: 'owner', ruleId: null, roleId: null,
+      requiresPlanEnvelope: false, requiresIndependentDecision: false, policy, ...enforcement,
     }
   }
   return {
@@ -140,7 +165,8 @@ export function resolvePolicyRoute(policyRow, descriptor) {
     roleId: null,
     requiresPlanEnvelope: false,
     requiresIndependentDecision: false,
-    policy: { id: policyRow.id, version: policyRow.version, rulesDigest: policyRow.rules_digest },
+    policy,
+    ...enforcement,
   }
 }
 
@@ -248,6 +274,25 @@ function createService({ db, now = () => new Date().toISOString() }) {
     try { return JSON.parse(row.value_json) } catch { return fallback }
   }
 
+  // Owner-set operational posture from the Supervisor watchdog settings.
+  // Missing settings fail closed to enforce + moderate; an explicit Off state is monitor-only.
+  async function loadWatchdogSettings() {
+    try {
+      const row = await first(db, "SELECT values_json FROM memory_settings WHERE scope = 'global' AND project_id = 'race-team'")
+      const values = row ? safeJson(row.values_json, {}) : {}
+      const wd = values && typeof values.watchdog === 'object' && !Array.isArray(values.watchdog) ? values.watchdog : {}
+      const enabled = wd.enabled !== false
+      return {
+        enabled,
+        mode: enabled === false || wd.mode === 'monitor' ? 'monitor' : 'enforce',
+        strictness: wd.strictness === 'strict' ? 'strict' : 'moderate',
+        source: row ? 'memory_settings' : 'default',
+      }
+    } catch {
+      return { enabled: true, mode: 'enforce', strictness: 'moderate', source: 'default' }
+    }
+  }
+
   async function reviewerPosition(signerSession) {
     try {
       const pa = await first(db, "SELECT id, role_id, status FROM planning_assignments WHERE owner_session = ? AND role_id = 'rt/reviewer' AND status IN ('assigned','in_progress','submitted','completed') ORDER BY created_at DESC LIMIT 1", [signerSession])
@@ -318,7 +363,8 @@ function createService({ db, now = () => new Date().toISOString() }) {
     const descriptor = normalizeDescriptor(input)
     if (!descriptor.operation) return { ok: false, status: 400, errors: ['operation required'] }
     const active = await loadActivePolicy()
-    const resolved = resolvePolicyRoute(active, descriptor)
+    const watchdog = await loadWatchdogSettings()
+    const resolved = resolvePolicyRoute(active, descriptor, watchdog)
     if (!resolved.ok) return { ok: false, status: 409, errors: resolved.errors }
     return {
       ok: true,
@@ -330,6 +376,10 @@ function createService({ db, now = () => new Date().toISOString() }) {
       requiresPlanEnvelope: resolved.requiresPlanEnvelope,
       requiresIndependentDecision: resolved.requiresIndependentDecision,
       policy: resolved.policy,
+      mode: resolved.mode,
+      strictness: resolved.strictness,
+      watchdogEnabled: resolved.watchdogEnabled,
+      watchdogSource: watchdog.source,
       descriptor,
       resolvedAt: nowIso(),
     }
@@ -426,6 +476,7 @@ function createService({ db, now = () => new Date().toISOString() }) {
     }
     const active = await loadActivePolicy()
     if (!active) return { ok: false, status: 409, errors: ['no active approval_routing_policy; routing is not active'] }
+    const watchdog = await loadWatchdogSettings()
     if (!Array.isArray(input.steps) || input.steps.length === 0) return { ok: false, status: 400, errors: ['steps must be a non-empty array'] }
     if (new Set(input.steps.map((s) => s?.stepKey)).size !== input.steps.length) return { ok: false, status: 400, errors: ['duplicate stepKey'] }
     if (new Set(input.steps.map((s) => s?.requestId)).size !== input.steps.length) return { ok: false, status: 400, errors: ['duplicate requestId'] }
@@ -450,7 +501,7 @@ function createService({ db, now = () => new Date().toISOString() }) {
         risk: step.risk ?? {},
         scopeClasses: step.scopeClasses ?? [],
       })
-      const resolved = resolvePolicyRoute(active, descriptor)
+      const resolved = resolvePolicyRoute(active, descriptor, watchdog)
       if (!resolved.ok) return { ok: false, status: 409, errors: resolved.errors }
       if (resolved.route === 'owner' && resolved.requiresPlanEnvelope) {
         return { ok: false, status: 400, errors: [`${tag} route is inconsistent with the active policy`] }

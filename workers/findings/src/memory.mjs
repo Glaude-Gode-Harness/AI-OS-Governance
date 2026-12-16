@@ -126,12 +126,13 @@ async function respondMemoryRequest(env, id, input = {}, actor = 'memory-agent')
 export async function getWatchdogState(env, { projectId = 'race-team' } = {}) {
   const global = await getMemorySettings(env, { scope: 'global', projectId })
   const project = await getMemoryHealth(env, { scope: 'project', projectId })
-  const wd = global.settings?.watchdog ?? { enabled: true, mode: 'monitor' }
+  const wd = global.settings?.watchdog ?? { enabled: true, mode: 'monitor', strictness: 'moderate' }
   const alerts = (project.checks ?? []).filter(check => check.status === 'alarm')
   const recent = await all(env, "SELECT * FROM memory_events WHERE action IN ('watchdog','health') ORDER BY at DESC LIMIT 20")
   return {
     enabled: wd.enabled !== false,
     mode: wd.mode === 'enforce' ? 'enforce' : 'monitor',
+    strictness: wd.strictness === 'strict' ? 'strict' : 'moderate',
     status: wd.enabled === false ? 'inactive' : wd.mode === 'enforce' ? 'enforcing' : 'monitoring',
     alertCount: alerts.length,
     alerts,
@@ -144,10 +145,11 @@ export async function getWatchdogState(env, { projectId = 'race-team' } = {}) {
 /** Update one watchdog switch and record the event. */
 export async function setWatchdogState(env, patch = {}, actor = 'api') {
   const settings = await getMemorySettings(env, { scope: 'global', projectId: 'race-team' })
-  const current = settings.settings?.watchdog ?? { enabled: true, mode: 'monitor' }
+  const current = settings.settings?.watchdog ?? { enabled: true, mode: 'monitor', strictness: 'moderate' }
   const next = {
     enabled: patch.enabled === undefined ? current.enabled !== false : patch.enabled === true,
     mode: patch.mode === 'enforce' ? 'enforce' : patch.mode === 'monitor' ? 'monitor' : (current.mode === 'enforce' ? 'enforce' : 'monitor'),
+    strictness: patch.strictness === 'strict' ? 'strict' : patch.strictness === 'moderate' ? 'moderate' : (current.strictness === 'strict' ? 'strict' : 'moderate'),
   }
   const values = { ...(settings.settings ?? {}), watchdog: next, schema: 'memory_settings@1', scope: 'global', projectId: 'race-team' }
   const updated = await updateMemorySettings(env, { scope: 'global', projectId: 'race-team', values, revision: settings.settings?.revision, action: 'watchdog' }, actor)
@@ -177,6 +179,8 @@ export async function handleWatchdogApi(request, env, url) {
   if (path === '/turn_off' && request.method === 'POST') return { status: 200, body: await setWatchdogState(env, { enabled: false }, 'watchdog') }
   if (path === '/set_mode_enforcement' && request.method === 'POST') return { status: 200, body: await setWatchdogState(env, { mode: 'enforce' }, 'watchdog') }
   if (path === '/set_mode_monitor' && request.method === 'POST') return { status: 200, body: await setWatchdogState(env, { mode: 'monitor' }, 'watchdog') }
+  if (path === '/set_strictness_strict' && request.method === 'POST') return { status: 200, body: await setWatchdogState(env, { strictness: 'strict' }, 'watchdog') }
+  if (path === '/set_strictness_moderate' && request.method === 'POST') return { status: 200, body: await setWatchdogState(env, { strictness: 'moderate' }, 'watchdog') }
   return null
 }
 

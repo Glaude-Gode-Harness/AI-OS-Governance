@@ -10,10 +10,12 @@ const SQL = [
   readFileSync(new URL('0004_planning.sql', MIG), 'utf8'),
   readFileSync(new URL('0005_roles.sql', MIG), 'utf8'),
   readFileSync(new URL('0006_lead_model.sql', MIG), 'utf8'),
+  readFileSync(new URL('0009_memory_settings.sql', MIG), 'utf8'),
   readFileSync(new URL('0025_work_record.sql', ROOT), 'utf8'),
   readFileSync(new URL('0027_board_automation.sql', ROOT), 'utf8'),
   readFileSync(new URL('0028_repo_authority.sql', ROOT), 'utf8'),
   readFileSync(new URL('0031_approval_routing.sql', ROOT), 'utf8'),
+  readFileSync(new URL('0032_approval_routing_plan_delegation.sql', ROOT), 'utf8'),
 ]
 const FINDINGS = 'findings-test'
 const HOST = 'host-test'
@@ -77,7 +79,7 @@ async function ownerApprovePolicy(env) {
   const res = await call(env, '/api/board/approval-decision', {
     method: 'POST',
     headers: { 'x-owner-approval': 'rt/owner' },
-    body: { approvalRequestId: 'apr-policy-2026-12-1', decisionId: 'dec-policy-owner-1', outcome: 'approve', rationale: 'owner approves routing policy 2026-12.1' },
+    body: { approvalRequestId: 'apr-policy-2026-12-2', decisionId: 'dec-policy-owner-1', outcome: 'approve', rationale: 'owner approves routing policy 2026-12.2' },
   })
   const text = await res.text()
   assert.equal(res.status, 200, text)
@@ -135,7 +137,7 @@ test('owner approval auto-activates the policy and rules resolve owner-reserved 
   const env = makeEnv()
   await ownerApprovePolicy(env)
   const active = await (await call(env, '/api/approval-routing/policy')).json()
-  assert.equal(active.policy.id, 'arp-2026-12-1')
+  assert.equal(active.policy.id, 'arp-2026-12-2')
   assert.equal(active.policy.status, 'active')
 
   const route = async (body) => (await call(env, '/api/approval-routing/resolve', { method: 'POST', body })).json()
@@ -144,12 +146,20 @@ test('owner approval auto-activates the policy and rules resolve owner-reserved 
   assert.equal(inventory.roleId, 'rt/reviewer')
   assert.equal(inventory.requiresPlanEnvelope, true)
   assert.equal(inventory.requiresIndependentDecision, true)
-  assert.equal(inventory.policy.id, 'arp-2026-12-1')
+  assert.equal(inventory.policy.id, 'arp-2026-12-2')
 
-  for (const operation of ['deploy_worker', 'apply_migration', 'create_resource', 'profile_repoint']) {
+  for (const operation of ['deploy_worker', 'apply_migration', 'create_resource']) {
     const r = await route({ operation, provider: 'cloudflare' })
-    assert.equal(r.route, 'owner', operation)
+    assert.equal(r.route, 'delegated_reviewer', operation)
+    assert.equal(r.roleId, 'rt/reviewer', operation)
+    assert.equal(r.requiresPlanEnvelope, true, operation)
+    assert.equal(r.requiresIndependentDecision, true, operation)
+    assert.equal(r.ruleId, 'plan-delegated-privileged-provider-mutations', operation)
   }
+  const riskyPrivileged = await route({ operation: 'deploy_worker', provider: 'cloudflare', risk: { irreversible: true, destructive: true, sensitive: true } })
+  assert.equal(riskyPrivileged.route, 'delegated_reviewer')
+  const profileRepoint = await route({ operation: 'profile_repoint', provider: 'cloudflare' })
+  assert.equal(profileRepoint.route, 'owner')
   const risky = await route({ operation: 'inventory', provider: 'cloudflare', risk: { irreversible: true } })
   assert.equal(risky.route, 'owner')
   const eclass = await route({ operation: 'inventory', provider: 'cloudflare', scopeClasses: ['E1'] })
@@ -170,23 +180,38 @@ test('a new policy version needs its own owner approval; approving it retires th
       { ruleId: 'delegated-inventory', route: 'delegated_reviewer', roleId: 'rt/reviewer', requiresPlanEnvelope: true, requiresIndependentDecision: true, match: { operations: ['inventory'], noRiskFlags: ['irreversible', 'destructive', 'sensitive'] } },
     ],
   }
-  const created = await (await call(env, '/api/approval-routing/policy', { method: 'POST', body: { version: '2026-12.2', rules, requestedBy: 'session-lead' } })).json()
+  const created = await (await call(env, '/api/approval-routing/policy', { method: 'POST', body: { version: '2026-12.3', rules, requestedBy: 'session-lead' } })).json()
   assert.equal(created.ok, true)
   assert.equal(created.policy.status, 'draft')
   assert.equal(created.approvalRequest.scope, 'E2')
   const before = await (await call(env, '/api/approval-routing/resolve', { method: 'POST', body: { operation: 'inventory', provider: 'cloudflare' } })).json()
-  assert.equal(before.policy.id, 'arp-2026-12-1')
+  assert.equal(before.policy.id, 'arp-2026-12-2')
 
   const approve = await call(env, '/api/board/approval-decision', {
     method: 'POST', headers: { 'x-owner-approval': 'rt/owner' },
-    body: { approvalRequestId: created.approvalRequest.id, decisionId: 'dec-policy-owner-2', outcome: 'approve', rationale: 'owner approves policy 2026-12.2' },
+    body: { approvalRequestId: created.approvalRequest.id, decisionId: 'dec-policy-owner-2', outcome: 'approve', rationale: 'owner approves policy 2026-12.3' },
   })
   assert.equal(approve.status, 200, await approve.text())
   const after = await (await call(env, '/api/approval-routing/resolve', { method: 'POST', body: { operation: 'inventory', provider: 'cloudflare' } })).json()
   assert.equal(after.policy.id, created.policy.id)
   const rows = env.db.prepare('SELECT id, status FROM approval_routing_policy ORDER BY created_at').all()
   assert.equal(rows.find((r) => r.id === 'arp-2026-12-1').status, 'retired')
+  assert.equal(rows.find((r) => r.id === 'arp-2026-12-2').status, 'retired')
   assert.equal(rows.find((r) => r.id === created.policy.id).status, 'active')
+})
+
+test('approving the superseded 0031 draft request cannot activate the retired draft', async () => {
+  const env = makeEnv()
+  const res = await call(env, '/api/board/approval-decision', {
+    method: 'POST', headers: { 'x-owner-approval': 'rt/owner' },
+    body: { approvalRequestId: 'apr-policy-2026-12-1', decisionId: 'dec-policy-old', outcome: 'approve', rationale: 'superseded' },
+  })
+  assert.equal(res.status, 200, await res.text())
+  const active = await (await call(env, '/api/approval-routing/policy')).json()
+  assert.equal(active.policy, null)
+  const rows = env.db.prepare('SELECT id, status FROM approval_routing_policy ORDER BY created_at').all()
+  assert.equal(rows.find((r) => r.id === 'arp-2026-12-1').status, 'retired')
+  assert.equal(rows.find((r) => r.id === 'arp-2026-12-2').status, 'draft')
 })
 
 test('plan envelope requires an active policy, binds plan digest, and pins immutable step routes', async () => {
@@ -213,7 +238,7 @@ test('plan envelope requires an active policy, binds plan digest, and pins immut
 
   const ownerStep = await createPlan(env, {
     id: 'ape-owner-1',
-    steps: [{ stepKey: 'merge-step', requestId: 'war-merge-1', operation: 'deploy_worker', provider: 'cloudflare', subjectDigest: hex('c'), authorSession: 'session-lead' }],
+    steps: [{ stepKey: 'repoint-step', requestId: 'war-repoint-1', operation: 'profile_repoint', provider: 'dsh', subjectDigest: hex('c'), authorSession: 'session-lead' }],
   })
   assert.equal(ownerStep.res.status, 201, JSON.stringify(ownerStep.body))
   assert.equal(ownerStep.body.steps[0].requiredRoute, 'owner')
@@ -227,7 +252,7 @@ test('plan envelope requires an active policy, binds plan digest, and pins immut
   assert.equal(approved.planApproval.decision.decidedByKind, 'human')
   // Step immutability / no post-approval additions are enforced by migration triggers.
   assert.throws(() => env.db.prepare('UPDATE approval_plan_step SET subject_digest = ? WHERE request_id = ?').run(hex('d'), 'war-step-1'), /immutable/)
-  assert.throws(() => env.db.prepare("INSERT INTO approval_plan_step (id, envelope_id, step_key, task_id, operation, provider, request_id, subject_digest, payload_sha256, required_route, required_role_id, policy_id, author_session, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run('aps-post', plan.body.envelope.id, 'post', null, 'inventory', 'cloudflare', 'war-post', hex('d'), null, 'delegated_reviewer', 'rt/reviewer', 'arp-2026-12-1', 'session-lead', at), /pending/)
+  assert.throws(() => env.db.prepare("INSERT INTO approval_plan_step (id, envelope_id, step_key, task_id, operation, provider, request_id, subject_digest, payload_sha256, required_route, required_role_id, policy_id, author_session, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run('aps-post', plan.body.envelope.id, 'post', null, 'inventory', 'cloudflare', 'war-post', hex('d'), null, 'delegated_reviewer', 'rt/reviewer', 'arp-2026-12-2', 'session-lead', at), /pending/)
 })
 
 test('independent rt/reviewer decision: digest, self-review, role position and owner-reserved step are refused', async () => {
@@ -271,11 +296,11 @@ test('independent rt/reviewer decision: digest, self-review, role position and o
   // Owner-reserved step in an approved plan cannot be delegated.
   const ownerStepPlan = await createPlan(env, {
     id: 'ape-owner-2', planRef: 'art-plan-1',
-    steps: [{ stepKey: 'deploy', requestId: 'war-deploy-1', operation: 'deploy_worker', provider: 'cloudflare', subjectDigest: hex('c'), authorSession: 'session-lead' }],
+    steps: [{ stepKey: 'repoint', requestId: 'war-repoint-1', operation: 'profile_repoint', provider: 'dsh', subjectDigest: hex('c'), authorSession: 'session-lead' }],
   })
   assert.equal(ownerStepPlan.res.status, 201, JSON.stringify(ownerStepPlan.body))
   await approvePlan(env, ownerStepPlan.body.planApproval.approvalRequestId, 'dec-plan-owner-2')
-  const ownerReserved = await decide({ requestId: 'war-deploy-1', signerSession: 'session-reviewer', subjectDigest: hex('c'), outcome: 'approve', rationale: 'try delegate', evidenceRefs: ['ev:1'] })
+  const ownerReserved = await decide({ requestId: 'war-repoint-1', signerSession: 'session-reviewer', subjectDigest: hex('c'), outcome: 'approve', rationale: 'try delegate', evidenceRefs: ['ev:1'] })
   assert.equal(ownerReserved.status, 403)
   assert.match(await ownerReserved.text(), /owner-reserved/)
 })
@@ -315,7 +340,7 @@ test('Host receipt reference is digest-pinned, idempotent and gate results incre
 
   const readback = await (await call(env, `/api/approval-routing/readback?envelopeId=${plan.body.envelope.id}`)).json()
   assert.equal(readback.ok, true)
-  assert.equal(readback.policy.id, 'arp-2026-12-1')
+  assert.equal(readback.policy.id, 'arp-2026-12-2')
   assert.equal(readback.readback.length, 1)
   assert.equal(readback.readback[0].plan_approval_status, 'approved')
   assert.equal(readback.readback[0].required_route, 'delegated_reviewer')
@@ -323,6 +348,33 @@ test('Host receipt reference is digest-pinned, idempotent and gate results incre
   assert.equal(readback.readback[0].receipt_digest, hex('b'))
   assert.equal(readback.gates.length, 2)
   assert.equal(readback.tasks.length, 1)
+})
+
+test('owner-set watchdog mode and strictness control route resolution', async () => {
+  const env = makeEnv()
+  await ownerApprovePolicy(env)
+  const route = async (body) => (await call(env, '/api/approval-routing/resolve', { method: 'POST', body })).json()
+  env.db.prepare("INSERT INTO memory_settings (scope, project_id, values_json, revision, updated_at, updated_by) VALUES ('global','race-team',?,1,?,?)")
+    .run(JSON.stringify({ watchdog: { enabled: true, mode: 'enforce', strictness: 'strict' } }), at, 'test')
+  const strict = await route({ operation: 'deploy_worker', provider: 'cloudflare' })
+  assert.equal(strict.route, 'owner')
+  assert.equal(strict.mode, 'enforce')
+  assert.equal(strict.strictness, 'strict')
+  const strictInventory = await route({ operation: 'inventory', provider: 'cloudflare' })
+  assert.equal(strictInventory.route, 'delegated_reviewer')
+
+  env.db.prepare("UPDATE memory_settings SET values_json=? WHERE scope='global' AND project_id='race-team'")
+    .run(JSON.stringify({ watchdog: { enabled: true, mode: 'monitor', strictness: 'moderate' } }))
+  const moderate = await route({ operation: 'deploy_worker', provider: 'cloudflare' })
+  assert.equal(moderate.route, 'delegated_reviewer')
+  assert.equal(moderate.mode, 'monitor')
+  assert.equal(moderate.strictness, 'moderate')
+
+  env.db.prepare("UPDATE memory_settings SET values_json=? WHERE scope='global' AND project_id='race-team'")
+    .run(JSON.stringify({ watchdog: { enabled: false, mode: 'enforce', strictness: 'strict' } }))
+  const off = await route({ operation: 'deploy_worker', provider: 'cloudflare' })
+  assert.equal(off.mode, 'monitor')
+  assert.equal(off.route, 'owner')
 })
 
 test('MCP tools/list exposes approval tools; write tools refuse an agent (no host token)', async () => {
