@@ -70,8 +70,8 @@ by an agent with credentials. Path:
    applied by the Host operator with owner approval) holds the allowlist:
    `root`, `mainModule`, `compatibilityDate`, `compatibilityFlags`, the exact
    `bindings` set (d1 `FINDINGS_DB` fdfa0143-…, d1 `BI_DB` fe7ea3c5-…, plain_text
-   ENVIRONMENT=production, MCP_SERVER_NAME=race-team-findings) and
-   `keepBindings: [secret_text]`.
+   ENVIRONMENT=production, MCP_SERVER_NAME=race-team-findings, BI_READ_PRINCIPAL=bi-reader)
+   and `keepBindings: [secret_text]`.
 2. The owner-approved request has operation `deploy_worker`, target
    `{provider: cloudflare, resourceType: worker, resourceRef: "6ebd…/race-team-findings"}`
    and a `payloadRef` manifest (`schema: watchdog_worker_deploy@1`) bound by
@@ -84,7 +84,7 @@ by an agent with credentials. Path:
    present. It then calls the Cloudflare Workers Script Upload API:
    `PUT https://api.cloudflare.com/client/v4/accounts/{account_id}/workers/scripts/race-team-findings`
    with `multipart/form-data`: a `metadata` JSON part `{main_module: "src/index.mjs",
-   compatibility_date: "2026-12-12", bindings: [...], keep_bindings: ["secret_text"]}`
+   compatibility_date: "2026-12-12", bindings: [... including plain_text BI_READ_PRINCIPAL=bi-reader], keep_bindings: ["secret_text"]}`
    plus one `application/javascript+module` part per module path (relative ES-module
    imports resolve inside the uploaded module set). `keep_bindings: ["secret_text"]`
    preserves the existing FINDINGS_TOKEN/HOST_TOKEN secrets; secret values are never
