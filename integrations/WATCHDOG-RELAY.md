@@ -145,3 +145,58 @@ records created/updated events and their actor.
   raw text, not a parsed plaintext body.
 - Test messages remain in the governance relay tables with self-test subjects; they can be
   archived/cleaned later without changing the design.
+
+## 4. Watchdog Host runner, owner approval and replies (2026-12-16)
+
+The Host-side controller lives in `@local/dsh-watchdog-admin`
+(`AI-OS-Harness/packages/watchdog-admin`). It is Host-only control — no agent
+tools, no chat approval, no agent credentials:
+
+- **Watchdog inbox consumer.** A single-flight Host runner (`config.runner`)
+  reads queued rows of `watchdog_relay_watchdog_inbox_v` and routes each message
+  by the exact admin request id found in its subject/body. No request id, an
+  unknown id or multiple known ids are blocked with an explicit reply.
+- **Owner approval capture.** Owner approval is reachable only through the
+  owner-Peer-only exact Fetch routes on the DSH connection bridge:
+  `GET /api/watchdog-admin/approvals` (JSON list: requestId, subjectDigest,
+  payloadSha256, operation, target, risk, expiry, status),
+  `POST /api/watchdog-admin/approvals` (`{requestId, subjectDigest, decision}`)
+  and `GET /api/watchdog-admin/approvals-view` (minimal owner HTML view). The
+  connection dispatcher refuses non-owner peers (403); the actor is derived from
+  the authenticated owner route, the Host generates a server-side decisionId /
+  ownerDecisionRef (caller-supplied refs and identities are ignored) and appends
+  an audit record. `watchdogAdminHost` (provided via `ctx.provide`, never a tool)
+  exposes `listRequests`, `getRequest`, `approvalView`, `runOnce` and
+  `activationStatus` — no general approve method. If the connection service is
+  unavailable the approval surface is absent and requests cannot be approved.
+  The request payload's `approval` field is never an authorization.
+- **Payload binding.** At request creation the Host reads `payloadRef`, stores an
+  immutable snapshot and `payloadSha256` on the record; the approval subject
+  digest binds both the request and the payload hash. Execution verifies the
+  stored snapshot and the live file hash against the approved `payloadSha256` and
+  blocks when the payload changed after approval.
+- **Provenance and quarantine.** New records carry
+  `provenance.storeSchema='watchdog_admin_store@2'`; new receipts carry
+  `provenance.kind='host-runner'` (runnerVersion, adapter, executionId). On plugin
+  load a one-time idempotent quarantine pass preserves pre-repair requests and
+  copies (no current provenance) in a separate quarantine table, frees the live
+  request id, reports quarantine through `admin_request_get` with no receipt, and
+  execute/setReceipt refuse quarantined records. Legacy self-attested receipts
+  never count as Host execution proof.
+- **Execution and receipts.** The runner executes only Host-approved,
+  unexpired requests through the provider adapters (Cloudflare D1
+  `create_resource` / `apply_migration`; findings `planning_assignment_create` /
+  `create_governed_bi_lap`). Receipts are written only through the guarded
+  `store.host.setReceipt` path. Pending approval, expired, superseded/withdrawn,
+  unsupported and unknown/multiple request ids are blocked explicitly.
+- **Watchdog replies.** A reply row is inserted with `sender_kind='watchdog'`
+  (no sender agent id), `recipient_kind='agent'`, `source='system'`,
+  `review_status='not_required'`, and is delivered by the existing relay poller.
+  Duplicate relay rows never duplicate execution or replies.
+- **Relay Host service.** `@local/dsh-watchdog-relay` provides a Host-only
+  `watchdogRelayHost` service (`listWatchdogInbox`, `markMessage`,
+  `insertWatchdogReply`) via `ctx.provide` for the same contract.
+
+Operational note: the governance D1 `race-team-findings`
+(`fdfa0143-9dff-4868-b8aa-b65d7da51023`) is the protected relay/request store;
+the Cloudflare D1 adapter refuses `apply_migration` against it by default.
