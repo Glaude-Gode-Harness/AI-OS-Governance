@@ -111,3 +111,16 @@ The comparison, including gaps and dispositions, is in
    0027 `p2apply0027-20261216-0059`; 0028 `p3apply0028-20261216-0057`; 0029
    `p2activate0029-20261216-0311`; 0030 `p3apply0030-20261216-0312`; see
    `separation/RESOURCE-SEPARATION.md` §2.2).
+
+## Watchdog Host control (2026-12-16)
+
+The Watchdog is Host-side control, not an LLM agent. `AI-OS-Harness/packages/watchdog-admin`
+now exposes the Host-only `watchdogAdminHost` service (`listRequests`, `getRequest`,
+`approvalView`, `approveRequest`, `runOnce`) via `ctx.provide`, runs a single-flight
+runner that consumes `watchdog_relay_watchdog_inbox_v` by exact request id, executes
+only Host-approved requests (owner decision bound to request id + subject digest), and
+replies through the relay as `sender_kind='watchdog'`. The Cloudflare adapter adds D1
+`create_resource` / `apply_migration` and the findings adapter adds
+`planning_assignment_create` / `create_governed_bi_lap`. See
+`integrations/WATCHDOG-RELAY.md` §4 and `schemas/watchdog-admin-request.schema.json`
+(`create_governed_bi_lap`, `planning_assignment_create`, `payloadRef`).

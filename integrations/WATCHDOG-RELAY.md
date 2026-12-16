@@ -145,3 +145,39 @@ records created/updated events and their actor.
   raw text, not a parsed plaintext body.
 - Test messages remain in the governance relay tables with self-test subjects; they can be
   archived/cleaned later without changing the design.
+
+## 4. Watchdog Host runner, owner approval and replies (2026-12-16)
+
+The Host-side controller lives in `@local/dsh-watchdog-admin`
+(`AI-OS-Harness/packages/watchdog-admin`). It is Host-only control — no agent
+tools, no chat approval, no agent credentials:
+
+- **Watchdog inbox consumer.** A single-flight Host runner (`config.runner`)
+  reads queued rows of `watchdog_relay_watchdog_inbox_v` and routes each message
+  by the exact admin request id found in its subject/body. No request id, an
+  unknown id or multiple known ids are blocked with an explicit reply.
+- **Owner approval capture.** The Host service `watchdogAdminHost` (provided via
+  `ctx.provide`, never registered as a tool) exposes `approvalView(requestId)`
+  (request id, subject digest, operation, target, risk, expiry) and
+  `approveRequest({ requestId, status, ownerDecisionRef, subjectDigest })`.
+  Approval is recorded only through `store.host.recordApproval` and only when the
+  supplied SHA-256 digest matches the stored request; the request payload's
+  `approval` field is never an authorization. There is no agent tool, relay
+  message or chat shortcut for approval.
+- **Execution and receipts.** The runner executes only Host-approved,
+  unexpired requests through the provider adapters (Cloudflare D1
+  `create_resource` / `apply_migration`; findings `planning_assignment_create` /
+  `create_governed_bi_lap`). Receipts are written only through the guarded
+  `store.host.setReceipt` path. Pending approval, expired, superseded/withdrawn,
+  unsupported and unknown/multiple request ids are blocked explicitly.
+- **Watchdog replies.** A reply row is inserted with `sender_kind='watchdog'`
+  (no sender agent id), `recipient_kind='agent'`, `source='system'`,
+  `review_status='not_required'`, and is delivered by the existing relay poller.
+  Duplicate relay rows never duplicate execution or replies.
+- **Relay Host service.** `@local/dsh-watchdog-relay` provides a Host-only
+  `watchdogRelayHost` service (`listWatchdogInbox`, `markMessage`,
+  `insertWatchdogReply`) via `ctx.provide` for the same contract.
+
+Operational note: the governance D1 `race-team-findings`
+(`fdfa0143-9dff-4868-b8aa-b65d7da51023`) is the protected relay/request store;
+the Cloudflare D1 adapter refuses `apply_migration` against it by default.
