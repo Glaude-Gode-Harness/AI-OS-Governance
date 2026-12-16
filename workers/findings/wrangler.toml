@@ -13,3 +13,11 @@ binding = "FINDINGS_DB"
 database_name = "race-team-findings"
 database_id = "fdfa0143-9dff-4868-b8aa-b65d7da51023"
 migrations_dir = "migrations"
+
+# BI knowledge database (platform-economics-bi, created 2026-12-16). Additive binding for
+# W7 Host ingestion and the scoped read API; the Worker source tolerates an absent binding
+# (503) until the owner-approved deploy lands.
+[[d1_databases]]
+binding = "BI_DB"
+database_name = "platform-economics-bi"
+database_id = "fe7ea3c5-6723-4be8-892a-3842ba508422"

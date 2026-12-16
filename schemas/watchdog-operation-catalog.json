@@ -11,9 +11,18 @@
       "provider": "watchdog",
       "write": false,
       "sensitive": true,
-      "allowedRequestFields": ["credentialRef"],
-      "evidence": ["identity", "before_digest", "after_digest"],
-      "gates": ["credentialRef valid", "secretsExposed=false"],
+      "allowedRequestFields": [
+        "credentialRef"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest"
+      ],
+      "gates": [
+        "credentialRef valid",
+        "secretsExposed=false"
+      ],
       "runbook": "rb/watchdog-credential-admin@2026-12"
     },
     {
@@ -22,10 +31,26 @@
       "provider": "watchdog",
       "write": true,
       "sensitive": true,
-      "allowedRequestFields": ["credentialRef", "provider", "reason"],
+      "allowedRequestFields": [
+        "credentialRef",
+        "provider",
+        "reason"
+      ],
       "valueIntake": "host-owned secure input only; value is never accepted in the request payload, notes or agent messages",
-      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference"],
-      "gates": ["owner approval for the credential ref", "value supplied only through host secure intake", "describe-after-set configured", "provider health valid when supported", "secretsExposed=false"],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference"
+      ],
+      "gates": [
+        "owner approval for the credential ref",
+        "value supplied only through host secure intake",
+        "describe-after-set configured",
+        "provider health valid when supported",
+        "secretsExposed=false"
+      ],
       "runbook": "rb/watchdog-credential-admin@2026-12"
     },
     {
@@ -34,9 +59,20 @@
       "provider": "watchdog",
       "write": true,
       "sensitive": true,
-      "allowedRequestFields": ["credentialRef", "reason"],
-      "evidence": ["identity", "before_digest", "after_digest"],
-      "gates": ["owner approval", "dependent capability check shows no required consumer", "secretsExposed=false"],
+      "allowedRequestFields": [
+        "credentialRef",
+        "reason"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest"
+      ],
+      "gates": [
+        "owner approval",
+        "dependent capability check shows no required consumer",
+        "secretsExposed=false"
+      ],
       "runbook": "rb/watchdog-credential-admin@2026-12"
     },
     {
@@ -45,9 +81,18 @@
       "provider": "cloudflare|github",
       "write": false,
       "sensitive": false,
-      "allowedRequestFields": ["accountRef", "sections"],
-      "evidence": ["identity", "health_check"],
-      "gates": ["credential refs resolve", "per-section failures recorded as typed unknowns"],
+      "allowedRequestFields": [
+        "accountRef",
+        "sections"
+      ],
+      "evidence": [
+        "identity",
+        "health_check"
+      ],
+      "gates": [
+        "credential refs resolve",
+        "per-section failures recorded as typed unknowns"
+      ],
       "runbook": "rb/watchdog-integration-inventory@2026-12"
     },
     {
@@ -56,9 +101,28 @@
       "provider": "github",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["organizationRef", "name", "visibility", "ownerClass", "defaultBranch", "initialContentDigest", "description"],
-      "evidence": ["identity", "resource_id", "before_digest", "after_digest", "health_check"],
-      "gates": ["org admin verified", "ownerClass declared (system|user|marketplace)", "no secrets in initial content", "receipt has repo id/url and access readback"],
+      "allowedRequestFields": [
+        "organizationRef",
+        "name",
+        "visibility",
+        "ownerClass",
+        "defaultBranch",
+        "initialContentDigest",
+        "description"
+      ],
+      "evidence": [
+        "identity",
+        "resource_id",
+        "before_digest",
+        "after_digest",
+        "health_check"
+      ],
+      "gates": [
+        "org admin verified",
+        "ownerClass declared (system|user|marketplace)",
+        "no secrets in initial content",
+        "receipt has repo id/url and access readback"
+      ],
       "runbook": "rb/watchdog-repo-provision@2026-12"
     },
     {
@@ -67,9 +131,24 @@
       "provider": "github|cloudflare",
       "write": true,
       "sensitive": true,
-      "allowedRequestFields": ["principalRef", "roleRef", "targetRef", "organizationRef"],
-      "evidence": ["identity", "resource_id", "before_digest", "after_digest"],
-      "gates": ["principal exists", "role is in the approved allowlist", "scope is bounded", "receipt secretsExposed=false"],
+      "allowedRequestFields": [
+        "principalRef",
+        "roleRef",
+        "targetRef",
+        "organizationRef"
+      ],
+      "evidence": [
+        "identity",
+        "resource_id",
+        "before_digest",
+        "after_digest"
+      ],
+      "gates": [
+        "principal exists",
+        "role is in the approved allowlist",
+        "scope is bounded",
+        "receipt secretsExposed=false"
+      ],
       "runbook": "rb/watchdog-repo-provision@2026-12"
     },
     {
@@ -78,9 +157,23 @@
       "provider": "github|cloudflare",
       "write": true,
       "sensitive": true,
-      "allowedRequestFields": ["principalRef", "roleRef", "targetRef", "reason"],
-      "evidence": ["identity", "resource_id", "before_digest", "after_digest"],
-      "gates": ["principal/role match inventory", "owner approval", "post-state readback"],
+      "allowedRequestFields": [
+        "principalRef",
+        "roleRef",
+        "targetRef",
+        "reason"
+      ],
+      "evidence": [
+        "identity",
+        "resource_id",
+        "before_digest",
+        "after_digest"
+      ],
+      "gates": [
+        "principal/role match inventory",
+        "owner approval",
+        "post-state readback"
+      ],
       "runbook": "rb/watchdog-repo-provision@2026-12"
     },
     {
@@ -89,9 +182,27 @@
       "provider": "cloudflare",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["resourceType", "resourceRef", "accountRef", "zoneRef", "config"],
-      "evidence": ["identity", "resource_id", "before_digest", "after_digest", "health_check", "rollback_reference"],
-      "gates": ["account/zone ownership verified", "environment declared", "change plan previewed", "rollback recorded"],
+      "allowedRequestFields": [
+        "resourceType",
+        "resourceRef",
+        "accountRef",
+        "zoneRef",
+        "config"
+      ],
+      "evidence": [
+        "identity",
+        "resource_id",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference"
+      ],
+      "gates": [
+        "account/zone ownership verified",
+        "environment declared",
+        "change plan previewed",
+        "rollback recorded"
+      ],
       "runbook": "rb/watchdog-cloudflare-provision@2026-12"
     },
     {
@@ -100,9 +211,26 @@
       "provider": "cloudflare",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["databaseRef", "migrationRef", "seedRef", "verificationQuery", "backupRef"],
-      "evidence": ["identity", "before_digest", "migration_result", "health_check", "rollback_reference"],
-      "gates": ["before export present", "migration ordered/idempotent", "verification query result", "rollback report"],
+      "allowedRequestFields": [
+        "databaseRef",
+        "migrationRef",
+        "seedRef",
+        "verificationQuery",
+        "backupRef"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "migration_result",
+        "health_check",
+        "rollback_reference"
+      ],
+      "gates": [
+        "before export present",
+        "migration ordered/idempotent",
+        "verification query result",
+        "rollback report"
+      ],
       "runbook": "rb/watchdog-d1-migration@2026-12"
     },
     {
@@ -111,9 +239,26 @@
       "provider": "cloudflare",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["serviceRef", "sourceDigest", "environment", "healthUrl"],
-      "evidence": ["identity", "before_digest", "after_digest", "deployment_id", "health_check", "rollback_reference"],
-      "gates": ["reviewed source digest", "before/after version", "health check observed", "rollback version"],
+      "allowedRequestFields": [
+        "serviceRef",
+        "sourceDigest",
+        "environment",
+        "healthUrl"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "deployment_id",
+        "health_check",
+        "rollback_reference"
+      ],
+      "gates": [
+        "reviewed source digest",
+        "before/after version",
+        "health check observed",
+        "rollback version"
+      ],
       "runbook": "rb/watchdog-worker-deploy@2026-12"
     },
     {
@@ -122,9 +267,21 @@
       "provider": "cloudflare",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["resourceType", "resourceRef", "revisionDigest"],
-      "evidence": ["identity", "before_digest", "after_digest", "health_check"],
-      "gates": ["record digest matches", "active revision verified"],
+      "allowedRequestFields": [
+        "resourceType",
+        "resourceRef",
+        "revisionDigest"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check"
+      ],
+      "gates": [
+        "record digest matches",
+        "active revision verified"
+      ],
       "runbook": "rb/watchdog-cloudflare-provision@2026-12"
     },
     {
@@ -133,9 +290,22 @@
       "provider": "watchdog|cloudflare|github",
       "write": true,
       "sensitive": true,
-      "allowedRequestFields": ["originalRequestId", "originalReceiptDigest", "rollbackRef"],
-      "evidence": ["identity", "before_digest", "after_digest", "health_check"],
-      "gates": ["original request/receipt bound", "target matches before evidence", "post-rollback verification"],
+      "allowedRequestFields": [
+        "originalRequestId",
+        "originalReceiptDigest",
+        "rollbackRef"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check"
+      ],
+      "gates": [
+        "original request/receipt bound",
+        "target matches before evidence",
+        "post-rollback verification"
+      ],
       "runbook": "rb/watchdog-rollback@2026-12"
     },
     {
@@ -144,9 +314,19 @@
       "provider": "watchdog",
       "write": false,
       "sensitive": false,
-      "allowedRequestFields": ["executionRef", "evidenceDigest"],
-      "evidence": ["identity", "before_digest", "after_digest"],
-      "gates": ["execution exists", "secretsExposed=false"],
+      "allowedRequestFields": [
+        "executionRef",
+        "evidenceDigest"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest"
+      ],
+      "gates": [
+        "execution exists",
+        "secretsExposed=false"
+      ],
       "runbook": "rb/watchdog-integration-inventory@2026-12"
     },
     {
@@ -155,9 +335,27 @@
       "provider": "dsh",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["host.profileRef", "host.expectedProfileSha256", "host.backupRef", "host.linkChanges", "host.expectedReceiptRequestId"],
-      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
-      "gates": ["owner-approved exact two board links", "backup digest and rollback reference", "watchdog-admin approval guard present", "board source + receipt store verified after reload"],
+      "allowedRequestFields": [
+        "host.profileRef",
+        "host.expectedProfileSha256",
+        "host.backupRef",
+        "host.linkChanges",
+        "host.expectedReceiptRequestId"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference",
+        "owner_receipt"
+      ],
+      "gates": [
+        "owner-approved exact two board links",
+        "backup digest and rollback reference",
+        "watchdog-admin approval guard present",
+        "board source + receipt store verified after reload"
+      ],
       "runbook": "rb/host-routing@2026-12"
     },
     {
@@ -166,9 +364,27 @@
       "provider": "dsh",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["host.profilePatchRef", "host.expectedProfileConfigSha256", "host.overrideRef", "host.overrideSha256", "host.backupRef"],
-      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
-      "gates": ["owner-approved profile config change", "profile cordis.patch.yml and package.json backup", "exact override sha and before config sha", "atomic write and reload verification"],
+      "allowedRequestFields": [
+        "host.profilePatchRef",
+        "host.expectedProfileConfigSha256",
+        "host.overrideRef",
+        "host.overrideSha256",
+        "host.backupRef"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference",
+        "owner_receipt"
+      ],
+      "gates": [
+        "owner-approved profile config change",
+        "profile cordis.patch.yml and package.json backup",
+        "exact override sha and before config sha",
+        "atomic write and reload verification"
+      ],
       "runbook": "rb/host-routing@2026-12"
     },
     {
@@ -177,9 +393,27 @@
       "provider": "dsh",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["host.boardRef", "host.commit", "host.projectionEndpoint", "host.failClosed", "host.backupRef"],
-      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
-      "gates": ["P2 board-projects endpoint well-formed", "failClosed=true and no sample fallback", "reviewed AI-OS-Harness commit has no static seed", "reload board verified"],
+      "allowedRequestFields": [
+        "host.boardRef",
+        "host.commit",
+        "host.projectionEndpoint",
+        "host.failClosed",
+        "host.backupRef"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference",
+        "owner_receipt"
+      ],
+      "gates": [
+        "P2 board-projects endpoint well-formed",
+        "failClosed=true and no sample fallback",
+        "reviewed AI-OS-Harness commit has no static seed",
+        "reload board verified"
+      ],
       "runbook": "rb/host-routing@2026-12"
     },
     {
@@ -188,9 +422,26 @@
       "provider": "dsh",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["host.fileRef", "host.baselineRef", "host.expectedStateSha256", "host.expectedBytes"],
-      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
-      "gates": ["fresh baseline matches expected sha/bytes", "host Windows attribute/ACL applied", "write attempt refused and digest unchanged", "no dev-interface edit"],
+      "allowedRequestFields": [
+        "host.fileRef",
+        "host.baselineRef",
+        "host.expectedStateSha256",
+        "host.expectedBytes"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference",
+        "owner_receipt"
+      ],
+      "gates": [
+        "fresh baseline matches expected sha/bytes",
+        "host Windows attribute/ACL applied",
+        "write attempt refused and digest unchanged",
+        "no dev-interface edit"
+      ],
       "runbook": "rb/host-routing@2026-12"
     },
     {
@@ -199,10 +450,83 @@
       "provider": "dsh",
       "write": true,
       "sensitive": false,
-      "allowedRequestFields": ["host.checkoutRefs", "host.baselineRef", "host.baselineSha256", "host.ownerConfirmationRef"],
-      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
-      "gates": ["fresh baseline bundle/patch hashes", "owner confirmation for dirty worktrees", "archive-only, no deletion", "source checkouts still present"],
+      "allowedRequestFields": [
+        "host.checkoutRefs",
+        "host.baselineRef",
+        "host.baselineSha256",
+        "host.ownerConfirmationRef"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference",
+        "owner_receipt"
+      ],
+      "gates": [
+        "fresh baseline bundle/patch hashes",
+        "owner confirmation for dirty worktrees",
+        "archive-only, no deletion",
+        "source checkouts still present"
+      ],
       "runbook": "rb/host-routing@2026-12"
+    },
+    {
+      "operation": "bi.ingest",
+      "capability": "cap.hostmaster",
+      "provider": "race_team_findings",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": [
+        "payloadRef",
+        "idempotencyKey",
+        "resourceRefs"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "counts",
+        "digest",
+        "health_check"
+      ],
+      "gates": [
+        "owner approval bound to requestId + subject digest",
+        "envelope validation passes before any write",
+        "no verified relationships",
+        "idempotent by run id + digest",
+        "secretsExposed=false"
+      ],
+      "runbook": "rb/watchdog-bi-ingestion@2026-12"
+    },
+    {
+      "operation": "sync_templates",
+      "capability": "cap.hostmaster",
+      "provider": "race_team_findings",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": [
+        "payloadRef",
+        "idempotencyKey",
+        "resourceRefs"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "counts",
+        "digest",
+        "health_check"
+      ],
+      "gates": [
+        "owner approval bound to requestId + subject digest",
+        "source appbuilder_templates row count exactly 41 and digests match",
+        "no node overlap",
+        "snapshot digest recorded",
+        "secretsExposed=false"
+      ],
+      "runbook": "rb/watchdog-bi-template-sync@2026-12"
     }
   ],
   "proposedSchemaAdditions": [
