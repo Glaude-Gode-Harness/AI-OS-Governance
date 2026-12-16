@@ -60,6 +60,65 @@ placeholder `owner_statement` source row for `rule_sources` owner-directive refe
 Worker deploy that activates them is an owner-approved Host request and was not applied
 by this change. Without `BI_DB` the endpoints return 503.
 
+### Governed deployment path (owner-approved `deploy_worker`)
+
+The findings Worker is redeployed only through the Watchdog Host `cloudflare`
+adapter operation **`deploy_worker`** (owner-approved request + Host receipt), never
+by an agent with credentials. Path:
+
+1. Host config `cloudflare.workers["race-team-findings"]` (profile `cordis.patch.yml`,
+   applied by the Host operator with owner approval) holds the allowlist:
+   `root`, `mainModule`, `compatibilityDate`, `compatibilityFlags`, the exact
+   `bindings` set (d1 `FINDINGS_DB` fdfa0143-…, d1 `BI_DB` fe7ea3c5-…, plain_text
+   ENVIRONMENT=production, MCP_SERVER_NAME=race-team-findings) and
+   `keepBindings: [secret_text]`.
+2. The owner-approved request has operation `deploy_worker`, target
+   `{provider: cloudflare, resourceType: worker, resourceRef: "6ebd…/race-team-findings"}`
+   and a `payloadRef` manifest (`schema: watchdog_worker_deploy@1`) bound by
+   `payloadSha256`; the manifest repeats scriptName/resourceRef/mainModule/
+   compatibilityDate/compatibilityFlags/bindings/keepBindings and lists every
+   uploaded module `{path, sha256}` (relative to `root`).
+3. The Host adapter verifies the manifest sha256/snapshot, that the manifest matches
+   the allowlist exactly, that every module path is a safe relative path under the
+   allowlisted root and its sha256 matches, and that only d1/plain_text bindings are
+   present. It then calls the Cloudflare Workers Script Upload API:
+   `PUT https://api.cloudflare.com/client/v4/accounts/{account_id}/workers/scripts/race-team-findings`
+   with `multipart/form-data`: a `metadata` JSON part `{main_module: "src/index.mjs",
+   compatibility_date: "2026-12-12", bindings: [...], keep_bindings: ["secret_text"]}`
+   plus one `application/javascript+module` part per module path (relative ES-module
+   imports resolve inside the uploaded module set). `keep_bindings: ["secret_text"]`
+   preserves the existing FINDINGS_TOKEN/HOST_TOKEN secrets; secret values are never
+   in the manifest, request or receipt. The adapter uses `CLOUDFLARE_ACCOUNT_ID` /
+   `CLOUDFLARE_API_TOKEN` Host-side refs only.
+4. Before/after evidence records the manifest sha256, module hashes/bindings
+   allowlist checks and the Cloudflare upload response (script id/etag); the previous
+   Worker version stays available for an owner-approved rollback redeploy.
+   Requires no `nodejs_compat` flag (the Worker uses pure-JS SHA-256).
+
+Deployment of this binding/routes requires the owner-approved `deploy_worker`
+request (not applied yet); after deploy: `GET /health`, then one owner-approved
+`bi.ingest` and `sync_templates` Host request against the live BI D1.
+
+### Status normalization map (reviewers)
+
+The W7 staging envelopes use status labels that are not all in the live DB CHECK
+enums. Ingestion maps deterministically; nothing becomes `verified`, and original
+values are preserved where a column exists:
+
+| Envelope field / value | Stored as | Preserved / evidence | Why |
+|---|---|---|---|
+| `sourceDocuments[].access_status` `readable-local` | `open` | original in `source_documents.access_note` (`original access_status: readable-local`) | DB CHECK only allows open/blocked/licensed/unknown |
+| `sourceDocuments[].access_status` `partial-paywalled/index+Crossref-metadata-only` | `blocked` | original in `access_note` | paywalled/partial access is not open |
+| `evidence[].evidence_status` `unverified`, `partial` | `observed` | aggregate counts in `ingestion_runs.notes.normalizations.evidenceStatus` (no per-row column) | DB CHECK lacks unverified/partial; `observed` never means verified |
+| `evidence[].evidence_status` `verified` | **rejected (422)** | — | ingestion never writes verified evidence/relationships |
+| `verticalExamples[].evidence_status` `proposal` | stored verbatim in `vertical_examples.example_json.evidence_status`; row `status = active` | `example_json` also keeps `source_item_id`, `source_refs`, `note` | example rows have no evidence_status column; proposal status is not lost |
+| `rules[].status` `candidate_unverified` | `draft` | original evidence status/weights/notes remain in the staged rule node versions; `rules.rationale = notes`, `rules.owner = joined owner_refs`, `rules.title` = rule node label (≤200 chars) | rules CHECK allows only draft/active/retired; candidates stay draft |
+| `rules[].evidence_status` / `weights` | not columns in `rules` | carried in the graph node versions (e.g. `evidence_status_extraction`, `weights`) and `rx` edges; `weights` is null in the W7 fixture | preserve without inventing a rules column |
+| `ruleSources[].source_document_id = source:owner-directive` | placeholder `source_documents` row `source:owner-directive` (`source_kind=owner_statement`, `access_status=unknown`, `metadata_source=bi-ingest:rule_sources_placeholder`) | counted in receipt as `syntheticSourceDocuments: 1`; envelope `sourceDocuments` stays 9 | `rule_sources.source_document_id` is a FK and the owner directive is not one of the 9 extracted documents |
+| `ruleOwnerRefs` | `rules.owner` comma-joined (rule 20: both refs) | `ruleOwnerRefs` count in receipt; no dedicated table | no rule_owner_refs table in the live schema |
+| `ingestionRun.status` `staged` | `ingestion_runs.status` lifecycle `started` → `completed` (or `failed`) | `counts_json` holds runtime counts (incl. syntheticSourceDocuments), `digest` = envelope run digest | run lifecycle must reflect Host execution, not staging |
+| `claims[]` extra fields (`evidence_ids`, `original_kind`, `extraction_metadata`) | not in `claims` columns | carried by the graph (claim node `node_id`, `supported_by` edges, node version `properties_json` with `original_kind`) | `claims` table is the core projection; graph keeps provenance |
+
 ## Data model
 
 Every finding is one documented rule/value with: `title`, `rule` (claim),

@@ -80,7 +80,8 @@
         "planning_assignment_create",
         "create_governed_bi_lap",
         "bi.ingest",
-        "sync_templates"
+        "sync_templates",
+        "deploy_worker"
       ]
     },
     "target": {
