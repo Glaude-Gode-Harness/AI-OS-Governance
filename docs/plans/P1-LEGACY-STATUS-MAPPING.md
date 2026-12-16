@@ -10,23 +10,28 @@ the exact original legacy status for every normalized row and in the raw chunked
 the original backlog/ready and planned/at_risk distinction stays recoverable from the archive.
 No P1 schema change is made (0025 remains as applied).
 
-| Kind | Legacy status | Count (baseline state.json sha 7cb954a7) | P1 status |
+| Kind | Legacy status | Count (fresh baseline state.json sha b62cd366, updatedAt 2026-12-16T00:12:16Z) | P1 status |
 |---|---|---:|---|
-| project | active | 15 | active |
+| project | active | 16 | active |
 | project | archived | 9 | archived |
 | task | review | 401 | review |
-| task | in_progress | 45 | in_progress |
+| task | in_progress | 47 | in_progress |
 | task | done | 20 | done |
-| task | backlog | 149 | assigned |
+| task | backlog | 150 | assigned |
 | task | ready | 36 | assigned |
-| goal | active | 127 | active |
+| goal | active | 128 | active |
 | goal | done | 4 | done |
 | goal | planned | 5 | active |
 | goal | at_risk | 1 | blocked |
 
-Mapped totals: projects 24 (15 active, 9 archived); tasks 651 (assigned **185**, in_progress 45,
-review 401, done 20); goals 137 (active **132**, blocked 1, done 4). Totals equal the legacy
-totals. Any other legacy status is refused (`unmapped legacy <kind> status: <status>`).
+Mapped totals (fresh baseline): projects 25 (16 active, 9 archived); tasks 654 (assigned **186**,
+in_progress 47, review 401, done 20); goals 138 (active **133**, blocked 1, done 4). Totals equal
+the legacy totals. Any other legacy status is refused (`unmapped legacy <kind> status: <status>`).
+
+Baseline refresh (board-plan-baseline-refresh-20261216): the old board changed during P0 staging
+(state.json sha b62cd366; P-25 created 00:12:04Z). The fresh baseline 25/654/138 supersedes
+24/651/137, and the mapping itself is unchanged (same enum mapping). The earlier finding
+board-legacy-status-mapping-20261216 keeps its accepted text/digest; this is a counts-only delta.
 
 ## Rationale
 
@@ -43,7 +48,7 @@ totals. Any other legacy status is refused (`unmapped legacy <kind> status: <sta
   `LEGACY_PROJECT_STATUS_MAP`, P1 enum lists, `mapLegacyStatus(kind, status)`,
   `mapLegacyStatusCounts(kind, counts)` (validates unknown statuses and totals).
 - `scripts/test-legacy-status.mjs` — `node --test`: contract equality, mapped values inside the
-  P1 enums, baseline counts (24/651/137; task assigned 185, goal active 132 + blocked 1),
+  P1 enums, fresh baseline counts (25/654/138; task assigned 186, goal active 133 + blocked 1),
   unknown status/count refusals.
 
 ## Migration numbering
@@ -56,7 +61,8 @@ totals. Any other legacy status is refused (`unmapped legacy <kind> status: <sta
 
 1. Archive normalized task/goal rows keep the exact original status (not the mapped one) and the
    raw state.json is archived verbatim so the mapping is auditable/lossless in the archive.
-2. Dry-run parity uses the mapped totals above and the raw counts 24/651/137 against the frozen
-   state.json digest; import is one-way and idempotent (rerun adds 0).
+2. Dry-run parity uses the mapped totals above and the raw counts 25/654/138 against the frozen
+   fresh state.json digest b62cd366 (updatedAt 2026-12-16T00:12:16Z); import is one-way and
+   idempotent (rerun adds 0).
 3. No P0 import dry-run/apply until this mapping + the P0 archive schema are accepted/reviewed and
    a host/Watchdog receipt bound to account 6ebd + database fdfa0143 exists.
