@@ -127,7 +127,9 @@ export function buildArchiveManifest({
   localStorageStatus = 'unavailable',
   renderedStatus = 'unavailable',
 }) {
-  if (!snapshotId) throw new Error('snapshotId is required')
+  if (typeof snapshotId !== 'string' || !/^bas_[A-Za-z0-9TZ._-]+$/.test(snapshotId)) {
+    throw new Error('snapshotId must start with bas_')
+  }
   if (!Number.isFinite(Date.parse(capturedAt))) throw new Error('capturedAt must be an ISO instant')
   if (!Number.isFinite(Date.parse(asOf))) throw new Error('asOf must be an ISO instant')
   requireArray(objects, 'objects')
@@ -228,8 +230,24 @@ export function buildArchivePlan(input = {}) {
   const state = typeof input.state === 'string' ? JSON.parse(input.state) : input.state
   const normalized = normalizeBoardState(state)
 
-  const local = input.localStorage ?? { status: 'unavailable', sourceRef: 'localStorage:dsh-race-team/projects-v3', metadata: { reason: 'not captured' } }
-  const rendered = input.rendered ?? { status: 'unavailable', sourceRef: 'rendered:old-board', metadata: { reason: 'not captured' } }
+  const local = input.localStorage ?? {
+    status: 'unavailable',
+    sourceRef: 'localStorage:dsh-race-team/projects-v3',
+    metadata: {
+      requestedKey: 'dsh-race-team/projects-v3',
+      searched: ['DSH desktop Local Storage leveldb', 'Chrome Local Storage leveldb', 'Edge Local Storage leveldb'],
+      found: false,
+      observedLegacyKey: 'dsh-race-team/projects-v1',
+      observedOrigin: 'http://127.0.0.1:3080',
+      substituted: false,
+      reason: 'requested v3 key absent in accessible profiles; legacy v1 not substituted without owner acceptance',
+    },
+  }
+  const rendered = input.rendered ?? {
+    status: 'unavailable',
+    sourceRef: 'rendered:old-board',
+    metadata: { status: 'unavailable', reason: 'host browser capture not available at archive time' },
+  }
   for (const [label, value] of [['localStorage', local], ['rendered', rendered]]) {
     if (!ARCHIVE_OBJECT_STATUSES.includes(value?.status)) throw new Error(`invalid ${label}.status: ${value?.status}`)
     if (value.status === 'captured' && value.raw == null) throw new Error(`captured ${label} requires raw bytes`)

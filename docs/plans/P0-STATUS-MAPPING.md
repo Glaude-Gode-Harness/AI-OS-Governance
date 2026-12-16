@@ -1,6 +1,6 @@
 # P0 old-board status mapping proposal
 
-Status: **mapping accepted by Worker 1 (commit `77677d8`); Reviewer 1 review pending before any P0 import.**
+Status: **mapping accepted by Worker 1 (commit `77677d8`) and approved by Reviewer 1 (`review-verdict-legacy-status-mapping-77677d8-20261216`); archive implementation approved (`review-verdict-p0-archive-impl-a26442b-20261216`).**
 Archive rows keep the exact original status; only the one-way import into P1 `project` / `task` / `goal` is mapped.
 
 Source: `/mnt/c/Users/jason/.dsh/project-office/state.json`, sha256 `7cb954a73dedb0837529c1218bd2cca3c4fe60242aee57360702b42ed94fbde0`, updatedAt `2026-12-15T14:05:25.260Z`.

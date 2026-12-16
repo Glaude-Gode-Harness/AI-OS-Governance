@@ -119,6 +119,12 @@ test('buildArchivePlan is deterministic and records unavailable gaps honestly', 
   assert.equal(local.bytes, null)
   const rendered = first.manifest.objects.find((object) => object.object_kind === 'rendered')
   assert.equal(rendered.status, 'unavailable')
+  const defaults = buildArchivePlan(baseInput({ localStorage: undefined, rendered: undefined }))
+  const defaultLocal = defaults.manifest.objects.find((object) => object.object_kind === 'local-storage')
+  assert.equal(defaultLocal.metadata.requestedKey, 'dsh-race-team/projects-v3')
+  assert.equal(defaultLocal.metadata.found, false)
+  assert.equal(defaultLocal.metadata.substituted, false)
+  assert.equal(defaults.manifest.objects.find((object) => object.object_kind === 'rendered').metadata.reason, 'host browser capture not available at archive time')
   assert.deepEqual(first.normalized.counts, {
     projects: 2,
     tasks: 3,
@@ -128,6 +134,10 @@ test('buildArchivePlan is deterministic and records unavailable gaps honestly', 
     goalStatus: { at_risk: 1, planned: 1 },
   })
   assert.equal(first.blobParts.filter((part) => part.object_kind === 'live-state').map((part) => part.data).join(''), encodeArchiveBlob(STATE_RAW).parts.map((part) => part.data).join(''))
+})
+
+test('buildArchivePlan refuses an invalid snapshotId prefix', () => {
+  assert.throws(() => buildArchivePlan(baseInput({ snapshotId: 'bad_20261216T010000Z' })), /snapshotId must start with bas_/)
 })
 
 test('buildArchivePlan captures localStorage when explicitly supplied', () => {
