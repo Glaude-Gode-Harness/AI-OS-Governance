@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import {
-  ASSIGNMENT_STATUS_MAP, ARTIFACT_STATUS_MAP, buildBackfill, backfillStatements,
+  ASSIGNMENT_STATUS_MAP, ARTIFACT_STATUS_MAP, buildBackfill, backfillStatements, orderDeliverables,
 } from './board-work-record.mjs'
 
 const ROOT = new URL('..', import.meta.url).pathname
@@ -163,6 +163,53 @@ test('rerun adds 0 rows and 0 extra board events', () => {
     events: db.prepare('SELECT COUNT(*) n FROM board_event').get().n,
   }
   assert.deepEqual(after, before)
+})
+
+test('regression: child-before-parent snapshot order is reordered parent-before-child and inserts pass the FK', () => {
+  const assignment = {
+    id: 'a1', role: 'lead', title: 't', brief: 'b', inputs: '[]', tasks: '[]', depends_on: '[]',
+    status: 'assigned', created_at: '2026-12-15T23:00:00.000Z', updated_at: '2026-12-15T23:00:00.000Z',
+  }
+  const artifact = (id, parent_id) => ({
+    id, assignment_id: 'a1', parent_id, kind: 'plan', author_session: 's1', title: id, body_md: `body ${id}`,
+    structured: '{}', status: 'submitted', created_at: '2026-12-15T23:00:00.000Z', updated_at: '2026-12-15T23:00:00.000Z',
+  })
+  // Snapshot order: child (10) before its parent (52), plus a grandchild first.
+  const artifacts = [artifact('child', 'parent'), artifact('grandchild', 'child'), artifact('parent', null)]
+  const ordered = orderDeliverables(artifacts.map((p) => ({ id: p.id, parent_id: p.parent_id })))
+  assert.equal(ordered.ok, true, ordered.errors.join('; '))
+  assert.deepEqual(ordered.ordered.map((d) => d.id), ['parent', 'child', 'grandchild'])
+
+  const plan = buildBackfill([assignment], artifacts, { now: '2026-12-15T23:55:00.000Z' })
+  assert.equal(plan.ok, true, plan.errors.join('; '))
+  assert.deepEqual(plan.deliverables.map((d) => d.id), ['parent', 'child', 'grandchild'])
+
+  // Apply into an in-memory DB with FK enforcement: child first would abort.
+  const db = makeDb()
+  const source = fixture()
+  seedLegacy(db, source)
+  applyStatements(db, backfillStatements(plan))
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM deliverable').get().n, 3)
+  const child = db.prepare("SELECT parent_id FROM deliverable WHERE id='child'").get()
+  assert.equal(child.parent_id, 'parent')
+})
+
+test('unmapped deliverable parent and cyclic parent references are refused', () => {
+  const assignment = {
+    id: 'a1', role: 'lead', title: 't', brief: 'b', inputs: '[]', tasks: '[]', depends_on: '[]',
+    status: 'assigned', created_at: '2026-12-15T23:00:00.000Z', updated_at: '2026-12-15T23:00:00.000Z',
+  }
+  const artifact = (id, parent_id) => ({
+    id, assignment_id: 'a1', parent_id, kind: 'plan', author_session: 's1', title: id, body_md: 'b',
+    structured: '{}', status: 'submitted', created_at: '2026-12-15T23:00:00.000Z', updated_at: '2026-12-15T23:00:00.000Z',
+  })
+  const missing = buildBackfill([assignment], [artifact('x', 'nope')])
+  assert.equal(missing.ok, false)
+  assert.ok(missing.errors.some((e) => e.includes('unmapped deliverable parent')))
+
+  const cyclic = buildBackfill([assignment], [artifact('a', 'b'), artifact('b', 'a')])
+  assert.equal(cyclic.ok, false)
+  assert.ok(cyclic.errors.some((e) => e.includes('cyclic deliverable parent reference')))
 })
 
 test('duplicate id, invalid status, unmapped deliverable and done-without-artifact are refused', () => {

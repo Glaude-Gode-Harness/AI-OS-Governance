@@ -108,6 +108,49 @@ export function mapEvidence(p, now) {
   }
 }
 
+/**
+ * Stable topological order for deliverables so every parent_id is inserted
+ * before its children (FK deliverable.parent_id -> deliverable.id). Among
+ * currently-ready rows the snapshot order is preserved, so the output is
+ * deterministic. Missing parents and cycles are validation errors.
+ */
+export function orderDeliverables(deliverables) {
+  const errors = []
+  const byId = new Map(deliverables.map((d) => [d.id, d]))
+  const index = new Map(deliverables.map((d, i) => [d.id, i]))
+  for (const d of deliverables) {
+    if (d.parent_id != null && !byId.has(d.parent_id)) {
+      errors.push(`unmapped deliverable parent: ${d.id} -> ${d.parent_id} not found`)
+    }
+  }
+  if (errors.length) return { ok: false, errors, ordered: deliverables }
+
+  const children = new Map()
+  const indegree = new Map()
+  for (const d of deliverables) {
+    indegree.set(d.id, d.parent_id != null ? 1 : 0)
+    if (d.parent_id != null) {
+      if (!children.has(d.parent_id)) children.set(d.parent_id, [])
+      children.get(d.parent_id).push(d.id)
+    }
+  }
+  const ready = deliverables.filter((d) => indegree.get(d.id) === 0).map((d) => d.id)
+  const ordered = []
+  while (ready.length) {
+    ready.sort((a, b) => index.get(a) - index.get(b))
+    const id = ready.shift()
+    ordered.push(byId.get(id))
+    for (const child of children.get(id) ?? []) {
+      indegree.set(child, indegree.get(child) - 1)
+      if (indegree.get(child) === 0) ready.push(child)
+    }
+  }
+  if (ordered.length !== deliverables.length) {
+    return { ok: false, errors: ['cyclic deliverable parent reference'], ordered }
+  }
+  return { ok: true, errors: [], ordered }
+}
+
 function countBy(rows, key) {
   const out = {}
   for (const row of rows) out[row[key]] = (out[row[key]] ?? 0) + 1
@@ -166,7 +209,10 @@ export function buildBackfill(assignments, artifacts, { now = new Date().toISOSt
     }
   }
 
-  if (errors.length) return { ok: false, errors, tasks, deliverables, evidence }
+  const ordered = orderDeliverables(deliverables)
+  if (!ordered.ok) errors.push(...ordered.errors)
+
+  if (errors.length) return { ok: false, errors, tasks, deliverables: ordered.ordered, evidence }
 
   const summary = {
     asOf: now,
@@ -178,8 +224,9 @@ export function buildBackfill(assignments, artifacts, { now = new Date().toISOSt
     evidence: evidence.length,
     taskByStatus: countBy(tasks, 'status'),
     deliverableByStatus: countBy(deliverables, 'status'),
+    deliverableOrder: 'parent-before-child',
   }
-  return { ok: true, errors: [], project: { ...LEGACY_PROJECT }, tasks, deliverables, evidence, summary }
+  return { ok: true, errors: [], project: { ...LEGACY_PROJECT }, tasks, deliverables: ordered.ordered, evidence, summary }
 }
 
 /**
