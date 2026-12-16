@@ -9,6 +9,7 @@ import { RUNBOOK_TOOLS, handleRunbookTool, handleRunbookApi } from './runbooks.m
 import { GOVERNANCE_TOOLS, handleGovernanceTool } from './governance.mjs';
 import { MEMORY_TOOLS, handleMemoryTool, handleMemoryApi, handleWatchdogApi } from './memory.mjs'
 import { createBoardApi } from './board-api.mjs'
+import { createPmApi } from './pm-api.mjs'
 import { biApi } from './bi-ingest.mjs'
 import { biReadApi, BI_READ_TOOLS, handleBiReadTool } from './bi-read.mjs'
 import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRoutingTool } from './approval-routing.mjs'
@@ -16,7 +17,7 @@ import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRouting
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-  'access-control-allow-headers': 'authorization,content-type,x-actor,x-host-token',
+  'access-control-allow-headers': 'authorization,content-type,x-actor,x-host-token,x-owner-approval',
   'access-control-max-age': '86400',
 }
 
@@ -49,6 +50,10 @@ function hostTokenOk(request, env) {
 // P2 board REST/command endpoint: findings bearer gate (tokenOk) runs first,
 // then the board handler enforces x-host-token and uses the FINDINGS_DB binding.
 const boardApi = createBoardApi()
+// PM control plane (migration 0033): `/api/pm/*`; owner settings routes additionally
+// require `x-owner-approval: rt/owner` inside pm-api. `/api/pm/command` delegates to the
+// board command handler so the pilot structured in_progress gate is enforced identically.
+const pmApi = createPmApi({ boardApi })
 // DB-governed Watchdog approval routing (migration 0031): findings bearer gate runs first,
 // then approval-routing enforces the Host token on every route.
 const approvalRoutingApi = createApprovalRoutingApi()
@@ -368,6 +373,7 @@ async function handleApi(request, env, url) {
   if (!tokenOk(request, env)) return unauthorized()
   if (path.startsWith('/api/bi/read/')) return biReadApi(request, { ...env, DB: env.FINDINGS_DB }, url)
   if (path.startsWith('/api/bi/')) return biApi(request, { ...env, DB: env.FINDINGS_DB })
+  if (path.startsWith('/api/pm/')) return pmApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/board/')) return boardApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/approval-routing/')) return approvalRoutingApi(request, { ...env, DB: env.FINDINGS_DB })
 

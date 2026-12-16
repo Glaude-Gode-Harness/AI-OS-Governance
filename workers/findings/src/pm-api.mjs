@@ -1,0 +1,2674 @@
+/**
+ * PM control-plane API (migration 0033) — Worker fetch handler for `/api/pm/*`.
+ *
+ * Mounted in src/index.mjs before `/api/board/*`; the Worker bearer gate
+ * (Authorization: Bearer FINDINGS_TOKEN) runs first in index.mjs, then this handler
+ * enforces `x-host-token` on every route. `POST /api/pm/focus` and `POST /api/pm/velocity`
+ * additionally require `x-owner-approval: rt/owner` (the owner settings gate).
+ *
+ * D1 access uses the same adapter contract as board-api (`env.DB` = FINDINGS_DB).
+ * BI knowledge is read-only from `env.BI_DB`; when that binding is absent or a BI read
+ * fails, knowledge responses explicitly report `available: false` + `error` and
+ * `/api/pm/knowledge-link` fails closed with 503 `bi_unavailable` (never a dangling link).
+ *
+ * Routes (all JSON; camelCase; UTC ISO timestamps; JSON columns parsed to arrays/objects):
+ *   GET  /api/pm/bootstrap?projectId=            active project, projects (pilot+legacy), focus,
+ *                                                watch posture, automation, roles, planning assignments
+ *   GET  /api/pm/dashboard?projectId=&windowSeconds=
+ *                                                project, focus, goals, tasks, team, velocity
+ *                                                (setting + time-weighted observed), approvals,
+ *                                                claims (+evidence), knowledge (BI links/nodes),
+ *                                                rewards ledger, automation, watch, timeline, roles,
+ *                                                planning assignments
+ *   POST /api/pm/focus                           OWNER: upsert project focus
+ *   POST /api/pm/velocity                        OWNER: upsert velocity setting
+ *   POST /api/pm/velocity/sample                 host-only: append observed seat sample (deduped)
+ *   POST /api/pm/goal                            create or update a structured goal (id optional G-<next>)
+ *   POST /api/pm/task                            create structured task + optional auto-assign (create only)
+ *   POST /api/pm/task/assign                     reassign an existing task with CAS revision + board event
+ *   POST /api/pm/evidence                        append evidence for a task/goal (so done is legitimately reachable)
+ *   POST /api/pm/claim                           create one atomic claim (+ optional evidence refs)
+ *   POST /api/pm/claim/evidence                  append one evidence ref to an existing claim
+ *   POST /api/pm/knowledge-link                  link a governance entity to an existing BI node
+ *   GET  /api/pm/knowledge?projectId=&q=&limit=  linked nodes + optional BI node/claim search
+ *   GET  /api/pm/agents?projectId=               seats, velocity maxAgents, automation status
+ *   POST /api/pm/agent/register                  register/update a seat (session -> role/project)
+ *   POST /api/pm/agent/command                   enqueue pause/wake; sets control_state immediately
+ *   GET  /api/pm/agent/commands?status=&projectId=&limit=
+ *                                                pending/completed/failed commands for the Host
+ *   POST /api/pm/agent/command/receipt           final receipt for a pending command
+ *   POST /api/pm/agent/sync                      Host observations + optional telemetry sample
+ *   POST /api/pm/command                         structured wrapper around /api/board/command
+ *
+ * Write routes validate a strict field allowlist (unknown fields, oversized prose-only
+ * payloads, wrong types and non-ISO timestamps are rejected with 400 validation_failed);
+ * no route writes freeform prose into a board record.
+ */
+
+import { d1Adapter } from './board-api.mjs'
+
+export const PM_STAGES = Object.freeze(['idea', 'research', 'plan', 'build', 'review', 'publish', 'operate'])
+export const PM_CLAIM_TYPES = Object.freeze(['objective', 'acceptance', 'finding', 'requirement', 'constraint', 'decision'])
+export const PM_CLAIM_STATUSES = Object.freeze(['proposed', 'supported', 'verified', 'contradicted', 'retired'])
+export const PM_CONFIDENCES = Object.freeze(['low', 'medium', 'high', 'unknown'])
+export const PM_KNOWLEDGE_RELATIONS = Object.freeze(['supports', 'defines', 'targets', 'publishes', 'derived-from'])
+export const PM_LINK_ENTITY_TYPES = Object.freeze(['project', 'goal', 'task', 'claim', 'deliverable'])
+export const PM_OBSERVED_STATUSES = Object.freeze(['running', 'idle', 'offline', 'unknown'])
+export const PM_CONTROL_STATES = Object.freeze(['active', 'paused'])
+export const PM_COMMAND_TYPES = Object.freeze(['pause', 'wake'])
+export const PM_COMMAND_STATUSES = Object.freeze(['pending', 'completed', 'failed'])
+export const PM_EVIDENCE_VERIFICATIONS = Object.freeze(['unverified', 'verified', 'failed'])
+export const PM_GOAL_STATUSES = Object.freeze(['active', 'blocked', 'done', 'cancelled', 'archived'])
+
+const PILOT_PROJECT_ID = 'proj-race-team'
+const DEFAULT_WINDOW_SECONDS = 3600
+const MIN_WINDOW_SECONDS = 60
+const MAX_WINDOW_SECONDS = 86400
+const DEFAULT_SAMPLE_INTERVAL_SECONDS = 30
+const MAX_LIMIT = 500
+const MAX_BODY_BYTES = 32 * 1024
+const MAX_JSON_FIELD_BYTES = 8 * 1024
+const RECENT_PLANNING_MS = 7 * 24 * 60 * 60 * 1000
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
+const DIGEST_PATTERN = /^[0-9a-f]{64}$/
+const TIMESTAMP_ZONE = /(Z|[+-]\d{2}:\d{2})$/
+
+const json = (status, body) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json; charset=utf-8' },
+})
+
+const fail = (status, error, extra = {}) => json(status, { ok: false, error, ...extra })
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
+const nonEmpty = (value, max = 400) => typeof value === 'string' && value.trim().length > 0 && value.length <= max
+const singleLine = (value, max) => nonEmpty(value, max) && !/[\r\n]/.test(value)
+const multiLine = (value, max) => nonEmpty(value, max)
+
+function parseJson(raw, fallback) {
+  if (raw === null || raw === undefined || raw === '') return fallback
+  try { return JSON.parse(raw) } catch { return fallback }
+}
+
+function randomKey(prefix) {
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
+}
+
+function effectiveStatus(row) {
+  return row.control_state === 'paused' ? 'paused' : row.observed_status
+}
+
+/** Validate a strict allowlisted JSON object; returns unknown-field + required errors. */
+function checkKeys(body, { required = [], allowed = [] } = {}) {
+  const errors = []
+  if (!isPlainObject(body)) return { errors: ['body must be a JSON object'] }
+  for (const key of Object.keys(body)) if (!allowed.includes(key)) errors.push(`unknown field: ${key}`)
+  for (const key of required) if (body[key] === undefined) errors.push(`${key} is required`)
+  return { errors }
+}
+
+/** Validate an ISO-8601 timestamp with an explicit zone and normalise it to UTC ISO. */
+function isoOrNull(value, field, errors) {
+  if (typeof value !== 'string' || !TIMESTAMP_ZONE.test(value.trim())) {
+    errors.push(`${field} must be an ISO-8601 timestamp with timezone (UTC Z)`)
+    return null
+  }
+  const ms = Date.parse(value)
+  if (!Number.isFinite(ms)) {
+    errors.push(`${field} is not a valid timestamp`)
+    return null
+  }
+  return new Date(ms).toISOString()
+}
+
+function stringArrayOrNull(value, field, errors, { maxItems = 20, maxLength = 300, single = true } = {}) {
+  if (!Array.isArray(value)) {
+    errors.push(`${field} must be an array of non-empty strings`)
+    return null
+  }
+  if (value.length > maxItems) {
+    errors.push(`${field} accepts at most ${maxItems} items`)
+    return null
+  }
+  const out = []
+  let ok = true
+  value.forEach((item, index) => {
+    const valid = single ? singleLine(item, maxLength) : multiLine(item, maxLength)
+    if (!valid) {
+      errors.push(`${field}[${index}] must be a non-empty ${single ? 'single-line ' : ''}string of at most ${maxLength} characters`)
+      ok = false
+      return
+    }
+    out.push(item.trim())
+  })
+  return ok ? out : null
+}
+
+function refsOrNull(value, field, errors, { maxItems = 30, maxLength = 200 } = {}) {
+  if (value === undefined) return undefined
+  return stringArrayOrNull(value, field, errors, { maxItems, maxLength, single: true })
+}
+
+// Claims are atomic statements: no headings/bullets/bold/code/links/tables.
+const MARKDOWN_PATTERN = /^(#{1,6}\s|>\s|[-*+]\s|\d+\.\s)|```|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\[[^\]]+\]\([^)]+\)|^\|.*\|/
+function looksLikeMarkdown(text) {
+  return MARKDOWN_PATTERN.test(text)
+}
+
+// Structured success criteria: [{ criterion, evidenceKind }].
+function criteriaOrNull(value, field, errors, { maxItems = 20 } = {}) {
+  if (!Array.isArray(value)) { errors.push(`${field} must be an array of { criterion, evidenceKind } objects`); return null }
+  if (value.length > maxItems) { errors.push(`${field} accepts at most ${maxItems} items`); return null }
+  const out = []
+  let allOk = true
+  value.forEach((item, index) => {
+    const prefix = `${field}[${index}]`
+    let itemOk = true
+    if (!isPlainObject(item)) { errors.push(`${prefix} must be an object { criterion, evidenceKind }`); allOk = false; return }
+    for (const key of Object.keys(item)) if (!['criterion', 'evidenceKind'].includes(key)) { errors.push(`unknown field: ${prefix}.${key}`); itemOk = false }
+    if (!singleLine(item.criterion, 300)) { errors.push(`${prefix}.criterion must be a single-line string of at most 300 characters`); itemOk = false }
+    if (!singleLine(item.evidenceKind, 60)) { errors.push(`${prefix}.evidenceKind must be a single-line string of at most 60 characters`); itemOk = false }
+    if (itemOk) out.push({ criterion: item.criterion.trim(), evidenceKind: item.evidenceKind.trim() })
+    else allOk = false
+  })
+  return allOk ? out : null
+}
+
+// Structured acceptance criteria: [{ criterion, evidenceKind, verifier? }].
+function acceptanceOrNull(value, field, errors, { maxItems = 20 } = {}) {
+  if (!Array.isArray(value) || value.length === 0) { errors.push(`${field} must be a non-empty array of { criterion, evidenceKind, verifier? } objects`); return null }
+  if (value.length > maxItems) { errors.push(`${field} accepts at most ${maxItems} items`); return null }
+  const out = []
+  let allOk = true
+  value.forEach((item, index) => {
+    const prefix = `${field}[${index}]`
+    let itemOk = true
+    if (!isPlainObject(item)) { errors.push(`${prefix} must be an object { criterion, evidenceKind, verifier? }`); allOk = false; return }
+    for (const key of Object.keys(item)) if (!['criterion', 'evidenceKind', 'verifier'].includes(key)) { errors.push(`unknown field: ${prefix}.${key}`); itemOk = false }
+    if (!singleLine(item.criterion, 300)) { errors.push(`${prefix}.criterion must be a single-line string of at most 300 characters`); itemOk = false }
+    if (!singleLine(item.evidenceKind, 60)) { errors.push(`${prefix}.evidenceKind must be a single-line string of at most 60 characters`); itemOk = false }
+    if (item.verifier !== undefined && item.verifier !== null && !singleLine(item.verifier, 120)) { errors.push(`${prefix}.verifier must be a single-line string of at most 120 characters`); itemOk = false }
+    if (itemOk) {
+      const entry = { criterion: item.criterion.trim(), evidenceKind: item.evidenceKind.trim() }
+      if (typeof item.verifier === 'string' && item.verifier.trim()) entry.verifier = item.verifier.trim()
+      out.push(entry)
+    } else allOk = false
+  })
+  return allOk ? out : null
+}
+
+// SQLite/D1 unique-constraint race (used by collision-safe auto ids).
+function isConstraintError(error) {
+  return /UNIQUE|PRIMARY KEY/i.test(String(error?.message ?? error))
+}
+
+function limitParam(url, fallback = 100, max = MAX_LIMIT) {
+  const raw = url.searchParams.get('limit')
+  if (raw === null || raw === '') return { value: fallback }
+  if (!/^\d+$/.test(raw)) return { error: 'limit must be an integer' }
+  const n = Number(raw)
+  if (n < 1 || n > max) return { error: `limit must be between 1 and ${max}` }
+  return { value: n }
+}
+
+function windowParam(url) {
+  const raw = url.searchParams.get('windowSeconds')
+  if (raw === null || raw === '') return { value: DEFAULT_WINDOW_SECONDS }
+  if (!/^\d+$/.test(raw)) return { error: `windowSeconds must be an integer between ${MIN_WINDOW_SECONDS} and ${MAX_WINDOW_SECONDS}` }
+  const n = Number(raw)
+  if (n < MIN_WINDOW_SECONDS || n > MAX_WINDOW_SECONDS) return { error: `windowSeconds must be an integer between ${MIN_WINDOW_SECONDS} and ${MAX_WINDOW_SECONDS}` }
+  return { value: n }
+}
+
+async function nextId(db, table, prefix) {
+  // table is always a hard-coded caller literal; ids are numeric-suffixed <prefix>-<n>.
+  const rows = await db.all(`SELECT id FROM ${table} WHERE id LIKE ?`, [`${prefix}-%`])
+  let max = 0
+  const pattern = new RegExp(`^${prefix}-(\\d+)$`)
+  for (const row of rows) {
+    const match = pattern.exec(String(row.id))
+    if (match) max = Math.max(max, Number(match[1]))
+  }
+  return `${prefix}-${max + 1}`
+}
+
+export function createPmApi({ now = () => new Date().toISOString(), boardApi = null } = {}) {
+  async function readConfig(db, key, fallback) {
+    const row = await db.first('SELECT value_json FROM board_automation_config WHERE key = ?', [key])
+    if (!row) return fallback
+    try { return JSON.parse(row.value_json) } catch { return fallback }
+  }
+
+  async function defaultProjectId(db) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    return typeof pilot === 'string' && pilot.trim() ? pilot : PILOT_PROJECT_ID
+  }
+
+  // PM writes are pilot-only: legacy P-* projects stay read-only/archive.
+  async function pilotOnlyError(db, projectId) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const pilotId = typeof pilot === 'string' && pilot.trim() ? pilot.trim() : PILOT_PROJECT_ID
+    if (projectId !== pilotId) return fail(409, 'pilot_project_only', { projectId, pilotProjectId: pilotId })
+    return null
+  }
+
+  // -------------------------------------------------------------------------
+  // Row mappers (snake_case D1 rows -> camelCase API objects)
+  // -------------------------------------------------------------------------
+  const projectApi = (row) => ({
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    description: row.description ?? null,
+    owner: row.owner,
+    status: row.status,
+    revision: Number(row.revision),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  })
+
+  const focusApi = (row) => ({
+    projectId: row.project_id,
+    objective: row.objective,
+    stage: row.stage,
+    activeGoalId: row.active_goal_id ?? null,
+    successCriteria: parseJson(row.success_criteria_json, []),
+    knowledgeRefs: parseJson(row.knowledge_refs_json, []),
+    setBy: row.set_by,
+    setAt: row.set_at,
+    revision: Number(row.revision),
+  })
+
+  const seatApi = (row) => ({
+    sessionId: row.session_id,
+    agentId: row.agent_id ?? null,
+    roleId: row.role_id,
+    projectId: row.project_id,
+    taskId: row.task_id ?? null,
+    currentTaskId: row.current_task_id ?? null,
+    controlState: row.control_state,
+    observedStatus: row.observed_status,
+    effectiveStatus: effectiveStatus(row),
+    pausedAt: row.paused_at ?? null,
+    pauseReason: row.pause_reason ?? null,
+    pausedBy: row.paused_by ?? null,
+    lastSeenAt: row.last_seen_at ?? null,
+    updatedAt: row.updated_at,
+    updatedBy: row.updated_by,
+    revision: Number(row.revision),
+    metadata: parseJson(row.metadata_json, {}),
+  })
+
+  const velocityApi = (row) => ({
+    projectId: row.project_id,
+    maxAgents: Number(row.max_agents),
+    targetAverageAgents: Number(row.target_average_agents),
+    targetUtilization: Number(row.target_utilization),
+    measurementWindowSeconds: Number(row.measurement_window_seconds),
+    singleThreadReason: row.single_thread_reason ?? null,
+    capacitySource: row.capacity_source,
+    setBy: row.set_by,
+    setAt: row.set_at,
+    revision: Number(row.revision),
+  })
+
+  const commandApi = (row) => ({
+    id: row.id,
+    sessionId: row.session_id,
+    projectId: row.project_id ?? null,
+    roleId: row.role_id ?? null,
+    command: row.command,
+    payload: parseJson(row.payload_json, {}),
+    status: row.status,
+    requestedBy: row.requested_by,
+    requestedAt: row.requested_at,
+    completedAt: row.completed_at ?? null,
+    result: row.result_json === null || row.result_json === undefined ? null : parseJson(row.result_json, null),
+    error: row.error ?? null,
+  })
+
+  const evidenceApi = (row) => ({
+    evidenceRef: row.evidence_ref,
+    source: row.source,
+    relation: row.relation,
+    createdAt: row.created_at,
+  })
+
+  const linkApi = (row) => ({
+    id: row.id,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    graph: row.graph,
+    nodeId: row.node_id,
+    relation: row.relation,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+  })
+
+  const evidenceRowApi = (row) => ({
+    id: row.id,
+    taskId: row.task_id ?? null,
+    goalId: row.goal_id ?? null,
+    kind: row.kind,
+    path: row.path ?? null,
+    digest: row.digest,
+    producedBy: row.produced_by,
+    producedAt: row.produced_at,
+    verification: row.verification,
+    reviewerRef: row.reviewer_ref ?? null,
+    createdAt: row.created_at,
+  })
+
+  // -------------------------------------------------------------------------
+  // Loaders
+  // -------------------------------------------------------------------------
+  async function loadProject(db, projectId) {
+    const row = await db.first('SELECT * FROM project WHERE id = ?', [projectId])
+    return row ? projectApi(row) : null
+  }
+
+  async function loadFocus(db, projectId) {
+    const row = await db.first('SELECT * FROM project_focus WHERE project_id = ?', [projectId])
+    return row ? focusApi(row) : null
+  }
+
+  async function loadSeats(db, projectId) {
+    const rows = await db.all('SELECT * FROM agent_session WHERE project_id = ? ORDER BY role_id, session_id', [projectId])
+    return rows
+  }
+
+  async function loadVelocitySetting(db, projectId) {
+    const row = await db.first('SELECT * FROM velocity_setting WHERE project_id = ?', [projectId])
+    return row ? velocityApi(row) : null
+  }
+
+  async function loadRoles(db) {
+    try {
+      const rows = await db.all("SELECT id, name, version, status FROM roles WHERE status = 'active' ORDER BY id LIMIT 100")
+      return rows.map((row) => ({ id: row.id, name: row.name, version: row.version, status: row.status }))
+    } catch {
+      return []
+    }
+  }
+
+  async function loadWatch(db) {
+    const empty = { available: false, enabled: null, mode: null, strictness: null, revision: null, updatedAt: null, updatedBy: null }
+    try {
+      const row = await db.first("SELECT values_json, revision, updated_at, updated_by FROM memory_settings WHERE scope = 'global' AND project_id = 'race-team'")
+      if (!row) return { ...empty, reason: 'memory_settings.watchdog not found' }
+      const values = parseJson(row.values_json, {})
+      const watchdog = values && typeof values === 'object' ? values.watchdog : null
+      if (!watchdog || typeof watchdog !== 'object') {
+        return { ...empty, reason: 'watchdog setting absent', revision: Number(row.revision), updatedAt: row.updated_at, updatedBy: row.updated_by }
+      }
+      return {
+        available: true,
+        enabled: watchdog.enabled === true,
+        mode: typeof watchdog.mode === 'string' ? watchdog.mode : null,
+        strictness: typeof watchdog.strictness === 'string' ? watchdog.strictness : null,
+        revision: Number(row.revision),
+        updatedAt: row.updated_at,
+        updatedBy: row.updated_by,
+      }
+    } catch {
+      return { ...empty, reason: 'memory_settings table unavailable' }
+    }
+  }
+
+  async function loadAutomation(db) {
+    const rows = await db.all('SELECT key, value_json FROM board_automation_config ORDER BY key')
+    const config = {}
+    for (const row of rows) config[row.key] = parseJson(row.value_json, row.value_json)
+    const enabled = config.enabled === 1 || config.enabled === true || config.enabled === '1'
+    const pilotProjectId = typeof config.pilot_project_id === 'string' ? config.pilot_project_id : null
+    const autoDispatchSince = config.auto_dispatch_since ?? null
+    const autoDispatchPlanningSince = config.auto_dispatch_planning_since ?? null
+    let sampleIntervalSeconds = DEFAULT_SAMPLE_INTERVAL_SECONDS
+    const rawInterval = config.velocity_sample_interval_seconds
+    if (Number.isInteger(rawInterval) && rawInterval >= 5 && rawInterval <= 3600) sampleIntervalSeconds = rawInterval
+    const cursorRow = await db.first('SELECT consumer, last_event_seq, leased_until, updated_at FROM board_automation_cursor ORDER BY consumer LIMIT 1')
+    const lastEventRow = await db.first('SELECT seq, entity_type, entity_id, event_type, at FROM board_event ORDER BY seq DESC LIMIT 1')
+    const pendingRow = await db.first("SELECT COUNT(*) AS n FROM board_notification WHERE status = 'pending'")
+    return {
+      status: enabled ? 'enabled' : 'disabled',
+      enabled,
+      pilotProjectId,
+      autoDispatchSince,
+      autoDispatchPlanningSince,
+      sampleIntervalSeconds,
+      config,
+      lastEventSeq: lastEventRow ? Number(lastEventRow.seq) : null,
+      lastEvent: lastEventRow
+        ? { seq: Number(lastEventRow.seq), entityType: lastEventRow.entity_type, entityId: lastEventRow.entity_id, eventType: lastEventRow.event_type, at: lastEventRow.at }
+        : null,
+      cursor: cursorRow
+        ? { consumer: cursorRow.consumer, lastEventSeq: Number(cursorRow.last_event_seq), leasedUntil: cursorRow.leased_until ?? null, updatedAt: cursorRow.updated_at }
+        : null,
+      pendingNotifications: Number(pendingRow?.n ?? 0),
+    }
+  }
+
+  async function loadPlanning(db, seats, nowIso) {
+    const cutoff = new Date(Date.parse(nowIso) - RECENT_PLANNING_MS).toISOString()
+    const rows = await db.all(
+      `SELECT * FROM planning_assignments
+       WHERE status IN ('assigned','in_progress') OR updated_at >= ?
+       ORDER BY CASE WHEN status IN ('assigned','in_progress') THEN 0 ELSE 1 END, updated_at DESC, id
+       LIMIT 100`,
+      [cutoff],
+    )
+    const openRow = await db.first("SELECT COUNT(*) AS n FROM planning_assignments WHERE status IN ('assigned','in_progress')")
+    const items = rows.map((row) => {
+      const owner = row.owner_session ?? null
+      const seat = owner ? seats.get(owner) : null
+      let acceptance = null
+      if (typeof row.acceptance === 'string' && row.acceptance.trim()) acceptance = parseJson(row.acceptance, row.acceptance.trim())
+      return {
+        id: row.id,
+        role: row.role,
+        roleId: row.role_id ?? null,
+        roleVersion: row.role_version ?? null,
+        title: row.title,
+        brief: row.brief ?? null,
+        goal: row.goal ?? null,
+        tasks: parseJson(row.tasks, []),
+        acceptance,
+        inputs: parseJson(row.inputs, []),
+        ownerSession: owner,
+        ownerStatus: owner ? (seat ? effectiveStatus(seat) : 'unknown') : null,
+        status: row.status,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        submittedAt: row.submitted_at ?? null,
+      }
+    })
+    return { items, openCount: Number(openRow?.n ?? 0) }
+  }
+
+  function taskApi(row, seats, stats = null) {
+    const owner = row.owner_session ?? null
+    const seat = owner ? seats.get(owner) : null
+    const verifiedEvidenceCount = stats?.verifiedEvidenceCount ?? 0
+    const gateApproveCount = stats?.gateApproveCount ?? 0
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      goalId: row.goal_id ?? null,
+      stageId: row.stage_id ?? null,
+      title: row.title,
+      role: row.role,
+      roleId: row.role_id ?? null,
+      goalText: row.goal_text ?? null,
+      brief: row.brief ?? '',
+      ownerSession: owner,
+      ownerStatus: owner ? (seat ? effectiveStatus(seat) : 'unknown') : null,
+      status: row.status,
+      dueAt: row.due_at ?? null,
+      startedAt: row.started_at ?? null,
+      submittedAt: row.submitted_at ?? null,
+      doneAt: row.done_at ?? null,
+      acceptance: parseJson(row.acceptance_json, []),
+      knowledgeRefs: parseJson(row.knowledge_refs_json, []),
+      evidenceCount: stats?.evidenceCount ?? 0,
+      verifiedEvidenceCount,
+      gateApproveCount,
+      // Derived validation: at least one approving gate AND at least one verified evidence row.
+      validated: Boolean(verifiedEvidenceCount > 0 && gateApproveCount > 0),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      revision: Number(row.revision),
+    }
+  }
+
+  const EMPTY_TASK_COUNTS = { open: 0, assigned: 0, inProgress: 0, review: 0, blocked: 0, done: 0, cancelled: 0, archived: 0, total: 0 }
+
+  function addTaskCount(counts, status) {
+    const key = { in_progress: 'inProgress' }[status] ?? status
+    if (key in counts) counts[key] += 1
+    if (['assigned', 'in_progress', 'blocked', 'review'].includes(status)) counts.open += 1
+    counts.total += 1
+  }
+
+  function goalApi(row, counts) {
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      title: row.title,
+      description: row.description ?? null,
+      status: row.status,
+      parentGoalId: row.parent_goal_id ?? null,
+      targetAt: row.target_at ?? null,
+      startedAt: row.started_at ?? null,
+      completedAt: row.completed_at ?? null,
+      successCriteria: parseJson(row.success_criteria_json, []),
+      taskCounts: counts ?? { ...EMPTY_TASK_COUNTS },
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      revision: Number(row.revision),
+    }
+  }
+
+  async function loadGoals(db, projectId, tasks) {
+    const rows = await db.all('SELECT * FROM goal WHERE project_id = ? ORDER BY CASE WHEN target_at IS NULL THEN 1 ELSE 0 END, target_at, id', [projectId])
+    const countsByGoal = new Map()
+    for (const task of tasks) {
+      if (!task.goalId) continue
+      if (!countsByGoal.has(task.goalId)) countsByGoal.set(task.goalId, { ...EMPTY_TASK_COUNTS })
+      addTaskCount(countsByGoal.get(task.goalId), task.status)
+    }
+    const goals = rows.map((row) => goalApi(row, countsByGoal.get(row.id) ?? { ...EMPTY_TASK_COUNTS }))
+    const byStatus = {}
+    for (const row of rows) byStatus[row.status] = (byStatus[row.status] ?? 0) + 1
+    const overdue = goals.filter((goal) => goal.targetAt && goal.targetAt < nowIsoSafe() && !['done', 'cancelled', 'archived'].includes(goal.status)).length
+    return { goals, goalCounts: { total: rows.length, byStatus, overdue } }
+  }
+
+  // `loadGoals` is called with the request's nowIso; keep a small resolver so the helper
+  // stays pure without threading a parameter through every call site.
+  let clockIso = null
+  const nowIsoSafe = () => clockIso ?? now()
+
+  async function loadEvidenceStats(db, projectId) {
+    const rows = await db.all(
+      `SELECT id, task_id, goal_id, kind, path, digest, produced_by, produced_at, verification, reviewer_ref, created_at
+       FROM evidence WHERE task_id IN (SELECT id FROM task WHERE project_id = ?) OR goal_id IN (SELECT id FROM goal WHERE project_id = ?)
+       ORDER BY created_at, id LIMIT 1000`,
+      [projectId, projectId],
+    )
+    const byTask = new Map()
+    const counts = { total: rows.length, verified: 0, unverified: 0, failed: 0 }
+    for (const row of rows) {
+      counts[row.verification] = (counts[row.verification] ?? 0) + 1
+      if (!row.task_id) continue
+      if (!byTask.has(row.task_id)) byTask.set(row.task_id, { evidenceCount: 0, verifiedEvidenceCount: 0 })
+      const stat = byTask.get(row.task_id)
+      stat.evidenceCount += 1
+      if (row.verification === 'verified') stat.verifiedEvidenceCount += 1
+    }
+    return { rows, counts, byTask }
+  }
+
+  async function loadApproveGateCounts(db, projectId) {
+    const rows = await db.all(
+      "SELECT task_id, COUNT(*) AS n FROM gate_result WHERE outcome = 'approve' AND task_id IN (SELECT id FROM task WHERE project_id = ?) GROUP BY task_id",
+      [projectId],
+    )
+    return new Map(rows.map((row) => [row.task_id, Number(row.n)]))
+  }
+
+  async function loadTaskStatMaps(db, projectId) {
+    const evidence = await loadEvidenceStats(db, projectId)
+    const approvals = await loadApproveGateCounts(db, projectId)
+    const byTask = new Map()
+    for (const [taskId, stat] of evidence.byTask) byTask.set(taskId, { ...stat, gateApproveCount: approvals.get(taskId) ?? 0 })
+    for (const [taskId, count] of approvals) {
+      if (!byTask.has(taskId)) byTask.set(taskId, { evidenceCount: 0, verifiedEvidenceCount: 0, gateApproveCount: count })
+    }
+    return { evidenceCounts: evidence.counts, byTask, evidenceRows: evidence.rows }
+  }
+
+  async function taskStatsFor(db, taskId) {
+    const evidenceRows = await db.all('SELECT verification FROM evidence WHERE task_id = ?', [taskId])
+    const gateRow = await db.first("SELECT COUNT(*) AS n FROM gate_result WHERE task_id = ? AND outcome = 'approve'", [taskId])
+    return {
+      evidenceCount: evidenceRows.length,
+      verifiedEvidenceCount: evidenceRows.filter((row) => row.verification === 'verified').length,
+      gateApproveCount: Number(gateRow?.n ?? 0),
+    }
+  }
+
+  async function loadTasks(db, projectId, seats, byTask = new Map()) {
+    const rows = await db.all('SELECT * FROM task WHERE project_id = ? ORDER BY created_at, id LIMIT 500', [projectId])
+    return rows.map((row) => taskApi(row, seats, byTask.get(row.id)))
+  }
+
+  function taskCounts(tasks) {
+    const counts = { ...EMPTY_TASK_COUNTS, overdue: 0, unassigned: 0, validated: 0 }
+    for (const task of tasks) {
+      addTaskCount(counts, task.status)
+      if (task.validated) counts.validated += 1
+      if (!task.ownerSession) counts.unassigned += 1
+      if (task.dueAt && task.dueAt < nowIsoSafe() && !['done', 'cancelled', 'archived'].includes(task.status)) counts.overdue += 1
+    }
+    return counts
+  }
+
+  async function loadApprovals(db, projectId) {
+    const rows = await db.all(
+      `SELECT ar.*, t.project_id AS task_project_id
+       FROM approval_request ar LEFT JOIN task t ON t.id = ar.task_id
+       WHERE ar.status = 'pending' AND (ar.task_id IS NULL OR t.project_id = ?)
+       ORDER BY ar.created_at, ar.id LIMIT 50`,
+      [projectId],
+    )
+    const countRow = await db.first(
+      `SELECT COUNT(*) AS n FROM approval_request ar LEFT JOIN task t ON t.id = ar.task_id
+       WHERE ar.status = 'pending' AND (ar.task_id IS NULL OR t.project_id = ?)`,
+      [projectId],
+    )
+    return {
+      pending: Number(countRow?.n ?? rows.length),
+      items: rows.map((row) => ({
+        id: row.id,
+        requestId: row.request_id,
+        taskId: row.task_id ?? null,
+        gateResultId: row.gate_result_id ?? null,
+        scope: row.scope,
+        subjectDigest: row.subject_digest,
+        requestedBy: row.requested_by,
+        requiredOutcome: row.required_outcome,
+        status: row.status,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at ?? null,
+        projectId: row.task_project_id ?? null,
+      })),
+    }
+  }
+
+  async function loadClaims(db, projectId, linkRows) {
+    const rows = await db.all('SELECT * FROM claim WHERE project_id = ? ORDER BY created_at, id LIMIT 500', [projectId])
+    const evidenceRows = rows.length
+      ? await db.all(
+        `SELECT ce.* FROM claim_evidence ce JOIN claim c ON c.id = ce.claim_id WHERE c.project_id = ? ORDER BY ce.claim_id, ce.created_at, ce.evidence_ref`,
+        [projectId],
+      )
+      : []
+    const evidenceByClaim = new Map()
+    for (const row of evidenceRows) {
+      if (!evidenceByClaim.has(row.claim_id)) evidenceByClaim.set(row.claim_id, [])
+      evidenceByClaim.get(row.claim_id).push(evidenceApi(row))
+    }
+    const refsByClaim = new Map()
+    for (const link of linkRows) {
+      if (link.entityType !== 'claim') continue
+      if (!refsByClaim.has(link.entityId)) refsByClaim.set(link.entityId, [])
+      refsByClaim.get(link.entityId).push(link.nodeId)
+    }
+    const claims = rows.map((row) => ({
+      id: row.id,
+      projectId: row.project_id,
+      goalId: row.goal_id ?? null,
+      taskId: row.task_id ?? null,
+      statement: row.statement,
+      claimType: row.claim_type,
+      status: row.status,
+      confidence: row.confidence,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+      revision: Number(row.revision),
+      evidence: evidenceByClaim.get(row.id) ?? [],
+      evidenceCount: (evidenceByClaim.get(row.id) ?? []).length,
+      knowledgeRefs: [...new Set(refsByClaim.get(row.id) ?? [])],
+    }))
+    const byStatus = {}
+    const byType = {}
+    let evidenceTotal = 0
+    for (const claim of claims) {
+      byStatus[claim.status] = (byStatus[claim.status] ?? 0) + 1
+      byType[claim.claimType] = (byType[claim.claimType] ?? 0) + 1
+      evidenceTotal += claim.evidenceCount
+    }
+    return { claims, claimCounts: { total: claims.length, byStatus, byType, evidenceTotal } }
+  }
+
+  async function loadRewards(db, projectId, validation = { validatedTaskCount: 0, doneTaskCount: 0 }) {
+    const rows = await db.all('SELECT * FROM reward_event WHERE project_id = ? ORDER BY recorded_at DESC, id LIMIT 100', [projectId])
+    const countRow = await db.first('SELECT COUNT(*) AS n FROM reward_event WHERE project_id = ?', [projectId])
+    const outcomeRows = await db.all('SELECT outcome, COUNT(*) AS n FROM reward_event WHERE project_id = ? GROUP BY outcome', [projectId])
+    const byOutcome = { validated: 0, returned: 0, blocked: 0 }
+    for (const row of outcomeRows) byOutcome[row.outcome] = Number(row.n)
+    return {
+      ledgerCount: Number(countRow?.n ?? rows.length),
+      byOutcome,
+      validatedTaskCount: validation.validatedTaskCount,
+      doneTaskCount: validation.doneTaskCount,
+      doneUnvalidatedTaskCount: Math.max(0, validation.doneTaskCount - validation.validatedTaskCount),
+      events: rows.map((row) => ({
+        id: row.id,
+        agentId: row.agent_id ?? null,
+        sessionId: row.session_id ?? null,
+        taskId: row.task_id ?? null,
+        gateResultId: row.gate_result_id ?? null,
+        outcome: row.outcome,
+        costUsd: row.cost_usd === null || row.cost_usd === undefined ? null : Number(row.cost_usd),
+        qualityScore: row.quality_score === null || row.quality_score === undefined ? null : Number(row.quality_score),
+        failureClass: row.failure_class ?? null,
+        fairnessClass: row.fairness_class ?? null,
+        runClass: row.run_class ?? null,
+        observationWindowSeconds: row.observation_window_seconds === null || row.observation_window_seconds === undefined ? null : Number(row.observation_window_seconds),
+        cohort: row.cohort,
+        basis: parseJson(row.basis_json, {}),
+        recordedBy: row.recorded_by,
+        recordedAt: row.recorded_at,
+      })),
+      design: null,
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Knowledge graph (BI_DB read-only; fails explicitly to `available: false`)
+  // -------------------------------------------------------------------------
+  async function biQuery(env, sqlText, params = []) {
+    if (!env?.BI_DB) return { ok: false, error: 'BI_DB binding not configured' }
+    try {
+      const result = await env.BI_DB.prepare(sqlText).bind(...params).all()
+      return { ok: true, rows: result?.results ?? [] }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return { ok: false, error: `BI_DB query failed: ${message.slice(0, 200)}` }
+    }
+  }
+
+  async function loadLinks(db, projectId) {
+    const rows = await db.all(
+      `SELECT * FROM knowledge_link
+       WHERE (entity_type = 'project' AND entity_id = ?)
+          OR (entity_type = 'goal' AND entity_id IN (SELECT id FROM goal WHERE project_id = ?))
+          OR (entity_type = 'task' AND entity_id IN (SELECT id FROM task WHERE project_id = ?))
+          OR (entity_type = 'claim' AND entity_id IN (SELECT id FROM claim WHERE project_id = ?))
+          OR (entity_type = 'deliverable' AND entity_id IN (SELECT d.id FROM deliverable d JOIN task t ON t.id = d.task_id WHERE t.project_id = ?))
+       ORDER BY created_at, id LIMIT 500`,
+      [projectId, projectId, projectId, projectId, projectId],
+    )
+    return rows.map(linkApi)
+  }
+
+  function likePattern(q) {
+    return `%${String(q).replace(/[\\%_]/g, '\\$&')}%`
+  }
+
+  async function loadKnowledge(env, db, projectId, { q = null, limit = 20 } = {}) {
+    const links = await loadLinks(db, projectId)
+    const nodeIds = [...new Set(links.map((link) => link.nodeId))]
+    const nodesById = new Map()
+    let biAvailable = Boolean(env?.BI_DB)
+    let biError = env?.BI_DB ? null : 'BI_DB binding not configured'
+    if (biAvailable && nodeIds.length > 0) {
+      for (let i = 0; i < nodeIds.length; i += 50) {
+        const chunk = nodeIds.slice(i, i + 50)
+        const res = await biQuery(
+          env,
+          `SELECT id, node_type, label, status, current_version FROM nodes WHERE id IN (${chunk.map(() => '?').join(',')})`,
+          chunk,
+        )
+        if (!res.ok) {
+          biAvailable = false
+          biError = res.error
+          break
+        }
+        for (const row of res.rows) nodesById.set(row.id, row)
+      }
+    }
+    const nodes = links.map((link) => {
+      const node = nodesById.get(link.nodeId)
+      return {
+        nodeId: link.nodeId,
+        label: node?.label ?? null,
+        type: node?.node_type ?? null,
+        status: node?.status ?? null,
+        currentVersion: node?.current_version === undefined || node?.current_version === null ? null : Number(node.current_version),
+        found: Boolean(node),
+        relation: link.relation,
+        entityType: link.entityType,
+        entityId: link.entityId,
+        graph: link.graph,
+      }
+    })
+    let search = null
+    if (q !== null && q !== undefined) {
+      search = { nodes: [], claims: [] }
+      if (biAvailable) {
+        const pattern = likePattern(q)
+        const nodeRes = await biQuery(
+          env,
+          "SELECT id, node_type, label, status, scope_type, scope_id, current_version FROM nodes WHERE status = 'active' AND label LIKE ? ESCAPE '\\' ORDER BY label LIMIT ?",
+          [pattern, limit],
+        )
+        if (!nodeRes.ok) {
+          biAvailable = false
+          biError = nodeRes.error
+        } else {
+          search.nodes = nodeRes.rows.map((row) => ({
+            nodeId: row.id,
+            label: row.label,
+            type: row.node_type,
+            status: row.status,
+            scopeType: row.scope_type,
+            scopeId: row.scope_id,
+            currentVersion: Number(row.current_version),
+          }))
+        }
+      }
+      if (biAvailable) {
+        const pattern = likePattern(q)
+        const claimRes = await biQuery(
+          env,
+          "SELECT id, claim_kind, title, statement, status, scope_type, scope_id, updated_at FROM claims WHERE status = 'active' AND (title LIKE ? ESCAPE '\\' OR statement LIKE ? ESCAPE '\\') ORDER BY updated_at DESC LIMIT ?",
+          [pattern, pattern, limit],
+        )
+        if (!claimRes.ok) {
+          biAvailable = false
+          biError = claimRes.error
+        } else {
+          search.claims = claimRes.rows.map((row) => ({
+            id: row.id,
+            claimKind: row.claim_kind,
+            title: row.title,
+            statement: row.statement,
+            status: row.status,
+            scopeType: row.scope_type,
+            scopeId: row.scope_id,
+            updatedAt: row.updated_at,
+          }))
+        }
+      }
+    }
+    return {
+      available: biAvailable,
+      error: biAvailable ? null : (biError ?? 'BI knowledge unavailable'),
+      graph: 'platform-economics-bi',
+      links,
+      nodes,
+      search,
+    }
+  }
+
+  async function noteNodeExists(env, nodeId) {
+    if (!env?.BI_DB) return { ok: false, status: 503, error: 'bi_unavailable', detail: 'BI_DB binding not configured' }
+    const res = await biQuery(env, 'SELECT id, node_type, label, status FROM nodes WHERE id = ?', [nodeId])
+    if (!res.ok) return { ok: false, status: 503, error: 'bi_unavailable', detail: res.error }
+    const row = res.rows[0]
+    if (!row) return { ok: false, status: 404, error: 'bi_node_not_found', nodeId }
+    return { ok: true, node: { nodeId: row.id, type: row.node_type, label: row.label, status: row.status } }
+  }
+
+  // -------------------------------------------------------------------------
+  // Velocity observed metric: time-weighted average over the window.
+  // Each sample holds until the next sample (or the window end / now). The
+  // interval before the first sample in the window is never extrapolated.
+  // -------------------------------------------------------------------------
+  function computeObserved(samples, setting, nowIso, windowSeconds) {
+    const maxAgents = setting ? Number(setting.maxAgents) : null
+    const target = setting ? Number(setting.targetAverageAgents) : null
+    const base = {
+      maxAgents,
+      targetAverageAgents: target,
+      targetUtilization: setting ? Number(setting.targetUtilization) : null,
+      sampleCount: samples.length,
+      windowSeconds,
+      asOf: nowIso,
+      source: samples.length ? 'velocity_sample' : 'none',
+      lastSampleAt: samples.length ? samples[samples.length - 1].sampledAt : null,
+      maxRunningAgents: samples.length ? Math.max(...samples.map((sample) => sample.runningAgents)) : null,
+    }
+    if (samples.length === 0) {
+      return { averageAgents: null, withinCap: null, withinTarget: null, coverageSeconds: 0, ...base }
+    }
+    const endMs = Date.parse(nowIso)
+    const startMs = endMs - windowSeconds * 1000
+    let covered = 0
+    let weighted = 0
+    for (let i = 0; i < samples.length; i += 1) {
+      const current = samples[i]
+      const currentMs = Date.parse(current.sampledAt)
+      const nextMs = i + 1 < samples.length ? Date.parse(samples[i + 1].sampledAt) : endMs
+      const from = Math.max(currentMs, startMs)
+      const to = Math.min(nextMs, endMs)
+      if (to > from) {
+        weighted += current.runningAgents * (to - from)
+        covered += to - from
+      }
+    }
+    let average
+    if (covered > 0) {
+      average = Math.round((weighted / covered) * 100) / 100
+    } else {
+      // A single sample at/after `now`: there is no observed interval, so report only the
+      // instantaneous sample value (never extrapolated).
+      average = Math.round(samples[samples.length - 1].runningAgents * 100) / 100
+    }
+    return {
+      averageAgents: average,
+      withinCap: maxAgents === null ? null : average <= maxAgents,
+      withinTarget: target === null ? null : average <= target,
+      coverageSeconds: Math.round(covered / 1000),
+      ...base,
+    }
+  }
+
+  async function loadSamples(db, projectId, windowSeconds, nowIso) {
+    const endMs = Date.parse(nowIso)
+    const startIso = new Date(endMs - windowSeconds * 1000).toISOString()
+    const rows = await db.all(
+      'SELECT * FROM velocity_sample WHERE project_id = ? AND sampled_at >= ? AND sampled_at <= ? ORDER BY sampled_at, id',
+      [projectId, startIso, nowIso],
+    )
+    return rows.map((row) => ({
+      id: Number(row.id),
+      sampledAt: row.sampled_at,
+      runningAgents: Number(row.running_agents),
+      seats: parseJson(row.seats_json, []),
+      source: row.source,
+      createdAt: row.created_at,
+    }))
+  }
+
+  async function insertSample(db, { projectId, runningAgents, seats, sampledAt, source, intervalSeconds, nowIso }) {
+    const latest = await db.first('SELECT sampled_at FROM velocity_sample WHERE project_id = ? ORDER BY sampled_at DESC, id DESC LIMIT 1', [projectId])
+    if (latest) {
+      const delta = Date.parse(sampledAt) - Date.parse(latest.sampled_at)
+      if (delta < intervalSeconds * 1000) {
+        return { inserted: false, deduped: true, reason: 'within_sample_interval', intervalSeconds, lastSampledAt: latest.sampled_at }
+      }
+    }
+    await db.run(
+      'INSERT INTO velocity_sample (project_id, sampled_at, running_agents, seats_json, source, created_at) VALUES (?,?,?,?,?,?)',
+      [projectId, sampledAt, runningAgents, JSON.stringify(seats ?? []), source, nowIso],
+    )
+    const row = await db.first('SELECT * FROM velocity_sample WHERE project_id = ? ORDER BY id DESC LIMIT 1', [projectId])
+    return {
+      inserted: true,
+      intervalSeconds,
+      sample: {
+        id: Number(row.id),
+        projectId: row.project_id,
+        sampledAt: row.sampled_at,
+        runningAgents: Number(row.running_agents),
+        seats: parseJson(row.seats_json, []),
+        source: row.source,
+        createdAt: row.created_at,
+      },
+    }
+  }
+
+  function validateSample(sample, errors, { allowProjectFields = false } = {}) {
+    const allowed = allowProjectFields ? ['projectId', 'runningAgents', 'seats', 'sampledAt', 'source'] : ['runningAgents', 'seats', 'sampledAt', 'source']
+    const required = ['runningAgents']
+    const keyCheck = checkKeys(sample, { required, allowed })
+    for (const message of keyCheck.errors) errors.push(`sample: ${message}`)
+    if (!isPlainObject(sample)) return null
+    let runningAgents = null
+    if (sample.runningAgents !== undefined) {
+      if (!Number.isInteger(sample.runningAgents) || sample.runningAgents < 0 || sample.runningAgents > 64) {
+        errors.push('sample.runningAgents must be an integer between 0 and 64')
+      } else {
+        runningAgents = sample.runningAgents
+      }
+    }
+    let seats = []
+    if (sample.seats !== undefined) {
+      if (!Array.isArray(sample.seats) || sample.seats.length > 50 || sample.seats.some((seat) => !isPlainObject(seat))) {
+        errors.push('sample.seats must be an array of at most 50 objects')
+      } else {
+        const serialized = JSON.stringify(sample.seats)
+        if (serialized.length > MAX_JSON_FIELD_BYTES) errors.push('sample.seats is too large')
+        else seats = sample.seats
+      }
+    }
+    let sampledAt
+    if (sample.sampledAt !== undefined) {
+      sampledAt = isoOrNull(sample.sampledAt, 'sample.sampledAt', errors)
+    }
+    let source = 'host'
+    if (sample.source !== undefined) {
+      if (!singleLine(sample.source, 40)) errors.push('sample.source must be a single-line string of at most 40 characters')
+      else source = sample.source.trim()
+    }
+    return { runningAgents, seats, sampledAt, source }
+  }
+
+  // -------------------------------------------------------------------------
+  // Handlers
+  // -------------------------------------------------------------------------
+  async function handleBootstrap(request, env, db, url, nowIso) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const pilotId = typeof pilot === 'string' && pilot.trim() ? pilot.trim() : PILOT_PROJECT_ID
+    const projectId = (url.searchParams.get('projectId') || pilotId).trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const projectRows = await db.all('SELECT * FROM project ORDER BY name, id LIMIT 500')
+    const taskRows = await db.all('SELECT project_id, status, COUNT(*) AS n FROM task GROUP BY project_id, status')
+    const goalRows = await db.all('SELECT project_id, status, COUNT(*) AS n FROM goal GROUP BY project_id, status')
+    const taskByProject = new Map()
+    for (const row of taskRows) {
+      if (!taskByProject.has(row.project_id)) taskByProject.set(row.project_id, {})
+      taskByProject.get(row.project_id)[row.status] = Number(row.n)
+    }
+    const goalByProject = new Map()
+    for (const row of goalRows) {
+      if (!goalByProject.has(row.project_id)) goalByProject.set(row.project_id, {})
+      goalByProject.get(row.project_id)[row.status] = Number(row.n)
+    }
+    const items = projectRows.map((row) => {
+      const taskStatuses = taskByProject.get(row.id) ?? {}
+      const goalStatuses = goalByProject.get(row.id) ?? {}
+      const tasks = Object.values(taskStatuses).reduce((sum, n) => sum + n, 0)
+      const goals = Object.values(goalStatuses).reduce((sum, n) => sum + n, 0)
+      const openTasks = ['assigned', 'in_progress', 'blocked', 'review'].reduce((sum, status) => sum + (taskStatuses[status] ?? 0), 0)
+      const isPilot = row.id === pilotId
+      return {
+        id: row.id,
+        name: row.name,
+        slug: row.slug,
+        description: row.description ?? null,
+        owner: row.owner,
+        status: row.status,
+        revision: Number(row.revision),
+        isPilot,
+        isLegacy: !isPilot,
+        counts: {
+          goals,
+          tasks,
+          openTasks,
+          assigned: taskStatuses.assigned ?? 0,
+          inProgress: taskStatuses.in_progress ?? 0,
+          review: taskStatuses.review ?? 0,
+          blocked: taskStatuses.blocked ?? 0,
+          done: taskStatuses.done ?? 0,
+          cancelled: taskStatuses.cancelled ?? 0,
+          archived: taskStatuses.archived ?? 0,
+        },
+        goalCount: goals,
+        taskCount: tasks,
+        openTaskCount: openTasks,
+      }
+    })
+    items.sort((a, b) => (a.isPilot === b.isPilot
+      ? (a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      : (a.isPilot ? -1 : 1)))
+    const seats = await loadSeats(db, projectId)
+    const seatMap = new Map(seats.map((row) => [row.session_id, row]))
+    const planning = await loadPlanning(db, seatMap, nowIso)
+    return json(200, {
+      ok: true,
+      asOf: nowIso,
+      projectId,
+      activeProjectId: projectId,
+      activeProject: project,
+      pilotProjectId: pilotId,
+      legacyProjectCount: items.filter((item) => item.isLegacy).length,
+      projects: items,
+      focus: await loadFocus(db, projectId),
+      watch: await loadWatch(db),
+      automation: await loadAutomation(db),
+      roles: await loadRoles(db),
+      planningAssignments: planning.items,
+      openAssignmentCount: planning.openCount,
+      definitions: {
+        stages: [...PM_STAGES],
+        stagesLine: [...PM_STAGES],
+        claimTypes: [...PM_CLAIM_TYPES],
+        claimStatuses: [...PM_CLAIM_STATUSES],
+        confidences: [...PM_CONFIDENCES],
+        knowledgeRelations: [...PM_KNOWLEDGE_RELATIONS],
+        linkEntityTypes: [...PM_LINK_ENTITY_TYPES],
+        goalStatuses: [...PM_GOAL_STATUSES],
+        observedStatuses: [...PM_OBSERVED_STATUSES],
+        commandTypes: [...PM_COMMAND_TYPES],
+      },
+    })
+  }
+
+  async function handleDashboard(request, env, db, url, nowIso) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (url.searchParams.get('projectId') || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID).trim()
+    const window = windowParam(url)
+    if (window.error) return fail(400, 'validation_failed', { errors: [window.error] })
+    const windowSeconds = window.value
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    clockIso = nowIso
+
+    const focus = await loadFocus(db, projectId)
+    const seatRows = await loadSeats(db, projectId)
+    const seats = new Map(seatRows.map((row) => [row.session_id, row]))
+    const team = seatRows.map(seatApi)
+    const teamCounts = { total: team.length, active: 0, paused: 0, running: 0, idle: 0, offline: 0, unknown: 0, effective: {} }
+    for (const seat of team) {
+      if (seat.controlState === 'active') teamCounts.active += 1
+      else teamCounts.paused += 1
+      teamCounts[seat.observedStatus] = (teamCounts[seat.observedStatus] ?? 0) + 1
+      teamCounts.effective[seat.effectiveStatus] = (teamCounts.effective[seat.effectiveStatus] ?? 0) + 1
+    }
+    const statMaps = await loadTaskStatMaps(db, projectId)
+    const tasks = await loadTasks(db, projectId, seats, statMaps.byTask)
+    const { goals, goalCounts } = await loadGoals(db, projectId, tasks)
+    const setting = await loadVelocitySetting(db, projectId)
+    const samples = await loadSamples(db, projectId, windowSeconds, nowIso)
+    const observed = computeObserved(samples, setting, nowIso, windowSeconds)
+    const links = await loadLinks(db, projectId)
+    const knowledgeRaw = await loadKnowledge(env, db, projectId, {})
+    const { claims, claimCounts } = await loadClaims(db, projectId, links)
+    const approvals = await loadApprovals(db, projectId)
+    const validatedTaskCount = tasks.filter((task) => task.validated).length
+    const doneTaskCount = tasks.filter((task) => task.status === 'done').length
+    const rewards = await loadRewards(db, projectId, { validatedTaskCount, doneTaskCount })
+    const automation = await loadAutomation(db)
+    const watch = await loadWatch(db)
+    const roles = await loadRoles(db)
+    const planning = await loadPlanning(db, seats, nowIso)
+
+    const overdueGoalIds = []
+    const goalTimeline = goals.map((goal) => {
+      const overdue = Boolean(goal.targetAt && goal.targetAt < nowIso && !['done', 'cancelled', 'archived'].includes(goal.status))
+      if (overdue) overdueGoalIds.push(goal.id)
+      return { id: goal.id, title: goal.title, targetAt: goal.targetAt, status: goal.status, overdue }
+    })
+    const overdueTaskIds = []
+    const taskTimeline = tasks.map((task) => {
+      const overdue = Boolean(task.dueAt && task.dueAt < nowIso && !['done', 'cancelled', 'archived'].includes(task.status))
+      if (overdue) overdueTaskIds.push(task.id)
+      return { id: task.id, title: task.title, dueAt: task.dueAt, status: task.status, ownerSession: task.ownerSession, overdue }
+    })
+
+    return json(200, {
+      ok: true,
+      asOf: nowIso,
+      projectId,
+      windowSeconds,
+      project,
+      focus,
+      goals,
+      goalCounts,
+      tasks,
+      taskCounts: taskCounts(tasks),
+      evidenceCounts: statMaps.evidenceCounts,
+      team,
+      teamCounts,
+      velocity: { setting, observed },
+      approvals,
+      claims,
+      claimCounts,
+      knowledge: {
+        available: knowledgeRaw.available,
+        error: knowledgeRaw.error,
+        graph: knowledgeRaw.graph,
+        links: knowledgeRaw.links,
+        nodes: knowledgeRaw.nodes,
+        claims: [],
+      },
+      rewards,
+      automation,
+      watch,
+      timeline: {
+        asOf: nowIso,
+        overdue: { goals: overdueGoalIds.length, tasks: overdueTaskIds.length },
+        goals: goalTimeline,
+        tasks: taskTimeline,
+      },
+      roles,
+      planningAssignments: planning.items,
+      openAssignmentCount: planning.openCount,
+    })
+  }
+
+  async function handleFocus(request, env, db, url, nowIso, actor) {
+    if (request.headers.get('x-owner-approval') !== 'rt/owner') return fail(403, 'owner_approval_required')
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['projectId', 'stage', 'objective'],
+      allowed: ['projectId', 'stage', 'objective', 'activeGoalId', 'successCriteria', 'knowledgeRefs', 'setBy', 'expectedRevision'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    if (body.stage !== undefined && !PM_STAGES.includes(body.stage)) errors.push(`stage must be one of: ${PM_STAGES.join(', ')}`)
+    if (body.objective !== undefined && !multiLine(body.objective, 400)) errors.push('objective must be a non-empty string of at most 400 characters')
+    let activeGoalId
+    if (has(body, 'activeGoalId')) {
+      if (body.activeGoalId === null) activeGoalId = null
+      else if (!singleLine(body.activeGoalId, 64)) errors.push('activeGoalId must be a non-empty string of at most 64 characters or null')
+      else activeGoalId = body.activeGoalId.trim()
+    }
+    let successCriteria
+    if (body.successCriteria !== undefined) successCriteria = criteriaOrNull(body.successCriteria, 'successCriteria', errors, { maxItems: 20 })
+    let knowledgeRefs
+    if (body.knowledgeRefs !== undefined) knowledgeRefs = refsOrNull(body.knowledgeRefs, 'knowledgeRefs', errors, { maxItems: 30, maxLength: 200 })
+    if (body.setBy !== undefined && !singleLine(body.setBy, 120)) errors.push('setBy must be a single-line string of at most 120 characters')
+    if (body.expectedRevision !== undefined && (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 1)) errors.push('expectedRevision must be a positive integer')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const projectId = body.projectId.trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+    const existing = await db.first('SELECT * FROM project_focus WHERE project_id = ?', [projectId])
+    if (existing && body.expectedRevision !== undefined && body.expectedRevision !== Number(existing.revision)) {
+      return fail(409, 'cas_conflict', { current: { revision: Number(existing.revision) } })
+    }
+    if (activeGoalId !== undefined && activeGoalId !== null) {
+      const goal = await db.first('SELECT id, project_id FROM goal WHERE id = ?', [activeGoalId])
+      if (!goal) return fail(404, 'goal_not_found', { goalId: activeGoalId })
+      if (goal.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`activeGoalId ${activeGoalId} does not belong to project ${projectId}`] })
+    }
+    const setBy = actor || (typeof body.setBy === 'string' && body.setBy.trim()) || 'rt/owner'
+    const nextSuccess = successCriteria ?? parseJson(existing?.success_criteria_json, [])
+    const nextRefs = knowledgeRefs ?? parseJson(existing?.knowledge_refs_json, [])
+    const nextGoal = activeGoalId !== undefined ? activeGoalId : (existing?.active_goal_id ?? null)
+    const objective = body.objective.trim()
+    const stage = body.stage
+    if (existing) {
+      await db.run(
+        `UPDATE project_focus SET objective = ?, stage = ?, active_goal_id = ?, success_criteria_json = ?, knowledge_refs_json = ?, set_by = ?, set_at = ?, revision = revision + 1
+         WHERE project_id = ?`,
+        [objective, stage, nextGoal, JSON.stringify(nextSuccess), JSON.stringify(nextRefs), setBy, nowIso, projectId],
+      )
+    } else {
+      await db.run(
+        `INSERT INTO project_focus (project_id, objective, stage, active_goal_id, success_criteria_json, knowledge_refs_json, set_by, set_at, revision)
+         VALUES (?,?,?,?,?,?,?,?,1)`,
+        [projectId, objective, stage, nextGoal, JSON.stringify(nextSuccess), JSON.stringify(nextRefs), setBy, nowIso],
+      )
+    }
+    return json(200, { ok: true, focus: await loadFocus(db, projectId), created: !existing })
+  }
+
+  async function handleVelocity(request, env, db, url, nowIso, actor) {
+    if (request.headers.get('x-owner-approval') !== 'rt/owner') return fail(403, 'owner_approval_required')
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['projectId', 'maxAgents', 'targetAverageAgents', 'targetUtilization', 'measurementWindowSeconds'],
+      allowed: ['projectId', 'maxAgents', 'targetAverageAgents', 'targetUtilization', 'measurementWindowSeconds', 'singleThreadReason', 'capacitySource', 'setBy', 'expectedRevision'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    const maxAgents = body.maxAgents
+    const targetAverage = body.targetAverageAgents
+    const targetUtilization = body.targetUtilization
+    const windowSeconds = body.measurementWindowSeconds
+    if (maxAgents !== undefined && (!Number.isInteger(maxAgents) || maxAgents < 1 || maxAgents > 16)) errors.push('maxAgents must be an integer between 1 and 16')
+    if (targetAverage !== undefined) {
+      if (typeof targetAverage !== 'number' || !Number.isFinite(targetAverage) || targetAverage < 0) errors.push('targetAverageAgents must be a number >= 0')
+      else if (Number.isInteger(maxAgents) && targetAverage > maxAgents) errors.push('targetAverageAgents must be <= maxAgents')
+    }
+    if (targetUtilization !== undefined && (typeof targetUtilization !== 'number' || !Number.isFinite(targetUtilization) || targetUtilization < 0 || targetUtilization > 1)) {
+      errors.push('targetUtilization must be a number between 0 and 1')
+    }
+    if (windowSeconds !== undefined && (!Number.isInteger(windowSeconds) || windowSeconds < 60)) errors.push('measurementWindowSeconds must be an integer >= 60')
+    let singleThreadReason
+    if (has(body, 'singleThreadReason')) {
+      if (body.singleThreadReason !== null && !multiLine(body.singleThreadReason, 300)) errors.push('singleThreadReason must be a non-empty string of at most 300 characters or null')
+      else singleThreadReason = body.singleThreadReason === null ? null : body.singleThreadReason.trim()
+    }
+    if (body.capacitySource !== undefined && !singleLine(body.capacitySource, 120)) errors.push('capacitySource must be a single-line string of at most 120 characters')
+    if (body.setBy !== undefined && !singleLine(body.setBy, 120)) errors.push('setBy must be a single-line string of at most 120 characters')
+    if (body.expectedRevision !== undefined && (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 1)) errors.push('expectedRevision must be a positive integer')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const projectId = body.projectId.trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+    const existing = await db.first('SELECT * FROM velocity_setting WHERE project_id = ?', [projectId])
+    if (existing && body.expectedRevision !== undefined && body.expectedRevision !== Number(existing.revision)) {
+      return fail(409, 'cas_conflict', { current: { revision: Number(existing.revision) } })
+    }
+    const capacitySource = body.capacitySource ? body.capacitySource.trim() : (existing?.capacity_source ?? 'owner')
+    const reason = singleThreadReason !== undefined ? singleThreadReason : (existing?.single_thread_reason ?? null)
+    const setBy = actor || (typeof body.setBy === 'string' && body.setBy.trim()) || 'rt/owner'
+    if (existing) {
+      await db.run(
+        `UPDATE velocity_setting SET max_agents = ?, target_average_agents = ?, target_utilization = ?, measurement_window_seconds = ?, single_thread_reason = ?, capacity_source = ?, set_by = ?, set_at = ?, revision = revision + 1
+         WHERE project_id = ?`,
+        [maxAgents, targetAverage, targetUtilization, windowSeconds, reason, capacitySource, setBy, nowIso, projectId],
+      )
+    } else {
+      await db.run(
+        `INSERT INTO velocity_setting (project_id, max_agents, target_average_agents, target_utilization, measurement_window_seconds, single_thread_reason, capacity_source, set_by, set_at, revision)
+         VALUES (?,?,?,?,?,?,?,?,?,1)`,
+        [projectId, maxAgents, targetAverage, targetUtilization, windowSeconds, reason, capacitySource, setBy, nowIso],
+      )
+    }
+    return json(200, { ok: true, velocity: await loadVelocitySetting(db, projectId), created: !existing })
+  }
+
+  async function handleGoal(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['projectId'],
+      allowed: ['id', 'projectId', 'title', 'targetAt', 'description', 'status', 'successCriteria', 'parentGoalId', 'expectedRevision'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    let id
+    if (body.id !== undefined) {
+      if (!singleLine(body.id, 64) || !ID_PATTERN.test(body.id.trim())) errors.push('id must be 1-64 characters of letters, digits, . _ : -')
+      else id = body.id.trim()
+    }
+    if (body.title !== undefined && !singleLine(body.title, 200)) errors.push('title must be a single-line string of at most 200 characters')
+    let description
+    if (has(body, 'description')) {
+      if (body.description !== null && !multiLine(body.description, 1000)) errors.push('description must be a string of at most 1000 characters or null')
+      else description = body.description === null ? null : body.description.trim()
+    }
+    if (body.status !== undefined && !PM_GOAL_STATUSES.includes(body.status)) errors.push(`status must be one of: ${PM_GOAL_STATUSES.join(', ')}`)
+    if (body.expectedRevision !== undefined && (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 1)) errors.push('expectedRevision must be a positive integer')
+    let targetAt
+    if (body.targetAt !== undefined) targetAt = isoOrNull(body.targetAt, 'targetAt', errors)
+    let successCriteria
+    if (body.successCriteria !== undefined) successCriteria = criteriaOrNull(body.successCriteria, 'successCriteria', errors, { maxItems: 20 })
+    let parentGoalId
+    if (has(body, 'parentGoalId')) {
+      if (body.parentGoalId === null) parentGoalId = null
+      else if (!singleLine(body.parentGoalId, 64)) errors.push('parentGoalId must be a non-empty string of at most 64 characters or null')
+      else parentGoalId = body.parentGoalId.trim()
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const projectId = body.projectId.trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+    const existing = id ? await db.first('SELECT * FROM goal WHERE id = ?', [id]) : null
+    if (existing && existing.project_id !== projectId) {
+      return fail(400, 'validation_failed', { errors: [`goal ${id} belongs to project ${existing.project_id}, not ${projectId}`] })
+    }
+    if (existing) {
+      if (body.expectedRevision === undefined) return fail(400, 'validation_failed', { errors: ['expectedRevision is required when updating an existing goal'] })
+      if (body.expectedRevision !== Number(existing.revision)) return fail(409, 'cas_conflict', { current: { revision: Number(existing.revision) } })
+    } else {
+      const missing = []
+      if (body.title === undefined) missing.push('title is required when creating a goal')
+      if (body.targetAt === undefined) missing.push('targetAt is required when creating a goal')
+      if (missing.length > 0) return fail(400, 'validation_failed', { errors: missing })
+    }
+    const title = body.title !== undefined ? body.title.trim() : existing.title
+    const nextDescription = description !== undefined ? description : (existing?.description ?? null)
+    const status = body.status !== undefined ? body.status : (existing?.status ?? 'active')
+    const nextTargetAt = targetAt !== undefined ? targetAt : (existing?.target_at ?? null)
+    if (!nextTargetAt) return fail(400, 'validation_failed', { errors: ['targetAt is required'] })
+    const nextCriteria = successCriteria !== undefined ? successCriteria : parseJson(existing?.success_criteria_json, [])
+    const nextParent = parentGoalId !== undefined ? parentGoalId : (existing?.parent_goal_id ?? null)
+    if (nextParent !== null) {
+      if (id && nextParent === id) return fail(400, 'validation_failed', { errors: ['parentGoalId must not be the goal itself'] })
+      const parent = await db.first('SELECT id, project_id FROM goal WHERE id = ?', [nextParent])
+      if (!parent) return fail(404, 'goal_not_found', { goalId: nextParent })
+      if (parent.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`parentGoalId ${nextParent} does not belong to project ${projectId}`] })
+    }
+    let goalId = id ?? await nextId(db, 'goal', 'G')
+    if (existing) {
+      const startedAt = existing.started_at ?? (status === 'active' || status === 'done' || status === 'blocked' ? nowIso : null)
+      const completedAt = status === 'done' ? (existing.completed_at ?? nowIso) : null
+      const updated = await db.run(
+        `UPDATE goal SET title = ?, description = ?, status = ?, parent_goal_id = ?, target_at = ?, started_at = ?, completed_at = ?, success_criteria_json = ?, revision = revision + 1, updated_at = ?
+         WHERE id = ? AND revision = ?`,
+        [title, nextDescription, status, nextParent, nextTargetAt, startedAt, completedAt, JSON.stringify(nextCriteria), nowIso, goalId, Number(existing.revision)],
+      )
+      if (updated.changes !== 1) {
+        const current = await db.first('SELECT revision FROM goal WHERE id = ?', [goalId])
+        return fail(409, 'cas_conflict', { current: { revision: current ? Number(current.revision) : null } })
+      }
+    } else {
+      const startedAt = status === 'active' || status === 'done' || status === 'blocked' ? nowIso : null
+      const completedAt = status === 'done' ? nowIso : null
+      if (!id) {
+        // Collision-safe auto id: recompute after a concurrent insert, retry on constraint.
+        let inserted = false
+        for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
+          goalId = await nextId(db, 'goal', 'G')
+          try {
+            await db.run(
+              `INSERT INTO goal (id, project_id, parent_goal_id, title, description, status, revision, created_at, updated_at, target_at, started_at, completed_at, success_criteria_json)
+               VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?)`,
+              [goalId, projectId, nextParent, title, nextDescription, status, nowIso, nowIso, nextTargetAt, startedAt, completedAt, JSON.stringify(nextCriteria)],
+            )
+            inserted = true
+          } catch (error) {
+            if (!isConstraintError(error)) throw error
+          }
+        }
+        if (!inserted) return fail(409, 'goal_id_conflict', { projectId })
+      } else {
+        const taken = await db.first('SELECT id FROM goal WHERE id = ?', [goalId])
+        if (taken) return fail(409, 'goal_exists', { goalId })
+        await db.run(
+          `INSERT INTO goal (id, project_id, parent_goal_id, title, description, status, revision, created_at, updated_at, target_at, started_at, completed_at, success_criteria_json)
+           VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?)`,
+          [goalId, projectId, nextParent, title, nextDescription, status, nowIso, nowIso, nextTargetAt, startedAt, completedAt, JSON.stringify(nextCriteria)],
+        )
+      }
+    }
+    const row = await db.first('SELECT * FROM goal WHERE id = ?', [goalId])
+    const taskRows = await db.all('SELECT status FROM task WHERE goal_id = ?', [goalId])
+    const counts = { ...EMPTY_TASK_COUNTS }
+    for (const task of taskRows) addTaskCount(counts, task.status)
+    return json(existing ? 200 : 201, { ok: true, goal: goalApi(row, counts), created: !existing })
+  }
+
+  async function handleTask(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['projectId', 'goalId', 'title', 'role', 'goalText', 'acceptance', 'dueAt'],
+      allowed: ['id', 'projectId', 'goalId', 'title', 'role', 'roleId', 'stageId', 'goalText', 'brief', 'acceptance', 'knowledgeRefs', 'dueAt', 'ownerSession', 'autoAssign'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    if (body.goalId !== undefined && !singleLine(body.goalId, 64)) errors.push('goalId must be a non-empty string of at most 64 characters')
+    if (body.title !== undefined && !singleLine(body.title, 200)) errors.push('title must be a single-line string of at most 200 characters')
+    if (body.role !== undefined && !singleLine(body.role, 80)) errors.push('role must be a single-line string of at most 80 characters')
+    if (body.roleId !== undefined && body.roleId !== null && !singleLine(body.roleId, 80)) errors.push('roleId must be a single-line string of at most 80 characters or null')
+    if (body.goalText !== undefined && !multiLine(body.goalText, 2000)) errors.push('goalText must be a non-empty string of at most 2000 characters')
+    if (body.brief !== undefined && !multiLine(body.brief, 1000)) errors.push('brief must be a non-empty string of at most 1000 characters')
+    if (body.ownerSession !== undefined && body.ownerSession !== null && !singleLine(body.ownerSession, 120)) errors.push('ownerSession must be a single-line string of at most 120 characters or null')
+    if (body.autoAssign !== undefined && typeof body.autoAssign !== 'boolean') errors.push('autoAssign must be a boolean')
+    let id
+    if (body.id !== undefined) {
+      if (!singleLine(body.id, 64) || !ID_PATTERN.test(body.id.trim())) errors.push('id must be 1-64 characters of letters, digits, . _ : -')
+      else id = body.id.trim()
+    }
+    let acceptance
+    if (body.acceptance !== undefined) acceptance = acceptanceOrNull(body.acceptance, 'acceptance', errors, { maxItems: 20 })
+    let knowledgeRefs
+    if (body.knowledgeRefs !== undefined) knowledgeRefs = refsOrNull(body.knowledgeRefs, 'knowledgeRefs', errors, { maxItems: 30, maxLength: 200 })
+    let dueAt
+    if (body.dueAt !== undefined) dueAt = isoOrNull(body.dueAt, 'dueAt', errors)
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const projectId = body.projectId.trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+    const goal = await db.first('SELECT id, project_id FROM goal WHERE id = ?', [body.goalId.trim()])
+    if (!goal) return fail(404, 'goal_not_found', { goalId: body.goalId.trim() })
+    if (goal.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`goalId ${goal.id} does not belong to project ${projectId}`] })
+    let stageId = null
+    if (has(body, 'stageId')) {
+      if (body.stageId === null) stageId = null
+      else if (!singleLine(body.stageId, 64)) return fail(400, 'validation_failed', { errors: ['stageId must be a non-empty string of at most 64 characters or null'] })
+      else {
+        const stage = await db.first('SELECT id FROM stage WHERE id = ?', [body.stageId.trim()])
+        if (!stage) return fail(404, 'stage_not_found', { stageId: body.stageId.trim() })
+        stageId = body.stageId.trim()
+      }
+    }
+    const focus = await db.first('SELECT project_id FROM project_focus WHERE project_id = ?', [projectId])
+    if (!focus) return fail(409, 'focus_required', { projectId, hint: 'POST /api/pm/focus before creating pilot tasks' })
+
+    const role = body.role.trim()
+    const roleId = typeof body.roleId === 'string' && body.roleId.trim() ? body.roleId.trim() : null
+    const ownerProvided = typeof body.ownerSession === 'string' && body.ownerSession.trim() ? body.ownerSession.trim() : null
+    let seatRow = null
+    let ownerSession = null
+    let autoAssigned = false
+    let reason
+    if (ownerProvided) {
+      ownerSession = ownerProvided
+      seatRow = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [ownerProvided])
+      reason = 'owner_session_supplied'
+    } else if (body.autoAssign === false) {
+      reason = 'auto_assign_disabled'
+    } else {
+      const roleKeys = [...new Set([role, roleId].filter(Boolean))]
+      const placeholders = roleKeys.map(() => '?').join(',')
+      seatRow = await db.first(
+        `SELECT * FROM agent_session
+         WHERE project_id = ? AND control_state = 'active' AND role_id IN (${placeholders})
+         ORDER BY CASE WHEN last_seen_at IS NULL THEN 0 ELSE 1 END, last_seen_at ASC, session_id ASC
+         LIMIT 1`,
+        [projectId, ...roleKeys],
+      )
+      if (seatRow) {
+        ownerSession = seatRow.session_id
+        autoAssigned = true
+        reason = 'auto_assigned'
+      } else {
+        reason = 'no_matching_seat'
+      }
+    }
+    const insertTaskRow = async (rowId) => db.run(
+      `INSERT INTO task (id, project_id, goal_id, parent_task_id, stage_id, title, brief, role, role_id, role_version, inputs_json, goal_text, tasks_json, acceptance, fallback, owner_session, status, dependencies_json, revision, created_at, updated_at, submitted_at, done_at, due_at, started_at, acceptance_json, knowledge_refs_json)
+       VALUES (?,?,?,NULL,?,?,?,?,?,NULL,'[]',?,'[]',NULL,NULL,?,'assigned','[]',1,?,?,NULL,NULL,?,NULL,?,?)`,
+      [rowId, projectId, goal.id, stageId, body.title.trim(), typeof body.brief === 'string' ? body.brief.trim() : '', role, roleId, body.goalText.trim(), ownerSession, nowIso, nowIso, dueAt, JSON.stringify(acceptance), JSON.stringify(knowledgeRefs ?? [])],
+    )
+    let taskId = id ?? await nextId(db, 'task', 'T')
+    if (!id) {
+      // Collision-safe auto id: recompute after a concurrent insert, retry on constraint.
+      let inserted = false
+      for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
+        taskId = await nextId(db, 'task', 'T')
+        try { await insertTaskRow(taskId); inserted = true } catch (error) { if (!isConstraintError(error)) throw error }
+      }
+      if (!inserted) return fail(409, 'task_id_conflict', { projectId })
+    } else {
+      const taken = await db.first('SELECT id FROM task WHERE id = ?', [taskId])
+      if (taken) return fail(409, 'task_exists', { taskId })
+      await insertTaskRow(taskId)
+    }
+    const row = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
+    const seatMap = await loadSeatMap(db, projectId)
+    const stats = await taskStatsFor(db, taskId)
+    return json(201, {
+      ok: true,
+      task: taskApi(row, seatMap, stats),
+      assignment: {
+        autoAssigned,
+        ownerSession,
+        seat: seatRow ? seatApi(seatRow) : null,
+        reason,
+      },
+    })
+  }
+
+  async function loadSeatMap(db, projectId) {
+    const rows = await db.all('SELECT * FROM agent_session WHERE project_id = ? ORDER BY role_id, session_id', [projectId])
+    return new Map(rows.map((row) => [row.session_id, row]))
+  }
+
+  async function handleTaskAssign(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['taskId', 'ownerSession', 'expectedRevision'],
+      allowed: ['taskId', 'ownerSession', 'expectedRevision'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.taskId !== undefined && !singleLine(body.taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters')
+    if (body.ownerSession !== undefined && !singleLine(body.ownerSession, 120)) errors.push('ownerSession must be a single-line string of at most 120 characters')
+    if (body.expectedRevision !== undefined && (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 1)) errors.push('expectedRevision must be a positive integer')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const taskId = body.taskId.trim()
+    const ownerSession = body.ownerSession.trim()
+    const task = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
+    if (!task) return fail(404, 'task_not_found', { taskId })
+    const pilotError = await pilotOnlyError(db, task.project_id)
+    if (pilotError) return pilotError
+    if (['done', 'cancelled', 'archived'].includes(task.status)) {
+      return fail(409, 'task_terminal', { taskId, current: { status: task.status, revision: Number(task.revision) } })
+    }
+    if (Number(task.revision) !== body.expectedRevision) {
+      return fail(409, 'cas_conflict', { current: { status: task.status, revision: Number(task.revision) } })
+    }
+    const updated = await db.run(
+      'UPDATE task SET owner_session = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?',
+      [ownerSession, nowIso, taskId, body.expectedRevision],
+    )
+    if (updated.changes !== 1) {
+      const current = await db.first('SELECT status, revision FROM task WHERE id = ?', [taskId])
+      return fail(409, 'cas_conflict', { current: current ? { status: current.status, revision: Number(current.revision) } : null })
+    }
+    const eventId = `be_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
+    await db.run(
+      `INSERT INTO board_event (id, entity_type, entity_id, event_type, actor, actor_session, at, revision_before, revision_after, before_json, after_json)
+       VALUES (?, 'task', ?, 'assigned', ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        eventId,
+        taskId,
+        actor || 'pm-api',
+        ownerSession,
+        nowIso,
+        Number(task.revision),
+        Number(task.revision) + 1,
+        JSON.stringify({ owner_session: task.owner_session ?? null }),
+        JSON.stringify({ owner_session: ownerSession, project_id: task.project_id, status: task.status, role: task.role ?? null, role_id: task.role_id ?? null }),
+      ],
+    )
+    const row = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
+    const seatMap = await loadSeatMap(db, task.project_id)
+    const stats = await taskStatsFor(db, taskId)
+    return json(200, {
+      ok: true,
+      task: taskApi(row, seatMap, stats),
+      assignment: {
+        ownerSession,
+        previousOwnerSession: task.owner_session ?? null,
+        revision: Number(row.revision),
+        eventId,
+      },
+    })
+  }
+
+  async function handleEvidence(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['kind', 'digest'],
+      allowed: ['id', 'taskId', 'goalId', 'kind', 'path', 'digest', 'producedBy', 'verification', 'reviewerRef'],
+    })
+    const errors = [...keyCheck.errors]
+    let id
+    if (body.id !== undefined) {
+      if (!singleLine(body.id, 64) || !ID_PATTERN.test(body.id.trim())) errors.push('id must be 1-64 characters of letters, digits, . _ : -')
+      else id = body.id.trim()
+    }
+    const taskId = body.taskId === undefined || body.taskId === null ? null : body.taskId
+    const goalId = body.goalId === undefined || body.goalId === null ? null : body.goalId
+    if (taskId === null && goalId === null) errors.push('one of taskId or goalId is required')
+    if (taskId !== null && !singleLine(taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters')
+    if (goalId !== null && !singleLine(goalId, 64)) errors.push('goalId must be a non-empty string of at most 64 characters')
+    if (body.kind !== undefined && !singleLine(body.kind, 60)) errors.push('kind must be a single-line string of at most 60 characters')
+    let path = null
+    if (has(body, 'path') && body.path !== null) {
+      if (!singleLine(body.path, 500)) errors.push('path must be a single-line string of at most 500 characters or null')
+      else path = body.path.trim()
+    }
+    if (body.digest !== undefined && (typeof body.digest !== 'string' || !DIGEST_PATTERN.test(body.digest))) {
+      errors.push('digest must be a 64-character lowercase hex sha256')
+    }
+    let verification = 'unverified'
+    if (body.verification !== undefined) {
+      if (!PM_EVIDENCE_VERIFICATIONS.includes(body.verification)) errors.push('verification must be one of: unverified, verified, failed')
+      else verification = body.verification
+    }
+    if (body.producedBy !== undefined && !singleLine(body.producedBy, 120)) errors.push('producedBy must be a single-line string of at most 120 characters')
+    let reviewerRef = null
+    if (has(body, 'reviewerRef') && body.reviewerRef !== null) {
+      if (!singleLine(body.reviewerRef, 200)) errors.push('reviewerRef must be a single-line string of at most 200 characters or null')
+      else reviewerRef = body.reviewerRef.trim()
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    let taskRow = null
+    let goalRow = null
+    if (taskId) {
+      taskRow = await db.first('SELECT id, project_id FROM task WHERE id = ?', [taskId.trim()])
+      if (!taskRow) return fail(404, 'task_not_found', { taskId: taskId.trim() })
+    }
+    if (goalId) {
+      goalRow = await db.first('SELECT id, project_id FROM goal WHERE id = ?', [goalId.trim()])
+      if (!goalRow) return fail(404, 'goal_not_found', { goalId: goalId.trim() })
+    }
+    if (taskRow && goalRow && taskRow.project_id !== goalRow.project_id) {
+      return fail(400, 'validation_failed', { errors: [`taskId ${taskRow.id} and goalId ${goalRow.id} belong to different projects`] })
+    }
+    const evidenceProject = taskRow?.project_id ?? goalRow?.project_id
+    const pilotError = await pilotOnlyError(db, evidenceProject)
+    if (pilotError) return pilotError
+    const producedBy = (typeof body.producedBy === 'string' && body.producedBy.trim()) || actor || 'pm-api'
+    const insertEvidence = async (rowId) => db.run(
+      `INSERT INTO evidence (id, task_id, goal_id, repo_binding_id, deliverable_id, kind, path, digest, produced_by, produced_at, verification, reviewer_ref, supersedes_id, created_at)
+       VALUES (?,?,?,NULL,NULL,?,?,?,?,?,?,?,NULL,?)`,
+      [rowId, taskRow?.id ?? null, goalRow?.id ?? null, body.kind.trim(), path, body.digest, producedBy, nowIso, verification, reviewerRef, nowIso],
+    )
+    let evidenceId = id ?? randomKey('ev')
+    if (!id) {
+      let inserted = false
+      for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
+        evidenceId = randomKey('ev')
+        try { await insertEvidence(evidenceId); inserted = true } catch (error) { if (!isConstraintError(error)) throw error }
+      }
+      if (!inserted) return fail(409, 'evidence_id_conflict', {})
+    } else {
+      const taken = await db.first('SELECT id FROM evidence WHERE id = ?', [evidenceId])
+      if (taken) return fail(409, 'evidence_exists', { evidenceId })
+      await insertEvidence(evidenceId)
+    }
+    const row = await db.first('SELECT * FROM evidence WHERE id = ?', [evidenceId])
+    return json(201, { ok: true, evidence: evidenceRowApi(row) })
+  }
+
+  async function handleEvidenceGet(request, env, db, url, nowIso) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (url.searchParams.get('projectId') || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID).trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const limit = limitParam(url, 100, MAX_LIMIT)
+    if (limit.error) return fail(400, 'validation_failed', { errors: [limit.error] })
+    const taskId = url.searchParams.get('taskId')
+    let rows
+    if (taskId !== null && taskId.trim() !== '') {
+      const task = await db.first('SELECT id, project_id FROM task WHERE id = ?', [taskId.trim()])
+      if (!task) return fail(404, 'task_not_found', { taskId: taskId.trim() })
+      if (task.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`taskId ${task.id} does not belong to project ${projectId}`] })
+      rows = await db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at, id LIMIT ?', [taskId.trim(), limit.value])
+    } else {
+      rows = await db.all(
+        `SELECT * FROM evidence WHERE task_id IN (SELECT id FROM task WHERE project_id = ?) OR goal_id IN (SELECT id FROM goal WHERE project_id = ?)
+         ORDER BY created_at, id LIMIT ?`,
+        [projectId, projectId, limit.value],
+      )
+    }
+    const counts = { total: rows.length, verified: 0, unverified: 0, failed: 0 }
+    for (const row of rows) counts[row.verification] = (counts[row.verification] ?? 0) + 1
+    return json(200, { ok: true, projectId, taskId: taskId ?? null, count: rows.length, evidenceCounts: counts, items: rows.map(evidenceRowApi) })
+  }
+
+  async function handleClaim(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['projectId', 'statement', 'claimType'],
+      allowed: ['id', 'projectId', 'goalId', 'taskId', 'statement', 'claimType', 'confidence', 'status', 'createdBy', 'evidenceRefs', 'evidence'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    if (body.statement !== undefined) {
+      if (!singleLine(body.statement, 280)) errors.push('statement must be a single-line atomic statement of at most 280 characters')
+      else if (looksLikeMarkdown(body.statement)) errors.push('statement must be plain atomic text (no markdown)')
+    }
+    if (body.claimType !== undefined && !PM_CLAIM_TYPES.includes(body.claimType)) errors.push(`claimType must be one of: ${PM_CLAIM_TYPES.join(', ')}`)
+    if (body.confidence !== undefined && !PM_CONFIDENCES.includes(body.confidence)) errors.push(`confidence must be one of: ${PM_CONFIDENCES.join(', ')}`)
+    if (body.status !== undefined && !PM_CLAIM_STATUSES.includes(body.status)) errors.push(`status must be one of: ${PM_CLAIM_STATUSES.join(', ')}`)
+    if (body.createdBy !== undefined && !singleLine(body.createdBy, 120)) errors.push('createdBy must be a single-line string of at most 120 characters')
+    let id
+    if (body.id !== undefined) {
+      if (!singleLine(body.id, 64) || !ID_PATTERN.test(body.id.trim())) errors.push('id must be 1-64 characters of letters, digits, . _ : -')
+      else id = body.id.trim()
+    }
+    for (const [field, value] of [['goalId', body.goalId], ['taskId', body.taskId]]) {
+      if (value !== undefined && value !== null && !singleLine(value, 64)) errors.push(`${field} must be a non-empty string of at most 64 characters or null`)
+    }
+    const evidenceItems = []
+    if (body.evidenceRefs !== undefined) {
+      const refs = stringArrayOrNull(body.evidenceRefs, 'evidenceRefs', errors, { maxItems: 20, maxLength: 500, single: true })
+      if (refs) for (const ref of refs) evidenceItems.push({ evidenceRef: ref, source: 'governance', relation: 'supports' })
+    }
+    if (body.evidence !== undefined) {
+      if (!Array.isArray(body.evidence) || body.evidence.length > 20) {
+        errors.push('evidence must be an array of at most 20 objects')
+      } else {
+        body.evidence.forEach((item, index) => {
+          const itemErrors = []
+          if (!isPlainObject(item)) { errors.push(`evidence[${index}] must be an object`); return }
+          for (const key of Object.keys(item)) if (!['evidenceRef', 'source', 'relation'].includes(key)) itemErrors.push(`unknown field: evidence[${index}].${key}`)
+          if (!singleLine(item.evidenceRef, 500)) itemErrors.push(`evidence[${index}].evidenceRef must be a non-empty string of at most 500 characters`)
+          if (item.source !== undefined && !singleLine(item.source, 100)) itemErrors.push(`evidence[${index}].source must be a single-line string of at most 100 characters`)
+          if (item.relation !== undefined && !['supports', 'contradicts'].includes(item.relation)) itemErrors.push(`evidence[${index}].relation must be supports or contradicts`)
+          if (itemErrors.length > 0) { errors.push(...itemErrors); return }
+          evidenceItems.push({
+            evidenceRef: item.evidenceRef.trim(),
+            source: item.source === undefined ? 'governance' : item.source.trim(),
+            relation: item.relation === undefined ? 'supports' : item.relation,
+          })
+        })
+      }
+    }
+    if (errors.length === 0 && ['supported', 'verified'].includes(body.status) && !evidenceItems.some((item) => item.relation === 'supports')) {
+      errors.push(`status ${body.status} requires at least one supporting evidence ref`)
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const projectId = body.projectId.trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+    let goalId = null
+    if (body.goalId !== undefined && body.goalId !== null) {
+      const goal = await db.first('SELECT id, project_id FROM goal WHERE id = ?', [body.goalId.trim()])
+      if (!goal) return fail(404, 'goal_not_found', { goalId: body.goalId.trim() })
+      if (goal.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`goalId ${goal.id} does not belong to project ${projectId}`] })
+      goalId = goal.id
+    }
+    let taskId = null
+    if (body.taskId !== undefined && body.taskId !== null) {
+      const task = await db.first('SELECT id, project_id FROM task WHERE id = ?', [body.taskId.trim()])
+      if (!task) return fail(404, 'task_not_found', { taskId: body.taskId.trim() })
+      if (task.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`taskId ${task.id} does not belong to project ${projectId}`] })
+      taskId = task.id
+    }
+    const createdBy = (typeof body.createdBy === 'string' && body.createdBy.trim()) || actor || 'pm-api'
+    const confidence = body.confidence ?? 'unknown'
+    const status = body.status ?? 'proposed'
+    const buildStatements = (rowId) => {
+      const statements = [{
+        sql: `INSERT INTO claim (id, project_id, goal_id, task_id, statement, claim_type, status, confidence, created_by, created_at, revision)
+              VALUES (?,?,?,?,?,?,?,?,?,?,1)`,
+        params: [rowId, projectId, goalId, taskId, body.statement.trim(), body.claimType, status, confidence, createdBy, nowIso],
+      }]
+      const seen = new Set()
+      for (const item of evidenceItems) {
+        const key = `${item.evidenceRef}\u0000${item.source}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        statements.push({
+          sql: 'INSERT INTO claim_evidence (claim_id, evidence_ref, source, relation, created_at) VALUES (?,?,?,?,?)',
+          params: [rowId, item.evidenceRef, item.source, item.relation, nowIso],
+        })
+      }
+      return statements
+    }
+    let claimId = id ?? await nextId(db, 'claim', 'C')
+    if (!id) {
+      // Collision-safe auto id: recompute after a concurrent insert, retry on constraint.
+      let inserted = false
+      for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
+        claimId = await nextId(db, 'claim', 'C')
+        try { await db.batch(buildStatements(claimId)); inserted = true } catch (error) { if (!isConstraintError(error)) throw error }
+      }
+      if (!inserted) return fail(409, 'claim_id_conflict', { projectId })
+    } else {
+      const taken = await db.first('SELECT id FROM claim WHERE id = ?', [claimId])
+      if (taken) return fail(409, 'claim_exists', { claimId })
+      await db.batch(buildStatements(claimId))
+    }
+    const row = await db.first('SELECT * FROM claim WHERE id = ?', [claimId])
+    const evidenceRows = await db.all('SELECT * FROM claim_evidence WHERE claim_id = ? ORDER BY created_at, evidence_ref', [claimId])
+    return json(201, { ok: true, claim: claimApi(row, evidenceRows.map(evidenceApi), []) })
+  }
+
+  function claimApi(row, evidence, knowledgeRefs) {
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      goalId: row.goal_id ?? null,
+      taskId: row.task_id ?? null,
+      statement: row.statement,
+      claimType: row.claim_type,
+      status: row.status,
+      confidence: row.confidence,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+      revision: Number(row.revision),
+      evidence,
+      evidenceCount: evidence.length,
+      knowledgeRefs,
+    }
+  }
+
+  async function handleClaimEvidence(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['claimId', 'evidenceRef'],
+      allowed: ['claimId', 'evidenceRef', 'source', 'relation'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.claimId !== undefined && !singleLine(body.claimId, 64)) errors.push('claimId must be a non-empty string of at most 64 characters')
+    if (body.evidenceRef !== undefined && !singleLine(body.evidenceRef, 500)) errors.push('evidenceRef must be a non-empty string of at most 500 characters')
+    if (body.source !== undefined && !singleLine(body.source, 100)) errors.push('source must be a single-line string of at most 100 characters')
+    if (body.relation !== undefined && !['supports', 'contradicts'].includes(body.relation)) errors.push('relation must be supports or contradicts')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const claimId = body.claimId.trim()
+    const claim = await db.first('SELECT id, project_id FROM claim WHERE id = ?', [claimId])
+    if (!claim) return fail(404, 'claim_not_found', { claimId })
+    const pilotError = await pilotOnlyError(db, claim.project_id)
+    if (pilotError) return pilotError
+    const evidenceRef = body.evidenceRef.trim()
+    const source = typeof body.source === 'string' && body.source.trim() ? body.source.trim() : 'governance'
+    const relation = body.relation ?? 'supports'
+    const existing = await db.first('SELECT claim_id FROM claim_evidence WHERE claim_id = ? AND evidence_ref = ? AND source = ?', [claimId, evidenceRef, source])
+    if (existing) return fail(409, 'claim_evidence_exists', { claimId, evidenceRef, source })
+    await db.run(
+      'INSERT INTO claim_evidence (claim_id, evidence_ref, source, relation, created_at) VALUES (?,?,?,?,?)',
+      [claimId, evidenceRef, source, relation, nowIso],
+    )
+    const countRow = await db.first('SELECT COUNT(*) AS n FROM claim_evidence WHERE claim_id = ?', [claimId])
+    return json(201, {
+      ok: true,
+      claimId,
+      evidence: { claimId, evidenceRef, source, relation, createdAt: nowIso },
+      evidenceCount: Number(countRow?.n ?? 1),
+    })
+  }
+
+  async function entityExists(db, entityType, entityId) {
+    const table = { project: 'project', goal: 'goal', task: 'task', claim: 'claim', deliverable: 'deliverable' }[entityType]
+    if (!table) return false
+    const row = await db.first(`SELECT id FROM ${table} WHERE id = ?`, [entityId])
+    return Boolean(row)
+  }
+
+  async function entityProject(db, entityType, entityId) {
+    const row = entityType === 'project'
+      ? await db.first('SELECT id FROM project WHERE id = ?', [entityId])
+      : entityType === 'goal'
+        ? await db.first('SELECT project_id FROM goal WHERE id = ?', [entityId])
+        : entityType === 'task'
+          ? await db.first('SELECT project_id FROM task WHERE id = ?', [entityId])
+          : entityType === 'claim'
+            ? await db.first('SELECT project_id FROM claim WHERE id = ?', [entityId])
+            : entityType === 'deliverable'
+              ? await db.first('SELECT t.project_id AS project_id FROM deliverable d JOIN task t ON t.id = d.task_id WHERE d.id = ?', [entityId])
+              : null
+    if (!row) return null
+    return entityType === 'project' ? row.id : (row.project_id ?? null)
+  }
+
+  async function handleKnowledgeLink(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['entityType', 'entityId', 'nodeId', 'relation'],
+      allowed: ['id', 'entityType', 'entityId', 'nodeId', 'relation', 'graph', 'createdBy'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.entityType !== undefined && !PM_LINK_ENTITY_TYPES.includes(body.entityType)) errors.push(`entityType must be one of: ${PM_LINK_ENTITY_TYPES.join(', ')}`)
+    if (body.entityId !== undefined && !singleLine(body.entityId, 120)) errors.push('entityId must be a non-empty string of at most 120 characters')
+    if (body.nodeId !== undefined && !singleLine(body.nodeId, 200)) errors.push('nodeId must be a non-empty string of at most 200 characters')
+    if (body.relation !== undefined && !PM_KNOWLEDGE_RELATIONS.includes(body.relation)) errors.push(`relation must be one of: ${PM_KNOWLEDGE_RELATIONS.join(', ')}`)
+    if (body.graph !== undefined && !singleLine(body.graph, 80)) errors.push('graph must be a single-line string of at most 80 characters')
+    if (body.createdBy !== undefined && !singleLine(body.createdBy, 120)) errors.push('createdBy must be a single-line string of at most 120 characters')
+    let id
+    if (body.id !== undefined) {
+      if (!singleLine(body.id, 64) || !ID_PATTERN.test(body.id.trim())) errors.push('id must be 1-64 characters of letters, digits, . _ : -')
+      else id = body.id.trim()
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const entityType = body.entityType
+    const entityId = body.entityId.trim()
+    const nodeId = body.nodeId.trim()
+    const relation = body.relation
+    const graph = typeof body.graph === 'string' && body.graph.trim() ? body.graph.trim() : 'platform-economics-bi'
+    if (!(await entityExists(db, entityType, entityId))) return fail(404, `${entityType}_not_found`, { entityType, entityId })
+    const entityProjectId = await entityProject(db, entityType, entityId)
+    const pilotError = await pilotOnlyError(db, entityProjectId)
+    if (pilotError) return pilotError
+    const nodeCheck = await noteNodeExists(env, nodeId)
+    if (!nodeCheck.ok) return fail(nodeCheck.status, nodeCheck.error, nodeCheck.nodeId ? { nodeId: nodeCheck.nodeId } : { detail: nodeCheck.detail })
+    const existing = await db.first(
+      'SELECT * FROM knowledge_link WHERE entity_type = ? AND entity_id = ? AND graph = ? AND node_id = ? AND relation = ?',
+      [entityType, entityId, graph, nodeId, relation],
+    )
+    if (existing) return fail(409, 'knowledge_link_exists', { link: linkApi(existing) })
+    const createdBy = (typeof body.createdBy === 'string' && body.createdBy.trim()) || actor || 'pm-api'
+    const insertLink = async (rowId) => db.run(
+      'INSERT INTO knowledge_link (id, entity_type, entity_id, graph, node_id, relation, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)',
+      [rowId, entityType, entityId, graph, nodeId, relation, createdBy, nowIso],
+    )
+    let linkId = id ?? await nextId(db, 'knowledge_link', 'KL')
+    if (!id) {
+      let inserted = false
+      for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
+        linkId = await nextId(db, 'knowledge_link', 'KL')
+        try { await insertLink(linkId); inserted = true } catch (error) { if (!isConstraintError(error)) throw error }
+      }
+      if (!inserted) return fail(409, 'knowledge_link_id_conflict', { entityType, entityId, nodeId })
+    } else {
+      const taken = await db.first('SELECT id FROM knowledge_link WHERE id = ?', [linkId])
+      if (taken) return fail(409, 'knowledge_link_exists', { linkId })
+      await insertLink(linkId)
+    }
+    const row = await db.first('SELECT * FROM knowledge_link WHERE id = ?', [linkId])
+    return json(201, { ok: true, link: linkApi(row) })
+  }
+
+  async function handleKnowledgeGet(request, env, db, url, nowIso) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (url.searchParams.get('projectId') || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID).trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const rawQ = url.searchParams.get('q')
+    let q = null
+    if (rawQ !== null && rawQ.trim() !== '') {
+      if (rawQ.length > 200) return fail(400, 'validation_failed', { errors: ['q must be at most 200 characters'] })
+      q = rawQ.trim()
+    }
+    const limit = limitParam(url, 20, 50)
+    if (limit.error) return fail(400, 'validation_failed', { errors: [limit.error] })
+    const raw = await loadKnowledge(env, db, projectId, { q, limit: limit.value })
+    const nodes = q !== null ? raw.search.nodes : raw.nodes
+    return json(200, {
+      ok: true,
+      available: raw.available,
+      error: raw.error,
+      projectId,
+      graph: raw.graph,
+      q,
+      links: raw.links,
+      linkedNodes: raw.nodes,
+      nodes,
+      total: nodes.length,
+      search: q !== null ? raw.search : null,
+    })
+  }
+
+  async function handleAgentsGet(request, env, db, url, nowIso) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (url.searchParams.get('projectId') || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID).trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const seats = (await loadSeats(db, projectId)).map(seatApi)
+    const setting = await loadVelocitySetting(db, projectId)
+    const automation = await loadAutomation(db)
+    return json(200, {
+      ok: true,
+      projectId,
+      asOf: nowIso,
+      count: seats.length,
+      agents: seats,
+      velocity: setting
+        ? {
+          maxAgents: setting.maxAgents,
+          targetAverageAgents: setting.targetAverageAgents,
+          targetUtilization: setting.targetUtilization,
+          measurementWindowSeconds: setting.measurementWindowSeconds,
+          capacitySource: setting.capacitySource,
+          revision: setting.revision,
+        }
+        : null,
+      automation: {
+        enabled: automation.enabled,
+        pilotProjectId: automation.pilotProjectId,
+        autoDispatchSince: automation.autoDispatchSince,
+        autoDispatchPlanningSince: automation.autoDispatchPlanningSince,
+        sampleIntervalSeconds: automation.sampleIntervalSeconds,
+      },
+    })
+  }
+
+  async function handleAgentRegister(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['sessionId', 'roleId', 'projectId'],
+      allowed: ['sessionId', 'roleId', 'projectId', 'taskId', 'agentId'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.sessionId !== undefined && !singleLine(body.sessionId, 120)) errors.push('sessionId must be a single-line string of at most 120 characters')
+    if (body.roleId !== undefined && !singleLine(body.roleId, 80)) errors.push('roleId must be a single-line string of at most 80 characters')
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    if (has(body, 'taskId') && body.taskId !== null && !singleLine(body.taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters or null')
+    if (has(body, 'agentId') && body.agentId !== null && !singleLine(body.agentId, 120)) errors.push('agentId must be a single-line string of at most 120 characters or null')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const sessionId = body.sessionId.trim()
+    const roleId = body.roleId.trim()
+    const projectId = body.projectId.trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+    let taskId
+    if (has(body, 'taskId')) taskId = body.taskId === null ? null : body.taskId.trim()
+    if (typeof taskId === 'string') {
+      const task = await db.first('SELECT id, project_id FROM task WHERE id = ?', [taskId])
+      if (!task) return fail(404, 'task_not_found', { taskId })
+      if (task.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`taskId ${taskId} does not belong to project ${projectId}`] })
+    }
+    const agentId = has(body, 'agentId') && body.agentId !== null ? body.agentId.trim() : undefined
+    const existing = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [sessionId])
+    if (existing && existing.project_id !== projectId) {
+      return fail(409, 'session_registered_other_project', { sessionId, currentProjectId: existing.project_id })
+    }
+    const updatedBy = actor || 'pm-api'
+    if (existing) {
+      await db.run(
+        `UPDATE agent_session
+         SET role_id = ?, agent_id = COALESCE(?, agent_id), task_id = COALESCE(?, task_id), current_task_id = COALESCE(?, current_task_id),
+             updated_at = ?, updated_by = ?, revision = revision + 1
+         WHERE session_id = ?`,
+        [roleId, agentId ?? null, typeof taskId === 'string' ? taskId : null, typeof taskId === 'string' ? taskId : null, nowIso, updatedBy, sessionId],
+      )
+    } else {
+      await db.run(
+        `INSERT INTO agent_session (session_id, agent_id, role_id, project_id, task_id, control_state, observed_status, paused_at, pause_reason, paused_by, last_seen_at, current_task_id, updated_at, updated_by, revision, metadata_json)
+         VALUES (?,?,?,?,?,'active','offline',NULL,NULL,NULL,NULL,?,?,?,1,'{}')`,
+        [sessionId, agentId ?? null, roleId, projectId, typeof taskId === 'string' ? taskId : null, typeof taskId === 'string' ? taskId : null, nowIso, updatedBy],
+      )
+    }
+    const row = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [sessionId])
+    return json(existing ? 200 : 201, { ok: true, seat: seatApi(row), created: !existing })
+  }
+
+  async function loadCommand(db, id) {
+    const row = await db.first(
+      `SELECT c.*, s.project_id AS project_id, s.role_id AS role_id
+       FROM agent_command c LEFT JOIN agent_session s ON s.session_id = c.session_id WHERE c.id = ?`,
+      [id],
+    )
+    return row ? commandApi(row) : null
+  }
+
+  async function handleAgentCommand(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['sessionId', 'command'],
+      allowed: ['sessionId', 'command', 'reason', 'payload', 'requestedBy'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.sessionId !== undefined && !singleLine(body.sessionId, 120)) errors.push('sessionId must be a single-line string of at most 120 characters')
+    if (body.command !== undefined && !PM_COMMAND_TYPES.includes(body.command)) errors.push(`command must be one of: ${PM_COMMAND_TYPES.join(', ')}`)
+    let reason = null
+    if (has(body, 'reason') && body.reason !== null) {
+      if (!multiLine(body.reason, 300)) errors.push('reason must be a non-empty string of at most 300 characters or null')
+      else reason = body.reason.trim()
+    }
+    let payload = {}
+    if (body.payload !== undefined) {
+      if (!isPlainObject(body.payload)) errors.push('payload must be a JSON object')
+      else {
+        const serialized = JSON.stringify(body.payload)
+        if (serialized.length > MAX_JSON_FIELD_BYTES) errors.push('payload is too large')
+        else payload = body.payload
+      }
+    }
+    if (body.requestedBy !== undefined && !singleLine(body.requestedBy, 120)) errors.push('requestedBy must be a single-line string of at most 120 characters')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const sessionId = body.sessionId.trim()
+    const command = body.command
+    const requestedBy = (typeof body.requestedBy === 'string' && body.requestedBy.trim()) || actor || 'pm-api'
+    const seat = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [sessionId])
+    if (!seat) return fail(404, 'agent_session_not_found', { sessionId })
+    const pilotError = await pilotOnlyError(db, seat.project_id)
+    if (pilotError) return pilotError
+
+    const pending = await db.first(
+      `SELECT c.*, s.project_id AS project_id, s.role_id AS role_id
+       FROM agent_command c LEFT JOIN agent_session s ON s.session_id = c.session_id
+       WHERE c.session_id = ? AND c.command = ? AND c.status = 'pending' ORDER BY c.requested_at, c.id LIMIT 1`,
+      [sessionId, command],
+    )
+    if (pending) return json(200, { ok: true, command: commandApi(pending), seat: seatApi(seat), reused: true })
+
+    const targetState = command === 'pause' ? 'paused' : 'active'
+    const updated = command === 'pause'
+      ? await db.run(
+        `UPDATE agent_session SET control_state = 'paused', paused_at = ?, pause_reason = ?, paused_by = ?, updated_at = ?, updated_by = ?, revision = revision + 1
+         WHERE session_id = ? AND revision = ?`,
+        [nowIso, reason, requestedBy, nowIso, requestedBy, sessionId, Number(seat.revision)],
+      )
+      : await db.run(
+        `UPDATE agent_session SET control_state = 'active', paused_at = NULL, pause_reason = NULL, paused_by = NULL, updated_at = ?, updated_by = ?, revision = revision + 1
+         WHERE session_id = ? AND revision = ?`,
+        [nowIso, requestedBy, sessionId, Number(seat.revision)],
+      )
+    if (updated.changes !== 1) {
+      const current = await db.first('SELECT revision FROM agent_session WHERE session_id = ?', [sessionId])
+      return fail(409, 'cas_conflict', { current: { revision: current ? Number(current.revision) : null } })
+    }
+    const commandId = randomKey('cmd')
+    await db.run(
+      `INSERT INTO agent_command (id, session_id, command, payload_json, status, requested_by, requested_at, completed_at, result_json, error)
+       VALUES (?,?,?,?, 'pending', ?, ?, NULL, NULL, NULL)`,
+      [commandId, sessionId, command, JSON.stringify(payload), requestedBy, nowIso],
+    )
+    const afterSeat = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [sessionId])
+    return json(201, {
+      ok: true,
+      command: await loadCommand(db, commandId),
+      seat: seatApi(afterSeat),
+      reused: false,
+      targetState,
+    })
+  }
+
+  async function handleAgentCommandsGet(request, env, db, url, nowIso) {
+    const rawStatus = url.searchParams.get('status') || 'pending'
+    if (![...PM_COMMAND_STATUSES, 'all'].includes(rawStatus)) {
+      return fail(400, 'validation_failed', { errors: [`status must be one of: ${[...PM_COMMAND_STATUSES, 'all'].join(', ')}`] })
+    }
+    const limit = limitParam(url, 100, MAX_LIMIT)
+    if (limit.error) return fail(400, 'validation_failed', { errors: [limit.error] })
+    let projectId = url.searchParams.get('projectId')
+    if (projectId !== null && projectId.trim() === '') projectId = null
+    if (projectId) {
+      projectId = projectId.trim()
+      const project = await loadProject(db, projectId)
+      if (!project) return fail(404, 'project_not_found', { projectId })
+    }
+    const statusFilter = rawStatus === 'all' ? null : rawStatus
+    const rows = await db.all(
+      `SELECT c.*, s.project_id AS project_id, s.role_id AS role_id
+       FROM agent_command c LEFT JOIN agent_session s ON s.session_id = c.session_id
+       WHERE (? IS NULL OR c.status = ?) AND (? IS NULL OR s.project_id = ?)
+       ORDER BY c.requested_at, c.id LIMIT ?`,
+      [statusFilter, statusFilter, projectId, projectId, limit.value],
+    )
+    const commands = rows.map(commandApi)
+    return json(200, { ok: true, count: commands.length, commands })
+  }
+
+  async function handleAgentReceipt(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['status'],
+      allowed: ['commandId', 'id', 'status', 'result', 'error'],
+    })
+    const errors = [...keyCheck.errors]
+    const hasCommandId = body.commandId !== undefined && body.commandId !== null
+    const hasId = body.id !== undefined && body.id !== null
+    if (!hasCommandId && !hasId) errors.push('commandId is required')
+    if (hasCommandId && !singleLine(body.commandId, 120)) errors.push('commandId must be a single-line string of at most 120 characters')
+    if (hasId && !singleLine(body.id, 120)) errors.push('id must be a single-line string of at most 120 characters')
+    if (hasCommandId && hasId && body.commandId.trim() !== body.id.trim()) errors.push('commandId and id must match when both are provided')
+    if (body.status !== undefined && !['completed', 'failed'].includes(body.status)) errors.push('status must be completed or failed')
+    let result = null
+    if (body.result !== undefined && body.result !== null) {
+      if (!isPlainObject(body.result)) errors.push('result must be a JSON object')
+      else {
+        const serialized = JSON.stringify(body.result)
+        if (serialized.length > MAX_JSON_FIELD_BYTES) errors.push('result is too large')
+        else result = body.result
+      }
+    }
+    let error = null
+    if (body.error !== undefined && body.error !== null) {
+      if (!multiLine(body.error, 500)) errors.push('error must be a non-empty string of at most 500 characters or null')
+      else error = body.error.trim()
+    }
+    if (body.status === 'failed' && error === null) errors.push('error is required when status is failed')
+    if (body.status === 'completed' && error !== null) errors.push('error is only allowed when status is failed')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const commandId = (hasCommandId ? body.commandId : body.id).trim()
+    const existing = await db.first('SELECT id, status FROM agent_command WHERE id = ?', [commandId])
+    if (!existing) return fail(404, 'agent_command_not_found', { commandId })
+    if (existing.status !== 'pending') return fail(409, 'receipt_final', { commandId, current: { status: existing.status } })
+    const updated = await db.run(
+      `UPDATE agent_command SET status = ?, completed_at = ?, result_json = ?, error = ? WHERE id = ? AND status = 'pending'`,
+      [body.status, nowIso, result === null ? null : JSON.stringify(result), error, commandId],
+    )
+    if (updated.changes !== 1) {
+      const current = await db.first('SELECT status FROM agent_command WHERE id = ?', [commandId])
+      if (!current) return fail(404, 'agent_command_not_found', { commandId })
+      return fail(409, 'receipt_final', { commandId, current: { status: current.status } })
+    }
+    return json(200, { ok: true, command: await loadCommand(db, commandId), receivedBy: actor || 'pm-api' })
+  }
+
+  function observationOrNull(item, index, errors) {
+    const prefix = `observations[${index}]`
+    if (!isPlainObject(item)) { errors.push(`${prefix} must be an object`); return null }
+    for (const key of Object.keys(item)) {
+      if (!['sessionId', 'observedStatus', 'status', 'lastSeenAt', 'currentTaskId'].includes(key)) errors.push(`unknown field: ${prefix}.${key}`)
+    }
+    if (!singleLine(item.sessionId, 120)) errors.push(`${prefix}.sessionId must be a single-line string of at most 120 characters`)
+    const observedStatus = item.observedStatus !== undefined ? item.observedStatus : item.status
+    if (!PM_OBSERVED_STATUSES.includes(observedStatus)) errors.push(`${prefix}.observedStatus must be one of: ${PM_OBSERVED_STATUSES.join(', ')}`)
+    let lastSeenAt
+    if (item.lastSeenAt !== undefined && item.lastSeenAt !== null) {
+      const parsed = isoOrNull(item.lastSeenAt, `${prefix}.lastSeenAt`, errors)
+      if (parsed) lastSeenAt = parsed
+    }
+    let currentTaskId
+    if (has(item, 'currentTaskId')) {
+      if (item.currentTaskId === null) currentTaskId = null
+      else if (!singleLine(item.currentTaskId, 64)) errors.push(`${prefix}.currentTaskId must be a non-empty string of at most 64 characters or null`)
+      else currentTaskId = item.currentTaskId.trim()
+    }
+    return { sessionId: item.sessionId.trim(), observedStatus, lastSeenAt, hasCurrentTaskId: has(item, 'currentTaskId'), currentTaskId }
+  }
+
+  async function handleAgentSync(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      allowed: ['projectId', 'observations', 'sample'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.observations === undefined && body.sample === undefined) errors.push('observations or sample is required')
+    if (body.projectId !== undefined && body.projectId !== null && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    let observations = []
+    if (body.observations !== undefined) {
+      if (!Array.isArray(body.observations) || body.observations.length === 0 || body.observations.length > 50) {
+        errors.push('observations must be a non-empty array of at most 50 objects')
+      } else {
+        body.observations.forEach((item, index) => {
+          const obs = observationOrNull(item, index, errors)
+          if (obs) observations.push(obs)
+        })
+      }
+    }
+    let sample = null
+    if (body.sample !== undefined) {
+      const parsedSample = validateSample(body.sample, errors)
+      if (parsedSample && parsedSample.runningAgents !== null) sample = parsedSample
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const explicitProject = typeof body.projectId === 'string' && body.projectId.trim() ? body.projectId.trim() : null
+    if (explicitProject) {
+      const project = await loadProject(db, explicitProject)
+      if (!project) return fail(404, 'project_not_found', { projectId: explicitProject })
+      const explicitPilotError = await pilotOnlyError(db, explicitProject)
+      if (explicitPilotError) return explicitPilotError
+    }
+    const seatRows = []
+    for (const obs of observations) {
+      const seat = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [obs.sessionId])
+      if (!seat) return fail(404, 'agent_session_not_found', { sessionId: obs.sessionId })
+      seatRows.push(seat)
+    }
+    const seatProjects = [...new Set(seatRows.map((seat) => seat.project_id))]
+    if (explicitProject) {
+      for (let i = 0; i < seatRows.length; i += 1) {
+        if (seatRows[i].project_id !== explicitProject) {
+          return fail(400, 'validation_failed', { errors: [`observations[${i}] session ${seatRows[i].session_id} belongs to project ${seatRows[i].project_id}, not ${explicitProject}`] })
+        }
+      }
+    } else if (seatProjects.length > 1) {
+      return fail(400, 'validation_failed', { errors: ['observations span multiple projects; pass projectId explicitly'] })
+    }
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    let projectId = explicitProject
+      ?? seatProjects[0]
+      ?? (typeof pilot === 'string' && pilot ? pilot : PILOT_PROJECT_ID)
+    if (!explicitProject && seatProjects.length === 0) {
+      const project = await loadProject(db, projectId)
+      if (!project) return fail(404, 'project_not_found', { projectId })
+    }
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+
+    const updated = []
+    for (let i = 0; i < observations.length; i += 1) {
+      const obs = observations[i]
+      const seat = seatRows[i]
+      const sets = ['observed_status = ?', 'updated_at = ?', 'updated_by = ?', 'revision = revision + 1']
+      const params = [obs.observedStatus, nowIso, actor || 'host']
+      if (obs.lastSeenAt !== undefined) {
+        sets.push('last_seen_at = ?')
+        params.push(obs.lastSeenAt)
+      }
+      if (obs.hasCurrentTaskId) {
+        sets.push('current_task_id = ?')
+        params.push(obs.currentTaskId)
+      }
+      const res = await db.run(`UPDATE agent_session SET ${sets.join(', ')} WHERE session_id = ? AND revision = ?`, [...params, obs.sessionId, Number(seat.revision)])
+      if (res.changes !== 1) {
+        const current = await db.first('SELECT revision FROM agent_session WHERE session_id = ?', [obs.sessionId])
+        return fail(409, 'cas_conflict', { sessionId: obs.sessionId, current: { revision: current ? Number(current.revision) : null } })
+      }
+      const after = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [obs.sessionId])
+      updated.push({
+        sessionId: after.session_id,
+        observedStatus: after.observed_status,
+        effectiveStatus: effectiveStatus(after),
+        lastSeenAt: after.last_seen_at ?? null,
+        currentTaskId: after.current_task_id ?? null,
+      })
+    }
+
+    let sampleResult = null
+    if (sample) {
+      const intervalSeconds = (await loadAutomation(db)).sampleIntervalSeconds
+      const sampledAt = sample.sampledAt ?? nowIso
+      let seats = sample.seats
+      if (seats.length === 0 && updated.length > 0) {
+        seats = updated.map((item) => ({ sessionId: item.sessionId, observedStatus: item.observedStatus, effectiveStatus: item.effectiveStatus }))
+      }
+      sampleResult = await insertSample(db, {
+        projectId,
+        runningAgents: sample.runningAgents,
+        seats,
+        sampledAt,
+        source: sample.source,
+        intervalSeconds,
+        nowIso,
+      })
+    }
+    return json(200, {
+      ok: true,
+      projectId,
+      asOf: nowIso,
+      updated,
+      sample: sampleResult,
+    })
+  }
+
+  async function handleVelocitySample(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const errors = []
+    const keyCheck = checkKeys(body, {
+      required: ['runningAgents'],
+      allowed: ['projectId', 'runningAgents', 'seats', 'sampledAt', 'source'],
+    })
+    errors.push(...keyCheck.errors)
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    const sample = validateSample(body, errors, { allowProjectFields: true })
+    if (errors.length > 0 || !sample || sample.runningAgents === null) return fail(400, 'validation_failed', { errors: errors.length ? errors : ['runningAgents is required'] })
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (typeof body.projectId === 'string' && body.projectId.trim()) || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+    const intervalSeconds = (await loadAutomation(db)).sampleIntervalSeconds
+    const sampledAt = sample.sampledAt ?? nowIso
+    const result = await insertSample(db, {
+      projectId,
+      runningAgents: sample.runningAgents,
+      seats: sample.seats,
+      sampledAt,
+      source: sample.source,
+      intervalSeconds,
+      nowIso,
+    })
+    return json(result.inserted ? 201 : 200, { ok: true, projectId, ...result })
+  }
+
+  function rewardEventApi(row) {
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      agentId: row.agent_id ?? null,
+      sessionId: row.session_id ?? null,
+      taskId: row.task_id ?? null,
+      gateResultId: row.gate_result_id ?? null,
+      outcome: row.outcome,
+      costUsd: row.cost_usd === null || row.cost_usd === undefined ? null : Number(row.cost_usd),
+      qualityScore: row.quality_score === null || row.quality_score === undefined ? null : Number(row.quality_score),
+      failureClass: row.failure_class ?? null,
+      fairnessClass: row.fairness_class ?? null,
+      runClass: row.run_class ?? null,
+      observationWindowSeconds: row.observation_window_seconds === null || row.observation_window_seconds === undefined ? null : Number(row.observation_window_seconds),
+      cohort: row.cohort,
+      basis: parseJson(row.basis_json, {}),
+      recordedBy: row.recorded_by,
+      recordedAt: row.recorded_at,
+    }
+  }
+
+  // Reward ledger recorder: idempotent on gate_result_id; records only a validated outcome
+  // (gate_result outcome='approve' AND at least one verified evidence row on the task).
+  // cost/quality may be null (unknown); no points/weights are invented here.
+  async function handleRewardEvent(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['gateResultId', 'cohort'],
+      allowed: ['id', 'gateResultId', 'projectId', 'taskId', 'agentId', 'sessionId', 'outcome', 'costUsd', 'qualityScore', 'failureClass', 'fairnessClass', 'runClass', 'observationWindowSeconds', 'cohort', 'basis', 'recordedBy'],
+    })
+    const errors = [...keyCheck.errors]
+    let id
+    if (body.id !== undefined) {
+      if (!singleLine(body.id, 64) || !ID_PATTERN.test(body.id.trim())) errors.push('id must be 1-64 characters of letters, digits, . _ : -')
+      else id = body.id.trim()
+    }
+    if (body.gateResultId !== undefined && !singleLine(body.gateResultId, 64)) errors.push('gateResultId must be a non-empty string of at most 64 characters')
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    if (has(body, 'taskId') && body.taskId !== null && !singleLine(body.taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters or null')
+    if (has(body, 'agentId') && body.agentId !== null && !singleLine(body.agentId, 120)) errors.push('agentId must be a single-line string of at most 120 characters or null')
+    if (has(body, 'sessionId') && body.sessionId !== null && !singleLine(body.sessionId, 120)) errors.push('sessionId must be a single-line string of at most 120 characters or null')
+    if (body.outcome !== undefined && body.outcome !== 'validated') errors.push("outcome must be 'validated' for this recorder (gate_result outcome 'approve' with verified evidence); returned/blocked/escalated are reserved for later approved flows")
+    let costUsd = null
+    if (has(body, 'costUsd') && body.costUsd !== null) {
+      if (typeof body.costUsd !== 'number' || !Number.isFinite(body.costUsd) || body.costUsd < 0) errors.push('costUsd must be a number >= 0 or null')
+      else costUsd = body.costUsd
+    }
+    let qualityScore = null
+    if (has(body, 'qualityScore') && body.qualityScore !== null) {
+      if (typeof body.qualityScore !== 'number' || !Number.isFinite(body.qualityScore) || body.qualityScore < 0) errors.push('qualityScore must be a number >= 0 or null')
+      else qualityScore = body.qualityScore
+    }
+    const optionalLabel = (field) => {
+      if (!has(body, field) || body[field] === null) return null
+      if (!singleLine(body[field], 80)) { errors.push(`${field} must be a single-line string of at most 80 characters or null`); return null }
+      return body[field].trim()
+    }
+    const failureClass = optionalLabel('failureClass')
+    const fairnessClass = optionalLabel('fairnessClass')
+    const runClass = optionalLabel('runClass')
+    let observationWindowSeconds = null
+    if (has(body, 'observationWindowSeconds') && body.observationWindowSeconds !== null) {
+      if (!Number.isInteger(body.observationWindowSeconds) || body.observationWindowSeconds < 0) errors.push('observationWindowSeconds must be an integer >= 0 or null')
+      else observationWindowSeconds = body.observationWindowSeconds
+    }
+    if (body.cohort !== undefined && !singleLine(body.cohort, 80)) errors.push('cohort must be a single-line string of at most 80 characters')
+    let basis = {}
+    if (body.basis !== undefined) {
+      if (!isPlainObject(body.basis)) errors.push('basis must be a JSON object')
+      else if (JSON.stringify(body.basis).length > MAX_JSON_FIELD_BYTES) errors.push('basis is too large')
+      else basis = body.basis
+    }
+    if (body.recordedBy !== undefined && !singleLine(body.recordedBy, 120)) errors.push('recordedBy must be a single-line string of at most 120 characters')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const gateResultId = body.gateResultId.trim()
+    const existing = await db.first('SELECT * FROM reward_event WHERE gate_result_id = ?', [gateResultId])
+    if (existing) return json(200, { ok: true, created: false, reused: true, rewardEvent: rewardEventApi(existing) })
+    const gate = await db.first('SELECT * FROM gate_result WHERE id = ?', [gateResultId])
+    if (!gate) return fail(404, 'gate_result_not_found', { gateResultId })
+    const task = await db.first('SELECT * FROM task WHERE id = ?', [gate.task_id])
+    if (!task) return fail(404, 'task_not_found', { taskId: gate.task_id })
+    const pilotError = await pilotOnlyError(db, task.project_id)
+    if (pilotError) return pilotError
+    if (body.projectId !== undefined && body.projectId.trim() !== task.project_id) {
+      return fail(400, 'validation_failed', { errors: [`projectId ${body.projectId} does not match task project ${task.project_id}`] })
+    }
+    if (body.taskId !== undefined && body.taskId !== null && body.taskId.trim() !== task.id) {
+      return fail(400, 'validation_failed', { errors: ['taskId does not match the gate_result task'] })
+    }
+    if (gate.outcome !== 'approve') {
+      return fail(409, 'gate_not_approved', { gateResultId, gateOutcome: gate.outcome, requiredOutcome: 'approve' })
+    }
+    const verified = await db.first("SELECT COUNT(*) AS n FROM evidence WHERE task_id = ? AND verification = 'verified'", [task.id])
+    if (Number(verified?.n ?? 0) === 0) return fail(409, 'verified_evidence_required', { taskId: task.id, gateResultId })
+    const agentId = has(body, 'agentId') && body.agentId !== null ? body.agentId.trim() : null
+    const sessionId = has(body, 'sessionId') && body.sessionId !== null ? body.sessionId.trim() : (task.owner_session ?? null)
+    const recordedBy = (typeof body.recordedBy === 'string' && body.recordedBy.trim()) || actor || 'pm-api'
+    const rewardId = id ?? randomKey('rw')
+    const insertReward = async (rowId) => db.run(
+      `INSERT INTO reward_event (id, project_id, agent_id, session_id, task_id, gate_result_id, outcome, cost_usd, quality_score, failure_class, fairness_class, run_class, observation_window_seconds, cohort, basis_json, recorded_by, recorded_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [rowId, task.project_id, agentId, sessionId, task.id, gateResultId, 'validated', costUsd, qualityScore, failureClass, fairnessClass, runClass, observationWindowSeconds, body.cohort.trim(), JSON.stringify(basis), recordedBy, nowIso],
+    )
+    if (id) {
+      const taken = await db.first('SELECT id FROM reward_event WHERE id = ?', [id])
+      if (taken) return fail(409, 'reward_event_exists', { rewardEventId: id })
+    }
+    try {
+      await insertReward(rewardId)
+    } catch (error) {
+      if (!isConstraintError(error)) throw error
+      const raced = await db.first('SELECT * FROM reward_event WHERE gate_result_id = ?', [gateResultId])
+      if (raced) return json(200, { ok: true, created: false, reused: true, rewardEvent: rewardEventApi(raced) })
+      throw error
+    }
+    const row = await db.first('SELECT * FROM reward_event WHERE id = ?', [rewardId])
+    return json(201, { ok: true, created: true, reused: false, rewardEvent: rewardEventApi(row) })
+  }
+
+  async function handleCommand(request, env, db, url, nowIso, actor) {
+    if (typeof boardApi !== 'function') return fail(500, 'board_api_unavailable')
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['idempotencyKey', 'taskId', 'toStatus', 'expectedRevision'],
+      allowed: ['idempotencyKey', 'taskId', 'toStatus', 'expectedRevision', 'fromStatus', 'kind'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.idempotencyKey !== undefined && !singleLine(body.idempotencyKey, 200)) errors.push('idempotencyKey must be a single-line string of at most 200 characters')
+    if (body.taskId !== undefined && !singleLine(body.taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters')
+    if (body.toStatus !== undefined && !singleLine(body.toStatus, 32)) errors.push('toStatus must be a non-empty string of at most 32 characters')
+    if (body.expectedRevision !== undefined && (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 1)) errors.push('expectedRevision must be a positive integer')
+    if (body.fromStatus !== undefined && !singleLine(body.fromStatus, 32)) errors.push('fromStatus must be a non-empty string of at most 32 characters')
+    if (body.kind !== undefined && body.kind !== 'transition') errors.push('kind must be transition')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+    const forward = {
+      idempotencyKey: body.idempotencyKey.trim(),
+      taskId: body.taskId.trim(),
+      toStatus: body.toStatus.trim(),
+      expectedRevision: body.expectedRevision,
+    }
+    if (body.fromStatus !== undefined) forward.fromStatus = body.fromStatus.trim()
+    if (body.kind !== undefined) forward.kind = body.kind
+    const forwardRequest = new Request('https://pm.internal/api/board/command', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-host-token': request.headers.get('x-host-token') || '',
+      },
+      body: JSON.stringify(forward),
+    })
+    return boardApi(forwardRequest, env)
+  }
+
+  async function parseBody(request) {
+    const text = await request.text()
+    if (text.length > MAX_BODY_BYTES) return { error: fail(413, 'payload_too_large', { maxBytes: MAX_BODY_BYTES }) }
+    let body
+    try { body = JSON.parse(text) } catch { return { error: fail(400, 'invalid_json') } }
+    if (!isPlainObject(body)) return { error: fail(400, 'validation_failed', { errors: ['body must be a JSON object'] }) }
+    return { body }
+  }
+
+  // -------------------------------------------------------------------------
+  // Router
+  // -------------------------------------------------------------------------
+  const GET_ROUTES = {
+    '/api/pm/bootstrap': handleBootstrap,
+    '/api/pm/dashboard': handleDashboard,
+    '/api/pm/agents': handleAgentsGet,
+    '/api/pm/agent/commands': handleAgentCommandsGet,
+    '/api/pm/knowledge': handleKnowledgeGet,
+    '/api/pm/evidence': handleEvidenceGet,
+  }
+  const POST_ROUTES = {
+    '/api/pm/focus': handleFocus,
+    '/api/pm/velocity': handleVelocity,
+    '/api/pm/velocity/sample': handleVelocitySample,
+    '/api/pm/goal': handleGoal,
+    '/api/pm/task': handleTask,
+    '/api/pm/task/assign': handleTaskAssign,
+    '/api/pm/evidence': handleEvidence,
+    '/api/pm/reward-event': handleRewardEvent,
+    '/api/pm/claim': handleClaim,
+    '/api/pm/claim/evidence': handleClaimEvidence,
+    '/api/pm/knowledge-link': handleKnowledgeLink,
+    '/api/pm/agent/register': handleAgentRegister,
+    '/api/pm/agent/command': handleAgentCommand,
+    '/api/pm/agent/command/receipt': handleAgentReceipt,
+    '/api/pm/agent/sync': handleAgentSync,
+    '/api/pm/command': handleCommand,
+  }
+
+  return async function handle(request, env) {
+    try {
+      const url = new URL(request.url)
+      const path = url.pathname.replace(/\/+$/, '')
+      if (!path.startsWith('/api/pm/')) return fail(404, 'not_found')
+      if (!env?.HOST_TOKEN || request.headers.get('x-host-token') !== env.HOST_TOKEN) return fail(403, 'host_token_required')
+      const db = env.PM_DB_ADAPTER ?? d1Adapter(env.DB)
+      const nowIso = now()
+      const actor = request.headers.get('x-actor') || null
+      if (request.method === 'GET') {
+        const handler = GET_ROUTES[path]
+        if (!handler) return POST_ROUTES[path] ? fail(405, 'method_not_allowed', { allowed: ['POST'] }) : fail(404, 'not_found')
+        return handler(request, env, db, url, nowIso)
+      }
+      if (request.method === 'POST') {
+        const handler = POST_ROUTES[path]
+        if (!handler) return GET_ROUTES[path] ? fail(405, 'method_not_allowed', { allowed: ['GET'] }) : fail(404, 'not_found')
+        return handler(request, env, db, url, nowIso, actor)
+      }
+      const knownPath = GET_ROUTES[path] || POST_ROUTES[path]
+      if (knownPath) return fail(405, 'method_not_allowed', { allowed: GET_ROUTES[path] ? ['GET'] : ['POST'] })
+      return fail(404, 'not_found')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return json(500, { ok: false, error: 'internal_error', message })
+    }
+  }
+}

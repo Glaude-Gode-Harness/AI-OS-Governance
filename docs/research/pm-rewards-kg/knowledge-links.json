@@ -1,0 +1,252 @@
+[
+  {
+    "entityType": "project",
+    "entityId": "proj-race-team",
+    "graph": "platform-economics-bi",
+    "nodeId": "topic:pe:outcome-verification",
+    "relation": "targets",
+    "biClaimId": null,
+    "rationale": "Pilot targets verified outcomes, not task throughput: project success is gate-approved tasks with verified evidence.",
+    "evidenceRef": "platform-economics-bi:topic:pe:outcome-verification; bi:claim:S1-C03 (bi:evidence:S1-C03; source:S1 §01); rule.core.rank_cost_per_validated_outcome@1"
+  },
+  {
+    "entityType": "project",
+    "entityId": "proj-race-team",
+    "graph": "platform-economics-bi",
+    "nodeId": "topic:pe:cost-accounting",
+    "relation": "targets",
+    "biClaimId": null,
+    "rationale": "Project's reward design targets cost accounting and ranks only by cost per validated outcome; dollars are the primary measure, points only if owner-approved.",
+    "evidenceRef": "platform-economics-bi:topic:pe:cost-accounting; bi:claim:S1-C03; bi:claim:S1-C08; rule.trap.goodhart_scoring@1"
+  },
+  {
+    "entityType": "project",
+    "entityId": "proj-race-team",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-C18",
+    "relation": "publishes",
+    "biClaimId": "claim:S8-C18",
+    "rationale": "The pilot is the publication vehicle for the D1-authoritative, evidence-backed graph recommendation: its deliverables and evidence substantiate S8-C18.",
+    "evidenceRef": "platform-economics-bi:item:S8-C18; bi:claim:S8-C18; bi:evidence:S8-C18; source:S8 §7"
+  },
+  {
+    "entityType": "goal",
+    "entityId": "G-139",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-C07",
+    "relation": "defines",
+    "biClaimId": "claim:S8-C07",
+    "rationale": "G-139 defines the four-graph model (knowledge, governance, execution, economic) as logical views over structured D1 records for the PM system.",
+    "evidenceRef": "platform-economics-bi:item:S8-C07; bi:claim:S8-C07; bi:evidence:S8-C07; source:S8 §3"
+  },
+  {
+    "entityType": "goal",
+    "entityId": "G-139",
+    "graph": "platform-economics-bi",
+    "nodeId": "topic:pe:governance",
+    "relation": "targets",
+    "biClaimId": null,
+    "rationale": "G-139's scope is the governance/PM control plane: owner-set focus and velocity, structured gates, claims and knowledge links under Host-only authority.",
+    "evidenceRef": "platform-economics-bi:topic:pe:governance; edge item:S8-X01->topic:pe:governance; bi:claim:S8-X01; bi:claim:S8-C07"
+  },
+  {
+    "entityType": "goal",
+    "entityId": "G-139",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-C14",
+    "relation": "targets",
+    "biClaimId": "claim:S8-C14",
+    "rationale": "G-139 acceptance requires every knowledge_link and claim/evidence relation to carry an evidence classification and reference.",
+    "evidenceRef": "platform-economics-bi:item:S8-C14; bi:claim:S8-C14; bi:evidence:S8-C14; source:S8 §6"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-665",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-C09",
+    "relation": "derived-from",
+    "biClaimId": "claim:S8-C09",
+    "rationale": "Control-plane migration 0033 and PM API derive their claim, claim_evidence, knowledge_link and reward_event records from the recommended relational schema.",
+    "evidenceRef": "platform-economics-bi:item:S8-C09; bi:claim:S8-C09; bi:evidence:S8-C09; source:S8 §4; db/0033_pm_control_plane.sql:120-175"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-665",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-C15",
+    "relation": "supports",
+    "biClaimId": "claim:S8-C15",
+    "rationale": "Control plane supplies the permission-aware evidence: knowledge-link target validation and scoped BI/PM reads ensure a relation never implicitly grants resource access.",
+    "evidenceRef": "platform-economics-bi:item:S8-C15; bi:claim:S8-C15; bi:evidence:S8-C15; source:S8 §6; workers/findings/src/bi-read.mjs:31-40"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-665",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-X03",
+    "relation": "defines",
+    "biClaimId": "claim:S8-X03",
+    "rationale": "Control plane defines the PM edge-record shape: typed source/target, relation, evidence references, status and revision on claims and knowledge links.",
+    "evidenceRef": "platform-economics-bi:item:S8-X03; bi:claim:S8-X03; bi:evidence:S8-X03; source:S8"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-665",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-D01",
+    "relation": "derived-from",
+    "biClaimId": "claim:S8-D01",
+    "rationale": "PM claim/evidence statuses (proposed, supported, verified, contradicted, retired) and evidence verification derive from the observed/declared/derived/inferred/verified/rejected/superseded classification.",
+    "evidenceRef": "platform-economics-bi:item:S8-D01; bi:claim:S8-D01; bi:evidence:S8-D01; source:S8; db/0033_pm_control_plane.sql:120-141"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-666",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-E03",
+    "relation": "supports",
+    "biClaimId": "claim:S8-E03",
+    "rationale": "Board automation supplies execution evidence (session/seat observations, task transitions, board events, telemetry samples) so completed assignments enrich relationship and economic records.",
+    "evidenceRef": "platform-economics-bi:item:S8-E03; bi:claim:S8-E03; bi:evidence:S8-E03; source:S8 §7"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-667",
+    "graph": "platform-economics-bi",
+    "nodeId": "topic:pe:knowledge-graph",
+    "relation": "derived-from",
+    "biClaimId": null,
+    "rationale": "The UI knowledge view derives from the relational knowledge-graph model: it renders linked BI nodes, relation labels and claim/evidence counts without a separate graph store.",
+    "evidenceRef": "platform-economics-bi:topic:pe:knowledge-graph; bi:claim:S8-C02; bi:claim:S8-C08; bi:claim:S8-C18"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-667",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-X05",
+    "relation": "derived-from",
+    "biClaimId": "claim:S8-X05",
+    "rationale": "The UI rewards and knowledge views are derived from graph questions such as the model with the lowest cost per verified outcome, showing ledger counts and unknowns instead of invented points.",
+    "evidenceRef": "platform-economics-bi:item:S8-X05; bi:claim:S8-X05; bi:evidence:S8-X05; source:S8"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-668",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-X01",
+    "relation": "publishes",
+    "biClaimId": "claim:S8-X01",
+    "rationale": "Host proxy plus WSL web deployment publish the live end-to-end flow Business Objective -> Research -> Plan -> Build -> Review -> Verified Outcome -> Economic Reward.",
+    "evidenceRef": "platform-economics-bi:item:S8-X01; bi:claim:S8-X01; bi:evidence:S8-X01; source:S8"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-669",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S1-C03",
+    "relation": "derived-from",
+    "biClaimId": "claim:S1-C03",
+    "rationale": "Rewards research derives validated-outcome and all-in-cost definitions from S1-C03 (count once after independent acceptance and the agreed window; include all workflow costs).",
+    "evidenceRef": "platform-economics-bi:item:S1-C03; bi:claim:S1-C03; bi:evidence:S1-C03; source:S1 §01"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-669",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S5-C01",
+    "relation": "derived-from",
+    "biClaimId": "claim:S5-C01",
+    "rationale": "Research derives its anti-Goodhart exclusion rules from the reward-model over-optimization finding: optimizing a proxy too aggressively degrades ground truth.",
+    "evidenceRef": "platform-economics-bi:item:S5-C01; bi:claim:S5-C01; bi:evidence:S5-C01; source:S5 Abstract"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-669",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S1-C07",
+    "relation": "derived-from",
+    "biClaimId": "claim:S1-C07",
+    "rationale": "The candidate (not yet owner-approved) cohort-target, cap and weight rules in reward-design.json derive from S1-C07; weights and targets remain null until approved.",
+    "evidenceRef": "platform-economics-bi:item:S1-C07; bi:claim:S1-C07; bi:evidence:S1-C07; source:S1 §02; bi:claim:S1-L02"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-669",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S1-D01",
+    "relation": "derived-from",
+    "biClaimId": "claim:S1-D01",
+    "rationale": "The candidate reward-score formula (weighted change/target, each ratio bounded -1..+1) derives from S1-D01 and is inactive because weights and targets are unapproved.",
+    "evidenceRef": "platform-economics-bi:item:S1-D01; bi:claim:S1-D01; bi:evidence:S1-D01; source:S1 §02; bi:claim:S1-L02"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-669",
+    "graph": "platform-economics-bi",
+    "nodeId": "topic:pe:measurement-cohort",
+    "relation": "defines",
+    "biClaimId": null,
+    "rationale": "Rewards research defines the measurement cohort as roleId@roleVersion (for example rt/reviewer@2026-12) with same-version-only comparison; unknown cohorts are ineligible.",
+    "evidenceRef": "platform-economics-bi:topic:pe:measurement-cohort; bi:claim:S1-C01; bi:claim:S1-C02; bi:claim:S1-C07; bi:claim:S1-D02; rule.trap.goodhart_scoring@1"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-670",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S1-C09",
+    "relation": "supports",
+    "biClaimId": "claim:S1-C09",
+    "rationale": "Independent review supplies the evidence that release requires independent review complete and the observation window closed; this lap's reviewer is not an author.",
+    "evidenceRef": "platform-economics-bi:item:S1-C09; bi:claim:S1-C09; bi:evidence:S1-C09; source:S1 §03 Apply release conditions"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-670",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S1-C10",
+    "relation": "supports",
+    "biClaimId": "claim:S1-C10",
+    "rationale": "Review-gate decisions (approve, return, escalate, block) supply evidence that a positive decision qualifies work for review only, not automatic reward or release.",
+    "evidenceRef": "platform-economics-bi:item:S1-C10; bi:claim:S1-C10; bi:evidence:S1-C10; source:S1 §03 Apply release conditions"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-670",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S8-C13",
+    "relation": "supports",
+    "biClaimId": "claim:S8-C13",
+    "rationale": "Independent review checks that authoritative claims and knowledge links were authored through structured Host writes and evidence, not populated from LLM reasoning.",
+    "evidenceRef": "platform-economics-bi:item:S8-C13; bi:claim:S8-C13; bi:evidence:S8-C13; source:S8 §6"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-669",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S1-C08",
+    "relation": "derived-from",
+    "biClaimId": "claim:S1-C08",
+    "rationale": "Research derives 'dollars primary, reward points secondary' from S1-C08; no points are emitted until owner approval, so the ledger records outcome events only.",
+    "evidenceRef": "platform-economics-bi:item:S1-C08; bi:claim:S1-C08; bi:evidence:S1-C08; source:S1 §02"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-669",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S7-D04",
+    "relation": "derived-from",
+    "biClaimId": "claim:S7-D04",
+    "rationale": "Research derives its ban on tool-count and tool-productivity reward inputs from S7-D04 (and the cognitive-offloading finding S7-E01): tool productivity is a research metric, never a PM reward.",
+    "evidenceRef": "platform-economics-bi:item:S7-D04; bi:claim:S7-D04; bi:evidence:S7-D04; source:S7 Abstract; bi:claim:S7-E01"
+  },
+  {
+    "entityType": "task",
+    "entityId": "T-669",
+    "graph": "platform-economics-bi",
+    "nodeId": "item:S2-C01",
+    "relation": "derived-from",
+    "biClaimId": "claim:S2-C01",
+    "rationale": "Research derives its outcome-based evaluation stance from S2-C01: isolated technical performance is not economic contribution in organizational workflows.",
+    "evidenceRef": "platform-economics-bi:item:S2-C01; bi:claim:S2-C01; bi:evidence:S2-C01; source:S2 Abstract"
+  }
+]

@@ -1,0 +1,545 @@
+{
+  "schema": "pm_reward_design@1",
+  "version": "1.0.0",
+  "generatedAtUtc": "2026-12-16T22:55:00Z",
+  "generatedBy": "rewards-researcher",
+  "status": "proposed-not-applied",
+  "authority": {
+    "evidenceFirst": true,
+    "readOnlyResearch": true,
+    "noInventedMetrics": true,
+    "ownerFinalAuthority": "Only the owner accepts policy/thresholds/weights; the research records candidates as null until approved.",
+    "governingRules": [
+      "rule.core.rank_cost_per_validated_outcome@1",
+      "rule.trap.goodhart_scoring@1",
+      "rule.core.no_self_performance_write@1",
+      "rule.cp.velocity_quality_gates_win@1",
+      "rule.cp.velocity_no_invented_targets@1",
+      "rule.trap.board_contamination@1",
+      "rule.scoring.validation_not_agent_review@1",
+      "rule.scoring.agent_rating_host_recorded@1",
+      "rule.scoring.definition_stored@1"
+    ]
+  },
+  "scope": {
+    "projectId": "proj-race-team",
+    "goalId": "G-139",
+    "governanceDatabase": "race-team-findings (fdfa0143-9dff-4868-b8aa-b65d7da51023)",
+    "biGraph": "platform-economics-bi (fe7ea3c5-6723-4be8-892a-3842ba508422)",
+    "researchArtifacts": [
+      "docs/research/pm-rewards-kg/PM-REWARDS-KG-RESEARCH.md",
+      "docs/research/pm-rewards-kg/reward-design.json",
+      "docs/research/pm-rewards-kg/knowledge-links.json"
+    ]
+  },
+  "leadDecisions20261216": {
+    "status": "directed-by-lead; 0033 amendment and pm-api endpoints in progress at research time; verify exact DDL/route contract when applied",
+    "decisions": [
+      "reward_event adds fairness_class, run_class, observation_window_seconds; outcome CHECK includes escalated; unique index on gate_result_id.",
+      "Host-only POST /api/pm/reward-event records a validated outcome only when gate_result outcome=approve and at least one evidence row has verification=verified; cost_usd and quality_score may be null.",
+      "Host-only POST /api/pm/evidence appends evidence; verified evidence requires a P3 evidence_identity (not writable through /api/pm/evidence).",
+      "CPVO must remain unknown when cost is null; never coerce null cost to 0.",
+      "reward_event is the canonical validated-outcome ledger keyed to gate_result_id; agent_runs stays raw run telemetry.",
+      "Entity IDs for knowledge_link seeding: proj-race-team, G-139, T-665..T-670 (mapping below)."
+    ],
+    "taskIdMap": {
+      "T-665": "control-plane (migration 0033, /api/pm/*, structured enforcement)",
+      "T-666": "board-automation (sync, pause/wake, auto-dispatch, velocity samples)",
+      "T-667": "desktop-ui (PM workspace, claims, knowledge, rewards status)",
+      "T-668": "host-deploy (Shell Host proxy, WSL web deploy, live verification)",
+      "T-669": "rewards/KG research (this research; knowledge-link seeding)",
+      "T-670": "independent review"
+    }
+  },
+  "liveFacts": {
+    "readAtUtc": "2026-12-16T22:41:36Z",
+    "sources": "read-only Cloudflare D1 studio against findings + BI databases; repository files at AI-OS-Governance working tree",
+    "findings": {
+      "projects": 26,
+      "goalsAll": 138,
+      "tasksAll": 678,
+      "pilotProject": "proj-race-team",
+      "pilotTasks": 24,
+      "pilotTasksByStatus": { "done": 11, "assigned": 10, "blocked": 3 },
+      "pilotGoals": 0,
+      "pilotTasksWithNullGoal": 24,
+      "pilotDistinctRoles": 5,
+      "pilotCohorts": {
+        "rt/planner@2026-12": { "tasks": 8, "done": 4, "noOwner": 1 },
+        "rt/reviewer@2026-12": { "tasks": 7, "done": 3, "noOwner": 1 },
+        "rt/lead@2026-12": { "tasks": 4, "done": 3, "noOwner": 1 },
+        "rt/researcher@2026-12": { "tasks": 4, "done": 0, "noOwner": 1 },
+        "rt/publishing@2026-12": { "tasks": 1, "done": 1, "noOwner": 0 }
+      },
+      "deliverables": { "total": 78, "submitted": 77, "rejected": 1, "approved": 0 },
+      "evidence": { "total": 98, "verified": 0, "unverified": 98, "failed": 0, "legacyImportClassified": 98 },
+      "gateResults": { "total": 0, "approve": 0, "return": 0, "escalate": 0, "block": 0 },
+      "decisions": 2,
+      "decisionsNote": "both are E2 policy approvals (apr-policy-2026-12-1/-2), not task gates; independent_decision_reference=0",
+      "agentRuns": 0,
+      "agents": 7,
+      "agentsTotalCostUsd": 0,
+      "agentsWithCost": 0,
+      "repoBinding": 0,
+      "worktree": 0,
+      "taskBinding": 0,
+      "evidenceIdentity": 0,
+      "legacyImportTasks": 678,
+      "legacyImportEvidence": 98,
+      "boardEvents": 33,
+      "boardEventsBreakdown": { "task.status": 31, "decision.decision": 2 },
+      "approvalRequests": 2,
+      "pendingApprovals": 0,
+      "automationCursorRows": 0,
+      "boardNotifications": 0,
+      "rewardEventTableExists": false,
+      "claimTableExists": false,
+      "knowledgeLinkTableExists": false,
+      "rewardsLedgerCount": 0,
+      "validatedOutcomes": 0,
+      "costPerValidatedOutcome": null,
+      "costPerValidatedOutcomeReason": "gate_result=0 and verified evidence=0, so no validated outcome exists; agent_runs=0 and all agent cost totals are 0, so no task-attributed cost exists; CPVO is unknown, not zero."
+    },
+    "bi": {
+      "claims": 177,
+      "claimsDraft": 177,
+      "claimsActive": 0,
+      "evidence": 177,
+      "claimCitations": 177,
+      "nodes": 1133,
+      "edges": 1835,
+      "nodeVersions": 1133,
+      "edgeVersions": 1835,
+      "edgeEvidence": 0,
+      "nodeTypes": {
+        "concept": 448,
+        "evidence": 177,
+        "passage": 177,
+        "claim": 115,
+        "example": 90,
+        "template": 41,
+        "proof": 31,
+        "explanation": 20,
+        "rule": 20,
+        "source": 10,
+        "vertical": 4
+      },
+      "edgeTypes": {
+        "about_topic": 323,
+        "applies_to": 226,
+        "evidence_from_passage": 177,
+        "passage_from_source": 177,
+        "supported_by": 177,
+        "HAS_CAPABILITY": 175,
+        "USES_STACK": 137,
+        "template_fit": 91,
+        "REQUIRES_BINDING": 58,
+        "concern_of": 47,
+        "derived_from": 45,
+        "looks_like": 45,
+        "HAS_KEYWORD": 41,
+        "SOURCED_FROM": 41,
+        "in_family": 41,
+        "does_not_like": 34
+      },
+      "sources": 10,
+      "sourceBodiesVerified": 0,
+      "sourceBodiesUnverified": 10,
+      "rules": 20,
+      "rulesDraft": 20,
+      "rulesActive": 0,
+      "topics": 82,
+      "ingestionRuns": 2,
+      "caveat": "BI is an evidence-linked draft knowledge base: all claims status=draft, all 10 source bodies body_verified=0, rules draft, evidence rows are observed passages not verified outcomes. S1 is an owner attachment; S8 is owner-provided peer review that S8-L02 says is expert input, not authority. BI nodes support design and provenance; they are not verified reward evidence."
+    }
+  },
+  "principles": [
+    {
+      "id": "P1",
+      "statement": "Reward only validated outcomes, never activity, speed, tool counts, token counts or task counts.",
+      "evidenceRef": "rule.core.rank_cost_per_validated_outcome@1; rule.trap.goodhart_scoring@1; bi:claim:S5-C01; bi:claim:S7-D04; bi:claim:S2-C01; workers/findings/src/agents.mjs:75-92"
+    },
+    {
+      "id": "P2",
+      "statement": "Rank/compare only by cost per validated outcome on clean same-role-version cohorts with a minimum validated sample; raw averages are profile data.",
+      "evidenceRef": "rule.core.rank_cost_per_validated_outcome@1; rule.trap.goodhart_scoring@1; workers/findings/src/agents.mjs:29-31,88-92,223-246"
+    },
+    {
+      "id": "P3",
+      "statement": "Agents cannot write their own performance record or reward event; recording is Host-only.",
+      "evidenceRef": "rule.core.no_self_performance_write@1; workers/findings/src/agents.mjs:317-334,356-359; printed/AGENTS.md:29-36"
+    },
+    {
+      "id": "P4",
+      "statement": "Quality gates win: a high velocity ratio or fast completion is not success; success is a validated outcome at quality.",
+      "evidenceRef": "rule.cp.velocity_quality_gates_win@1; core/ai-os-core-plan.v1.json:140"
+    },
+    {
+      "id": "P5",
+      "statement": "No numeric targets, weights, caps, thresholds or observation windows are invented; owner approval is required and unapproved values are null.",
+      "evidenceRef": "rule.cp.velocity_no_invented_targets@1; bi:claim:S1-L02; bi:claim:S1-L03; db/0033_pm_control_plane.sql:158-159"
+    },
+    {
+      "id": "P6",
+      "statement": "Unknown is not zero: a missing cost, quality, evidence verification, failure class or metric is reported as null/unknown and excludes the item from ranking rather than ranking it as best.",
+      "evidenceRef": "core/ai-os-core-plan.v1.json:109; lead decision 2026-12-16 (CPVO unknown when cost null); bi:claim:S1-C03, bi:claim:S1-C11"
+    },
+    {
+      "id": "P7",
+      "statement": "Dollars are the primary economic measure; reward points are secondary management preferences and are not emitted until the owner approves weights/targets/release rules.",
+      "evidenceRef": "bi:claim:S1-C08; bi:claim:S1-C07; bi:claim:S1-D01; db/0033_pm_control_plane.sql:158-159"
+    },
+    {
+      "id": "P8",
+      "statement": "Done is not validated: task.status='done' requires only any evidence row; a validated outcome requires an independent gate_result approve plus at least one verified evidence row.",
+      "evidenceRef": "db/0025_work_record.sql:222-235; db/0025_work_record.sql:132-151; lead decision 2026-12-16"
+    },
+    {
+      "id": "P9",
+      "statement": "Velocity is a capacity/health guardrail with owner-set targets, never a reward input and never an instruction to spawn agents without useful work.",
+      "evidenceRef": "rule.cp.velocity_capacity_cap@1; rule.cp.velocity_cap_is_limit@1; rule.cp.velocity_no_invented_targets@1; db/0033_pm_control_plane.sql:54-76,204-207"
+    },
+    {
+      "id": "P10",
+      "statement": "Authoritative relationships are structured, versioned, evidence-classified and Host-written; an LLM does not freely populate authoritative relationships, and a relation never grants resource access.",
+      "evidenceRef": "bi:claim:S8-C13; bi:claim:S8-C14; bi:claim:S8-C15; bi:claim:S8-D01; bi:claim:S8-C18"
+    }
+  ],
+  "metricDefinitions": {
+    "validatedOutcome": {
+      "id": "validated_outcome",
+      "kind": "event_predicate",
+      "definition": "A task outcome is validated only when: (1) the task's terminal gate_result (highest attempt, not superseded) has outcome='approve'; (2) the task has at least one evidence row with verification='verified'; (3) the gate reviewer is independent of the author (reviewer_session <> author_session, enforced by DB CHECK); (4) if requires_approval=1 then approval_status='approved' (enforced by DB CHECK for approve).",
+      "requiredTables": ["task", "gate_result", "evidence", "reward_event"],
+      "terminalGate": "highest attempt per task: gate_result.attempt = (SELECT MAX(attempt) FROM gate_result g2 WHERE g2.task_id = task.id)",
+      "notSufficient": [
+        "task.status='done' (done requires only any evidence row)",
+        "deliverable.status='submitted' or 'approved'",
+        "gate_result.outcome='approve' without verified evidence",
+        "an agent-reported validatedOutcome boolean without a gate_result"
+      ],
+      "status": "design-and-lead-decision; predicate enforced by POST /api/pm/reward-event (in progress at research time)",
+      "currentLive": { "validatedEvents": 0, "gateResults": 0, "gateApproves": 0, "verifiedEvidence": 0, "doneTasks": 11, "doneTasksValidated": 0 },
+      "evidenceRef": "db/0025_work_record.sql:132-151,222-235; db/0033_pm_control_plane.sql:158-175; lead decision 2026-12-16; bi:claim:S1-C03"
+    },
+    "costPerValidatedOutcome": {
+      "id": "cost_per_validated_outcome",
+      "kind": "ratio_metric",
+      "unit": "USD per validated outcome",
+      "direction": "lower_is_better",
+      "definition": "Sum of attributed cost_usd over validated outcomes in a clean same-role-version cohort divided by the number of validated outcomes with known cost; unknown when no costed validated outcome exists; never impute missing cost as 0.",
+      "rankingUse": "The only ranking signal for agents/cohorts as implemented in workers/findings/src/agents.mjs (ranking.costPerValidatedOutcome). Raw averages (cost/run, first-token ms, reasoning ms, tool calls, tool ms, tokens, revisions) are profile data, never ranking data.",
+      "eligibility": {
+        "clean": "fairness_class='clean' AND run_class='clean'",
+        "excluded": ["unfair", "exhibition", "contaminated", "unknown fairness"],
+        "cohort": "same roleId and roleVersion; aggregates across versions are not comparable",
+        "minimumValidatedSample": 3,
+        "minimumValidatedSampleStatus": "derived_from_existing_implementation (agents.mjs leaderboard default minSample=3); rule requires a minimum sample but sets no number; owner may override"
+      },
+      "formula": {
+        "expression": "CPVO = SUM(cost_usd of eligible validated events with cost_usd IS NOT NULL) / COUNT(eligible validated events with cost_usd IS NOT NULL)",
+        "nullPolicy": "If COUNT(costed validated events) = 0 then CPVO = null (unknown). If some validated events lack cost, report costedValidatedEvents and validatedEvents separately; do not treat missing cost as 0.",
+        "rounding": "4 decimal places (matches agents.mjs round())"
+      },
+      "sqlFromRewardEvent": "SELECT r.cohort, COUNT(*) AS validated_events, COUNT(r.cost_usd) AS costed_validated_events, CASE WHEN COUNT(r.cost_usd) = 0 THEN NULL ELSE ROUND(SUM(r.cost_usd) / COUNT(r.cost_usd), 4) END AS cost_per_validated_outcome FROM reward_event r WHERE r.project_id = 'proj-race-team' AND r.outcome = 'validated' AND r.fairness_class = 'clean' AND r.run_class = 'clean' GROUP BY r.cohort HAVING COUNT(r.cost_usd) >= 3",
+      "sqlFromAgentRunsExisting": "SELECT agent_id, role_version, COUNT(*) AS validated_sample, ROUND(SUM(cost_usd) / COUNT(*), 4) AS cost_per_validated_outcome FROM agent_runs WHERE COALESCE(validated_outcome,0) = 1 AND fairness_class = 'clean' AND run_class = 'clean' GROUP BY agent_id, role_version HAVING COUNT(*) >= 3 ORDER BY cost_per_validated_outcome ASC",
+      "existingImplementationCaveat": "agents.mjs treats missing costUsd as 0 (num() fallback at agents.mjs:19-22,154,49) and agent_runs.cost_usd is NOT NULL DEFAULT 0 (workers/findings/migrations/0002_agents_messages.sql:40); a run recorded without cost would rank as $0 best. reward_event.cost_usd is nullable and the CPVO formula above requires cost_usd IS NOT NULL, so the ledger avoids this; do not copy the zero-default into reward_event.",
+      "currentLive": { "value": null, "reason": "No validated outcomes (gate_result=0, verified evidence=0) and no costed runs (agent_runs=0; all agent total_cost_usd=0)." },
+      "evidenceRef": "rule.core.rank_cost_per_validated_outcome@1; rule.trap.goodhart_scoring@1; workers/findings/src/agents.mjs:29-31,33-101,223-246; workers/findings/migrations/0002_agents_messages.sql:40; lead decision 2026-12-16"
+    },
+    "verifiedCompletionRate": {
+      "id": "verified_completion_rate",
+      "kind": "diagnostic_ratio",
+      "definition": "Count of tasks reaching a terminal validated outcome divided by count of tasks that reached review or a terminal gate decision in the same cohort/window.",
+      "rewardUse": "diagnostic only; not a reward input; threshold is null (candidate S1 90% is unapproved).",
+      "threshold": null,
+      "thresholdReason": "bi:claim:S1-C10 / S1-C06 propose 90% verified completion, but bi:claim:S1-L02 states thresholds/release rules are proposed examples with no real company results, bi:claim:S1-L03 says evidence checks are manual, and bi:rule-09 says aggregate inputs cannot establish statistical confidence. Owner approval required.",
+      "currentLive": { "numerator": 0, "denominator": 0, "value": null, "reason": "gate_result=0; no task has reached a terminal gate decision." },
+      "evidenceRef": "bi:claim:S1-C06; bi:claim:S1-C10; bi:claim:S1-L02; bi:claim:S1-L03; bi:claim:S1-C11"
+    },
+    "rewardScoreCandidate": {
+      "id": "reward_score",
+      "kind": "candidate_formula_not_active",
+      "definition": "S1 reward score = sum over objectives of weight_i * clamp(change_toward_objective_i / target_i, -1, +1); targets are absolute improvements for the cohort; each term capped at +/-100% of its target; weights sum to 100.",
+      "status": "candidate_from_owner_attachment_not_approved",
+      "weights": null,
+      "targets": null,
+      "perTermCap": null,
+      "weightsSum": null,
+      "reason": "bi:claim:S1-L02 states weights, thresholds, targets and release rules are proposed examples with no real company results or published optimal weights implied; bi:claim:S1-C07 and S1-D01 are status=draft. No reward points are emitted; reward_event records outcome events only.",
+      "evidenceRef": "bi:claim:S1-C07; bi:claim:S1-D01; bi:claim:S1-L02; bi:claim:S1-C08; db/0033_pm_control_plane.sql:158-159"
+    },
+    "netGainPerEligibleRequest": {
+      "id": "net_gain_per_eligible_request",
+      "kind": "not_computable_from_board_data",
+      "definition": "S1 headline economic measure: net gain per eligible request, retaining failed/abandoned/escalated requests in the denominator, counting a verified outcome once after independent acceptance and the observation window, with all workflow costs and residual-loss exposure.",
+      "status": "not_computable",
+      "value": null,
+      "missingInputs": [
+        "eligible request cohort and expected eligible volume",
+        "realized contribution/value per outcome (no benefit or savings field in the PM board)",
+        "failed/abandoned/escalated request population (the board models tasks, not a request population)",
+        "incident probability and retained severity for residual loss",
+        "shared-cost allocation across workflows"
+      ],
+      "reason": "The PM board models tasks, gates, evidence and agent cost; it has no request population, benefit/value, savings or incident-loss data. Importing S1 net-gain formulas would require new data not present in the schema. CPVO (cost side only) is the metric the board can support once cost telemetry exists.",
+      "evidenceRef": "bi:claim:S1-C01; bi:claim:S1-C03; bi:claim:S1-C04; bi:claim:S1-C12; bi:claim:S1-C13; bi:claim:S1-C11"
+    },
+    "rawProfileAverages": {
+      "id": "raw_profile_averages",
+      "kind": "profile_data_not_ranking",
+      "fields": ["costUsdPerRun", "firstTokenMs", "reasoningMs", "toolCalls", "toolMs", "inputTokens", "outputTokens", "cacheReadTokens", "revisions"],
+      "rule": "Raw averages are profile data, never ranking data; speed, tool counts and activity are explicitly not reward inputs.",
+      "evidenceRef": "workers/findings/src/agents.mjs:75-86; rule.trap.goodhart_scoring@1; bi:claim:S7-D04; bi:claim:S5-C01"
+    }
+  },
+  "rewardEvent": {
+    "table": "reward_event",
+    "migration": "db/0033_pm_control_plane.sql:158-175 plus lead-directed amendment (fairness_class, run_class, observation_window_seconds, outcome includes escalated, unique index on gate_result_id)",
+    "granularity": "One append-only row per terminal gate_result attempt for a task; keyed to gate_result_id; no event for activity, status transitions, velocity samples, comments, tool calls or elapsed time.",
+    "canonicalRole": "reward_event is the canonical validated-outcome ledger; agent_runs remains raw run telemetry and agent validated_* columns remain projections.",
+    "fields": [
+      { "name": "id", "type": "TEXT", "nullable": false, "source": "recorder-generated id (e.g. rel_<gateResultId> or host id)", "notes": "append-only" },
+      { "name": "project_id", "type": "TEXT", "nullable": false, "source": "task.project_id", "notes": "pilot proj-race-team" },
+      { "name": "agent_id", "type": "TEXT", "nullable": true, "source": "agent_session.agent_id for the author/owner session; agents.id when registered", "notes": "null when unknown; never invent" },
+      { "name": "session_id", "type": "TEXT", "nullable": true, "source": "task.owner_session / gate_result.author_session", "notes": "the author/owner session, not the reviewer" },
+      { "name": "task_id", "type": "TEXT", "nullable": true, "source": "gate_result.task_id", "notes": "must match gate_result.task_id" },
+      { "name": "gate_result_id", "type": "TEXT", "nullable": false, "source": "gate_result.id", "notes": "unique (lead amendment); idempotency anchor" },
+      { "name": "outcome", "type": "TEXT", "nullable": false, "enum": ["validated", "returned", "blocked", "escalated"], "source": "derived from gate_result.outcome + verified evidence", "notes": "validated requires approve + >=1 verified evidence; escalated added by lead amendment" },
+      { "name": "cost_usd", "type": "REAL", "nullable": true, "source": "Host cost telemetry attributed to the task/run; currently no source", "notes": "NULL means unknown; never default to 0; CPVO uses cost_usd IS NOT NULL only" },
+      { "name": "quality_score", "type": "REAL", "nullable": true, "source": "approved quality formula only; onboarding completeness score/100 for onboarding/research stage when computed; otherwise null", "notes": "0..1 scale to match agent_runs.quality_score clamp; null when no approved formula" },
+      { "name": "failure_class", "type": "TEXT", "nullable": true, "source": "owner-approved taxonomy; currently no taxonomy exists", "notes": "required in practice for returned/blocked/escalated; null/unknown for validated; do not use free prose" },
+      { "name": "cohort", "type": "TEXT", "nullable": false, "source": "task.role_id || '@' || task.role_version", "notes": "same-role-version segment; unknown -> ineligible" },
+      { "name": "observation_window_seconds", "type": "INTEGER", "nullable": true, "source": "owner-approved observation window; currently no value", "notes": "added by lead amendment; null = not configured, do not invent; S1-C03 requires an agreed observation window before counting a verified outcome once" },
+      { "name": "fairness_class", "type": "TEXT", "nullable": false, "source": "Host classification; mirrors agent_runs.fairness_class", "notes": "clean|exhibition|unfair|contaminated|unknown; added by lead amendment; only clean is rank-eligible" },
+      { "name": "run_class", "type": "TEXT", "nullable": false, "source": "Host classification; mirrors agent_runs.run_class", "notes": "clean|exhibition|unfair|unknown; added by lead amendment; only clean is rank-eligible" },
+      { "name": "basis_json", "type": "TEXT", "nullable": false, "source": "structured provenance object, json_valid", "notes": "no prose; see basisJsonRequiredKeys" },
+      { "name": "recorded_by", "type": "TEXT", "nullable": false, "source": "Host path identity (e.g. host:reward-ledger@1 or actor from host token)", "notes": "agent tokens refused; no self-report" },
+      { "name": "recorded_at", "type": "TEXT", "nullable": false, "source": "UTC instant", "notes": "append-only" }
+    ],
+    "outcomeMapping": [
+      { "gateResultOutcome": "approve", "verifiedEvidence": ">=1 verified evidence", "rewardOutcome": "validated", "notes": "recorded via Host-only POST /api/pm/reward-event" },
+      { "gateResultOutcome": "approve", "verifiedEvidence": "0 verified evidence", "rewardOutcome": null, "notes": "no validated event; approval without verified evidence is not a validated outcome; surface evidence gap (proposed failureClass 'verified_evidence_missing' pending taxonomy)" },
+      { "gateResultOutcome": "return", "verifiedEvidence": "any", "rewardOutcome": "returned", "notes": "failure_class required; value from owner-approved taxonomy" },
+      { "gateResultOutcome": "block", "verifiedEvidence": "any", "rewardOutcome": "blocked", "notes": "failure_class required" },
+      { "gateResultOutcome": "escalate", "verifiedEvidence": "any", "rewardOutcome": "escalated", "notes": "added by lead amendment; if 0033 lands without escalated, map to blocked with basis.gateOutcome='escalate' and failure_class='gate:escalate' (proposed)" }
+    ],
+    "validatedPredicateSql": "SELECT g.id AS gate_result_id, t.id AS task_id, t.project_id, t.role_id || '@' || t.role_version AS cohort, g.author_session AS session_id, g.outcome AS gate_outcome, g.decided_at, (SELECT COUNT(*) FROM evidence e WHERE e.task_id = t.id AND e.verification = 'verified') AS verified_evidence_count FROM gate_result g JOIN task t ON t.id = g.task_id WHERE t.project_id = 'proj-race-team' AND g.outcome = 'approve' AND g.attempt = (SELECT MAX(g2.attempt) FROM gate_result g2 WHERE g2.task_id = t.id) AND EXISTS (SELECT 1 FROM evidence e WHERE e.task_id = t.id AND e.verification = 'verified') ORDER BY g.decided_at",
+    "validatedPredicateDryRun": { "rows": 0, "reason": "gate_result=0 and verified evidence=0; predicate is sound and currently unsatisfiable until the first-validated-outcome runbook is executed" },
+    "basisJsonRequiredKeys": [
+      "gateOutcome", "gateAttempt", "subjectDigest", "evidenceRefs", "verifiedEvidenceIds", "roleId", "roleVersion",
+      "costSource", "qualitySource", "fairnessClass", "runClass", "observationWindowConfigured", "formulaVersion"
+    ],
+    "basisJsonOptionalKeys": ["agentRunIds", "deliverableId", "claimIds", "knowledgeNodeIds", "acceptanceRefs", "failureDetail"],
+    "idempotency": "One reward_event per gate_result_id (unique index); replay returns existing event or conflict; no duplicate events on retries.",
+    "recordingAuthority": "Host-only POST /api/pm/reward-event; agents cannot self-report (rule.core.no_self_performance_write@1).",
+    "currentLive": { "tableExists": false, "events": 0, "byOutcome": { "validated": 0, "returned": 0, "blocked": 0, "escalated": 0 }, "reason": "migration 0033 not applied at research time" },
+    "missingInputs": [
+      "verified evidence: 0 verified rows, and no Worker path can insert verified evidence while P3 evidence_identity=0",
+      "cost telemetry: agent_runs=0, no task_id on agent_runs, no LLM/tool cost feed, all agent total_cost_usd=0",
+      "failure_class taxonomy: none defined in repo/docs/DB; agent_runs.failure_class is free text and unused",
+      "observation window: no value or policy; S1-C03 says 'agreed observation window'",
+      "quality formula outside onboarding/research: none approved",
+      "owner-approved weights/targets/release thresholds: none"
+    ]
+  },
+  "cohortRules": {
+    "format": "<roleId>@<roleVersion>",
+    "examples": ["rt/planner@2026-12", "rt/reviewer@2026-12", "rt/lead@2026-12", "rt/researcher@2026-12", "rt/publishing@2026-12"],
+    "source": "task.role_id and task.role_version (pilot tasks all have role_id and role_version='2026-12'; 5 distinct roles)",
+    "rules": [
+      "Compare and rank only within the same roleId and roleVersion; aggregates across versions are not comparable.",
+      "A cohort with unknown role or version is ineligible for ranking (never aggregate into a catch-all).",
+      "Exclude fairness_class != clean or run_class != clean (unfair, exhibition, contaminated, unknown) from ranking; keep them in profile data.",
+      "Minimum validated sample: 3 (derived from existing leaderboard default); below sample, report 'insufficient validated sample' and do not rank.",
+      "Existing agent leaderboard segments by role_version with optional role filter; the rewards ledger uses roleId@roleVersion as the stricter cohort key."
+    ],
+    "status": "design aligned with rule.trap.goodhart_scoring@1 and existing agents.mjs leaderboard; owner can confirm role-version-only cohorting",
+    "evidenceRef": "rule.trap.goodhart_scoring@1; rule.core.rank_cost_per_validated_outcome@1; workers/findings/src/agents.mjs:223-246; live task cohort query"
+  },
+  "failureClassRules": {
+    "fields": ["agent_runs.failure_class (existing free TEXT)", "reward_event.failure_class (0033)"],
+    "existingTaxonomy": null,
+    "existingBehaviour": "agents.mjs groups failures by run.failure_class || 'unclassified' and reports top defect classes; no enum or taxonomy is defined anywhere in repo/docs/DB; agent_runs=0 so no values exist.",
+    "status": "unknown; owner-approved taxonomy required",
+    "fallback": "unclassified (existing agents.mjs fallback); null only when not applicable",
+    "proposedMinimalDerivation": {
+      "status": "proposed_not_owner_approved",
+      "mapping": [
+        { "gateResultOutcome": "return", "failureClass": "gate:return" },
+        { "gateResultOutcome": "block", "failureClass": "gate:block" },
+        { "gateResultOutcome": "escalate", "failureClass": "gate:escalate" },
+        { "gateResultOutcome": "approve", "verifiedEvidence": "0", "failureClass": "evidence:verified_missing" },
+        { "otherwise": "unclassified" }
+      ],
+      "note": "Derived only from existing gate_result outcomes and the verified-evidence predicate; no new failure categories are invented. Owner may replace with a richer taxonomy."
+    },
+    "useInRewards": [
+      "Recorded on every non-validated reward_event; reported as failure distribution.",
+      "Never silently convert failure_class into a points penalty or cost adjustment until the owner approves weights.",
+      "Failure distribution is diagnostic context, not a ranking metric; ranking remains CPVO on clean validated outcomes only."
+    ],
+    "evidenceRef": "workers/findings/src/agents.mjs:42-48,98-99; rule.trap.goodhart_scoring@1; bi:claim:S1-E01; bi:claim:S8-X04"
+  },
+  "thresholds": [
+    { "id": "minValidatedSample", "value": 3, "status": "derived_from_existing_implementation", "source": "workers/findings/src/agents.mjs:223,233; route default minSample=3 at agents.mjs:373", "note": "Rule says 'minimum sample' with no number; 3 is the existing implemented default. Owner may override via minSample. Not a payout threshold." },
+    { "id": "verifiedCompletionRateMin", "value": null, "candidate": 0.9, "status": "candidate_not_approved", "source": "bi:claim:S1-C10; bi:claim:S1-C06", "reason": "S1-L02 says thresholds are proposed examples; S1-L03 says evidence checks are manual; owner approval required." },
+    { "id": "lowerConfidenceBoundNetGainMin", "value": null, "candidate": 0, "status": "candidate_not_approved", "source": "bi:claim:S1-C09", "reason": "Requires an owner-approved statistical method and data; S1-C11 says aggregate inputs cannot establish confidence." },
+    { "id": "perTermCap", "value": null, "candidate": 1.0, "status": "candidate_not_approved", "source": "bi:claim:S1-C07", "reason": "±100% cap is a proposed example in S1; weights/targets unapproved; no points emitted." },
+    { "id": "weightsSum", "value": null, "candidate": 100, "status": "candidate_not_approved", "source": "bi:claim:S1-C07", "reason": "Weights and targets are null until owner approves; no reward points emitted." },
+    { "id": "observationWindowSeconds", "value": null, "status": "owner_decision_required", "source": "bi:claim:S1-C03; lead amendment adds reward_event.observation_window_seconds", "reason": "No agreed window exists; do not invent. Validated events may be recorded with observation_window_seconds=null only if the owner accepts counting before a window is configured; otherwise leave counting pending." },
+    { "id": "maxAgents", "value": 8, "status": "owner_set", "source": "db/0033_pm_control_plane.sql:204-207; capacity_source owner-2026-12-16", "note": "Velocity guardrail only, not a reward input." },
+    { "id": "targetAverageAgents", "value": 6, "status": "owner_set", "source": "db/0033_pm_control_plane.sql:204-207; owner-2026-12-16", "note": "Velocity target only; no observed samples exist yet (velocity_sample=0)." },
+    { "id": "targetUtilization", "value": 0.75, "status": "owner_set", "source": "db/0033_pm_control_plane.sql:204-207; owner-2026-12-16", "note": "Velocity target only." },
+    { "id": "measurementWindowSeconds", "value": 3600, "status": "owner_set", "source": "db/0033_pm_control_plane.sql:204-207; owner-2026-12-16", "note": "Velocity telemetry window only." }
+  ],
+  "goodhartControls": [
+    { "id": "G1", "control": "Forbidden reward inputs", "detail": "Speed (first_token_ms), tool calls, tool ms, reasoning ms, token counts, revisions, task/activity counts, board event counts, velocity ratio. These are profile/diagnostic data only.", "evidenceRef": "rule.trap.goodhart_scoring@1; workers/findings/src/agents.mjs:75-86; bi:claim:S7-D04; bi:claim:S5-C01" },
+    { "id": "G2", "control": "Clean-run exclusion", "detail": "Only fairness_class='clean' AND run_class='clean' are rank-eligible; unfair, exhibition, contaminated and unknown are excluded from ranking.", "evidenceRef": "workers/findings/src/agents.mjs:29-31,243; rule.trap.goodhart_scoring@1" },
+    { "id": "G3", "control": "Same-version cohort", "detail": "Rank/report only within roleId@roleVersion; never aggregate across role versions.", "evidenceRef": "rule.trap.goodhart_scoring@1; agents.mjs:224,231" },
+    { "id": "G4", "control": "Minimum validated sample", "detail": "Do not rank below 3 validated outcomes (derived default); display 'insufficient validated sample'.", "evidenceRef": "agents.mjs:223,233" },
+    { "id": "G5", "control": "Independent gate + verified evidence", "detail": "Validated requires gate_result approve by a reviewer different from the author and >=1 verified evidence row; done alone is not validated.", "evidenceRef": "db/0025_work_record.sql:132-151,222-235; rule.core.rank_cost_per_validated_outcome@1" },
+    { "id": "G6", "control": "No self-report", "detail": "Host-only recording; agents cannot write runs or reward events. Reviewer independence enforced by CHECK and approval-routing.", "evidenceRef": "rule.core.no_self_performance_write@1; agents.mjs:317-334,356-359; approval-routing.mjs:604-606,662" },
+    { "id": "G7", "control": "Failure classes are diagnostic", "detail": "Tie failures to a failure_class (taxonomy pending) for diagnosis; no points/cost penalty until owner approves weights.", "evidenceRef": "rule.trap.goodhart_scoring@1; agents.mjs:42-48" },
+    { "id": "G8", "control": "Unknown is not zero", "detail": "Null cost/quality/evidence/cohort excludes or marks unknown; CPVO null until costed validated outcomes exist; no zero-imputation.", "evidenceRef": "core/ai-os-core-plan.v1.json:109; lead decision 2026-12-16" },
+    { "id": "G9", "control": "Quality gates win", "detail": "Velocity, speed and throughput never override or substitute for a validated outcome at quality.", "evidenceRef": "rule.cp.velocity_quality_gates_win@1" },
+    { "id": "G10", "control": "No invented targets/weights", "detail": "Unapproved thresholds are null with reasons; owner approval required. S1 examples are candidate data.", "evidenceRef": "rule.cp.velocity_no_invented_targets@1; bi:claim:S1-L02; bi:claim:S1-L03" },
+    { "id": "G11", "control": "One claim per row, evidence-linked", "detail": "Board claims are atomic statements with claim_evidence refs; no prose-only board blobs; knowledge links carry evidenceRef and evidence classification.", "evidenceRef": "db/0033_pm_control_plane.sql:120-156; bi:claim:S8-C14; bi:claim:S8-C13" },
+    { "id": "G12", "control": "No contradictory ledgers", "detail": "reward_event is canonical for PM validated outcomes; agent_runs remains raw telemetry; agent_runs.validatedOutcome must be derived from reward_event, not independently supplied.", "evidenceRef": "lead decision 2026-12-16; agents.mjs:146,185-186" }
+  ],
+  "boardStructureRules": [
+    { "id": "B1", "rule": "Every pilot task in in_progress has goal_id, owner_session, due_at and non-empty acceptance_json; every task carries acceptance_json (structured criteria) and knowledge_refs_json (BI node IDs).", "evidenceRef": "db/0033_pm_control_plane.sql:27-49; brief structured enforcement" },
+    { "id": "B2", "rule": "Goal carries target_at and non-empty success_criteria_json; project_focus carries stage, objective, active_goal_id, success_criteria_json and knowledge_refs_json.", "evidenceRef": "db/0033_pm_control_plane.sql:27-49" },
+    { "id": "B3", "rule": "Completion is a gate outcome, not a status change: task.status='done' is a board state; reward_event is emitted only from a terminal gate_result approve + verified evidence. UI labels done without a gate as 'done (ungated/not validated)'.", "evidenceRef": "db/0025_work_record.sql:208-235; rule.core.rank_cost_per_validated_outcome@1" },
+    { "id": "B4", "rule": "Claims are one atomic statement per row with claim_evidence rows; claim status 'verified' requires independent gate evidence, never caller assertion; evidence-ref-only confidence is recorded, not self-scored.", "evidenceRef": "db/0033_pm_control_plane.sql:120-141; rule.scoring.validation_not_agent_review@1; bi:claim:S8-C14" },
+    { "id": "B5", "rule": "Knowledge links are a separate row per (entity, graph, node, relation), append-only, carrying only existing BI nodes; node/claim labels and types are resolved from BI_DB at read time.", "evidenceRef": "db/0033_pm_control_plane.sql:146-156; workers/findings/src/pm-api.mjs:1684-1729" },
+    { "id": "B6", "rule": "Velocity is displayed as owner-set setting plus observed time-weighted samples; no velocity value is a reward input; singleThreadReason records a true bottleneck.", "evidenceRef": "rule.cp.velocity_average_deployed@1; rule.cp.velocity_telemetry_samples@1; rule.cp.velocity_single_thread_reason@1; db/0033_pm_control_plane.sql:54-76" },
+    { "id": "B7", "rule": "Rewards UI shows ledger counts, outcome distribution, CPVO with explicit unknown reasons, and design status; never fake points, never a leaderboard without enough sample.", "evidenceRef": "brief rewards section; rule.core.rank_cost_per_validated_outcome@1; G4/G8" },
+    { "id": "B8", "rule": "First validated outcome runs through the P3 identity path: repo_binding + task_binding + evidence(verified) + evidence_identity + independent gate_result approve + Host reward_event. See firstValidatedOutcomeRunbook.", "evidenceRef": "db/0028_repo_authority.sql:7-65,167-184; db/0025_work_record.sql:132-151; workers/findings/src/approval-routing.mjs:642-688; workers/findings/src/pm-api.mjs:1465-1526" }
+  ],
+  "knowledgeContinuity": {
+    "model": "S8 four graphs as logical views over structured D1 records: knowledge (BI nodes/edges + PM claims/evidence), governance (focus/goals/tasks/gates/decisions/approval/agent_session), execution (board_event, task transitions, agent_runs, velocity_sample), economic (reward_event, cost/quality). PM knowledge_link rows bridge governance entities to BI nodes.",
+    "lifecycle": ["idea", "research", "plan", "build", "review", "publish", "operate"],
+    "biNodeTypes": ["claim", "example", "explanation", "proof", "concept", "rule", "source", "passage", "evidence", "template", "vertical"],
+    "biEdgeTypesCarryingProvenance": ["supported_by", "evidence_from_passage", "passage_from_source", "about_topic", "derived_from", "concern_of", "applies_to", "SOURCED_FROM"],
+    "relationSemantics": {
+      "derived-from": "entity is derived from the BI node (research/plan/design cite the claim or concept)",
+      "supports": "entity supplies evidence/implementation that supports or validates the BI node",
+      "defines": "entity defines the schema, vocabulary or contract represented by the BI node",
+      "targets": "goal/project aims to realize or verify the BI node's concept/outcome",
+      "publishes": "project/task/deliverable publishes the flow or claim as an output of the work"
+    },
+    "seedLinks": { "file": "docs/research/pm-rewards-kg/knowledge-links.json", "rows": 25, "distinctNodes": 25, "claimBackedNodes": 20, "topicNodes": 5, "verified": true },
+    "claimEvidenceModel": {
+      "pmClaims": "claim rows (objective, acceptance, finding, requirement, constraint, decision) one atomic statement each; claim_evidence rows reference BI evidence IDs (e.g. evidence:S8-C07) or governance evidence IDs with source and relation supports|contradicts.",
+      "linking": "PM claim -> BI claim node (item:*) via knowledge_link relation derived-from/supports when useful; claim_evidence provides the evidence ref. BI evidence rows are observations/passages, not verified outcomes.",
+      "verifiedClaim": "claim status 'verified' only after an independent gate approves the deliverable carrying the claim and the referenced evidence is verified; until then status is proposed or supported."
+    },
+    "gaps": [
+      "No claim, claim_evidence or knowledge_link rows exist yet (0033 not applied).",
+      "Pilot has 0 goals, so focus/goal -> task continuity is not yet representable until G-139 and tasks T-665..T-670 exist.",
+      "No worker route sets claim.status='verified' with a gate check; API currently allows caller-supplied status; recommend Host/reviewer-only verification transition.",
+      "BI node validation uses existence in BI_DB only; BI claims are draft and sources unverified, so links are provenance, not proof.",
+      "No stage-transition history table: project_focus stage changes are audited as board_event project/focus_set; stage does not block tasks."
+    ]
+  },
+  "firstValidatedOutcomeRunbook": {
+    "goal": "Produce exactly one genuinely validated outcome (and therefore one validated reward_event) without faking verification; CPVO remains null because cost is unknown.",
+    "blockingPrerequisite": "No Worker route writes repo_binding, worktree, task_binding or evidence_identity (pm-api.mjs only refuses verification=verified at :1496); P3 operator path or P3 implementation is required. All four tables are empty live.",
+    "candidateTask": "Any non-legacy pilot task under review (for example T-669 research if its role is rt/researcher@2026-12, reviewed by the independent reviewer session that owns T-670 with role rt/reviewer).",
+    "rowsInOrder": [
+      { "table": "repo_binding", "key": "id = rb-proj-race-team-1", "must": "project_id='proj-race-team', repo, default_branch, pinned_commit=<commit containing artifact>, environment, account_id='6ebd6fd405000633fd2129468f69c9da', database_id='fdfa0143-9dff-4868-b8aa-b65d7da51023', worker_name='race-team-findings', status='active'", "writer": "Host/P3 operator (owner-approved)" },
+      { "table": "task_binding", "key": "task_id=<TASK_ID>", "must": "repo_binding_id=rb-proj-race-team-1, branch, commit_sha=<same commit as evidence_identity>, bound_by, bound_at; worktree_id may be null", "writer": "Host/P3 operator" },
+      { "table": "evidence", "key": "id=ev-<slug>", "must": "task_id=<TASK_ID>, repo_binding_id=rb-proj-race-team-1, kind, path=<repo-relative>, digest=sha256(file bytes), produced_by=<author session>, produced_at, verification='verified', reviewer_ref=<reviewer session or gate id>", "writer": "Host/P3 operator; append-only (no UPDATE)" },
+      { "table": "evidence_identity", "key": "evidence_id=ev-<slug>", "must": "repo_binding_id=rb-proj-race-team-1, repo_path=<same path>, repo_sha256=<same 64-hex digest>, commit_sha=<same commit>, account_id, database_id, worker_name='race-team-findings', worker_version=<deployed worker version from deploy receipt>", "writer": "Host/P3 operator; append-only" },
+      { "table": "gate_result", "key": "id=gr-...", "must": "task_id=<TASK_ID>, outcome='approve', requires_approval=0, approval_status=null, subject_digest=<same 64-hex digest as evidence>, attempt=MAX+1, reviewer_session=<independent rt/reviewer session>, reviewer_kind='agent' or 'human', author_session=<task owner session>, reason, decided_at", "writer": "Host-only POST /api/approval-routing/gate-results (reviewer must hold rt/reviewer position via planning assignment/task/session_binding)" },
+      { "table": "reward_event", "key": "gate_result_id=<gr id>", "must": "outcome='validated', project_id='proj-race-team', task_id=<TASK_ID>, agent_id=null or registered, session_id=<author session>, cohort=<roleId>@<roleVersion>, cost_usd=null, quality_score=null, failure_class=null, fairness_class='clean', run_class='clean', observation_window_seconds=null, basis_json structured, recorded_by='host:...'", "writer": "Host-only POST /api/pm/reward-event (in progress) or governed Host recorder" }
+    ],
+    "verification": [
+      "SELECT * FROM v_repo_authority_divergence; expect identified_evidence=1, verified_evidence_unidentified=0, and 0 unbound active evidence for the new row",
+      "SELECT * FROM gate_result WHERE task_id='<TASK_ID>' AND outcome='approve' -> 1 row",
+      "SELECT count(*) FROM evidence WHERE task_id='<TASK_ID>' AND verification='verified' -> >=1",
+      "SELECT gate_result_id,outcome,cohort,cost_usd FROM reward_event WHERE gate_result_id='<gr id>' -> 1 row, outcome validated, cost_usd null",
+      "CPVO query returns no row for the cohort (costed sample 0) -> CPVO remains null/unknown, which is correct; do not insert cost=0"
+    ],
+    "gotchas": [
+      "All 678 legacy tasks and 98 legacy evidence rows are classified legacy-import; the new task must be created after 0028/0033 and bound explicitly.",
+      "evidence_identity trigger requires commit_sha = task_binding.commit_sha and repo_binding_id matching task project's repo_binding.",
+      "subject_digest is not DB-bound to evidence.digest; set them equal by convention so the reward basis can cite both.",
+      "Reviewer session must be a different session from the author and must hold an active rt/reviewer position (approval-routing reviewerPosition).",
+      "Do not set requires_approval=1 for this runbook; an E-scope owner approval would be required first.",
+      "cost_usd must stay null until real cost telemetry exists; quality_score stays null unless an approved formula applies (onboarding/research completeness is the only active score)."
+    ],
+    "afterFirstValidatedOutcome": "Set task to done through the board only after the gate; record agent_run telemetry separately when available; CPVO remains unknown until >=1 validated outcome has non-null cost (and requires validated sample 3 before ranking)."
+  },
+  "measuredVsUnknown": {
+    "measured": {
+      "tasksByStatus": "pilot 24: done 11, assigned 10, blocked 3",
+      "cohorts": "5 role@version cohorts from task rows",
+      "evidenceVerification": "98 unverified, 0 verified, 0 failed",
+      "gateOutcomes": "0",
+      "agentRuns": 0,
+      "cost": "0 task-attributed cost; agents total_cost_usd 0",
+      "failures": "0 recorded failure_class values",
+      "BI graph": "1133 nodes, 1835 edges, 177 draft claims, 177 observed evidence rows, 20 draft rules"
+    },
+    "unknown": {
+      "costPerValidatedOutcome": "null — no validated outcomes, no cost telemetry",
+      "validatedOutcomes": 0,
+      "failureDistribution": "empty — no failure_class taxonomy or recorded runs",
+      "qualityScore": "null for non-onboarding tasks; no computed onboarding scores (governance_stage_results=0, governance_stage_scores=0)",
+      "verifiedCompletionRate": "null — denominator 0",
+      "velocityObserved": "null — velocity_sample=0; only owner-set targets exist",
+      "observationWindow": "unset",
+      "weightsTargets": "unset"
+    }
+  },
+  "blockingGaps": [
+    { "id": "B-1", "gap": "Verified evidence unreachable: repo_binding=0, worktree=0, task_binding=0, evidence_identity=0; P3 tables exist but no Worker route writes them; /api/pm/evidence refuses verification=verified; evidence append-only.", "impact": "No validated outcome and no validated reward_event can be recorded until the first-validated-outcome runbook is executed through a Host/P3 path or an owner-approved alternative definition of verified evidence.", "owner": "lead/owner + Host operator", "evidenceRef": "live v_repo_authority_divergence: identified_evidence 0; db/0028_repo_authority.sql; workers/findings/src/pm-api.mjs:1496" },
+    { "id": "B-2", "gap": "No cost telemetry: agent_runs=0; agent_runs has no task_id; no LLM/tool cost feed; all agents.total_cost_usd=0.", "impact": "CPVO cannot be computed; validated events will have cost_usd null; CPVO stays unknown by design. Do not infer cost from tokens or default to 0.", "owner": "Host/automation + owner", "evidenceRef": "live agent_runs=0; agents.total_cost_usd=0; migrations/0002_agents_messages.sql:40" },
+    { "id": "B-3", "gap": "No owner-approved failure_class taxonomy; existing agent_runs.failure_class is free text and unused.", "impact": "Returned/blocked/escalated events cannot carry a stable failure class; diagnostic failure distribution is empty; proposed minimal mapping awaits owner approval.", "owner": "owner", "evidenceRef": "live agent_runs=0; agents.mjs:42-48" },
+    { "id": "B-4", "gap": "No observation window value or policy; S1-C03 requires an agreed window before counting a verified outcome once.", "impact": "Counting/observation semantics are incomplete; reward_event.observation_window_seconds will be null until owner sets it.", "owner": "owner", "evidenceRef": "bi:claim:S1-C03; lead amendment" },
+    { "id": "B-5", "gap": "No approved quality formula for non-onboarding tasks; onboarding score is 0-100 while agent_runs.quality_score clamps 0-1.", "impact": "quality_score stays null except onboarding/research with an explicit conversion; no invented quality metric.", "owner": "owner", "evidenceRef": "db/0016_governance_onboarding_scoring.sql; live governance_score_definitions=1; agents.mjs:150" },
+    { "id": "B-6", "gap": "No reward-event endpoint in original brief; lead directed host-only POST /api/pm/reward-event (in progress). rewards UI design currently null and byOutcome lacks escalated in loadRewards.", "impact": "Ledger cannot populate and UI may omit escalated until pm-api is updated; verify before claiming rewards live.", "owner": "control-plane/lead", "evidenceRef": "workers/findings/src/pm-api.mjs:596-622,2228-2240" },
+    { "id": "B-7", "gap": "Two potential validated ledgers: agents.validated_runs/validated_cost_usd/agent_runs.validated_outcome (caller-supplied boolean) vs reward_event.", "impact": "Leaderboard could disagree with reward ledger; recommend reward_event canonical and validatedOutcome derived; owner/lead to confirm.", "owner": "lead/owner", "evidenceRef": "agents.mjs:146,185-186,223-246; lead decision 2026-12-16" },
+    { "id": "B-8", "gap": "done != validated: board allows review->done with any evidence row; 11 pilot done tasks have 0 verified evidence and 0 gates.", "impact": "Done counts look like outcomes but are not validated outcomes; UI must label them and reward ledger must stay 0.", "owner": "control-plane/UI", "evidenceRef": "db/0025_work_record.sql:222-235; live pilot done=11, gate_result=0" }
+  ],
+  "openQuestions": [
+    "Does the owner accept validated outcomes being counted before an observation window is configured, or must validated reward events stay pending until observation_window_seconds is set?",
+    "Which path creates the first verified evidence: P3 operator rows (repo_binding/task_binding/evidence_identity) or an owner-approved lighter verification rule?",
+    "Should task.status='done' require gate_result approve for pilot tasks (currently it does not), or is done-without-gate allowed and shown as unvalidated?",
+    "Confirm cohort key: roleId@roleVersion vs role_version only (existing leaderboard keys role_version with optional role filter).",
+    "What is the authoritative source of cost_usd per task/gate (DSH session usage, model API billing, tool billing), and how is it attributed across sessions sharing a task?",
+    "Who may set claim.status='verified' and knowledge_link authorship, and how is the independent gate proven in claim_evidence?",
+    "Owner approval of failure-class taxonomy, weights, targets, caps, verified-completion threshold (90% is unapproved) and release thresholds (lower 95% CI) is still required.",
+    "Should agent_runs.validatedOutcome be derived from reward_event and the Host-only record_agent_run contract updated accordingly?",
+    "BI claims are draft and source bodies unverified; should knowledge_link provenance carry a confidence/evidence-status field or is BI evidence status enough?",
+    "P3 worker_version for evidence_identity must come from the governed deploy receipt; no Worker route currently exposes it."
+  ],
+  "sources": {
+    "liveDatabases": [
+      "platform-economics-bi (fe7ea3c5-6723-4be8-892a-3842ba508422), account 6ebd6fd405000633fd2129468f69c9da, read-only",
+      "race-team-findings (fdfa0143-9dff-4868-b8aa-b65d7da51023), same account, read-only"
+    ],
+    "repoFiles": [
+      "db/seeds/0017-governance-rules.seed.json",
+      "core/ai-os-core-plan.v1.json",
+      "printed/AGENTS.md",
+      "db/0025_work_record.sql",
+      "db/0028_repo_authority.sql",
+      "db/0033_pm_control_plane.sql",
+      "db/0016_governance_onboarding_scoring.sql",
+      "workers/findings/src/agents.mjs",
+      "workers/findings/src/board-api.mjs",
+      "workers/findings/src/approval-routing.mjs",
+      "workers/findings/src/pm-api.mjs",
+      "workers/findings/src/bi-read.mjs",
+      "workers/findings/src/index.mjs",
+      "workers/findings/migrations/0002_agents_messages.sql",
+      "workers/findings/migrations/0003_identity_versioning.sql",
+      "docs/plans/P1-WORK-RECORD.md",
+      "docs/plans/P3-REPO-AUTHORITY-LAP0.md"
+    ],
+    "biSources": ["source:S1 (owner attachment Workflow rewards)", "source:S2 Agentomics", "source:S5 Reward model overoptimization", "source:S7 Acting Less is Reasoning More", "source:S8 owner-provided peer review"]
+  }
+}
