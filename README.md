@@ -54,6 +54,7 @@ The comparison, including gaps and dispositions, is in
 | `db/0018_governance_printable_rules.sql` + `db/seeds/0018-*` | per-document numbering, classification and why; `governance_documents` + `governance_rule_documents_v` | deployed to governance D1 |
 | `db/0019_governance_stage_results_guards.sql` + `db/selftests/` | orphan project guard triggers, append-only `governance_stage_results_history`, project-delete guard, D1 gate self-test fixture | deployed to governance D1 |
 | `db/0025_work_record.sql` | P1 work record: project, repo_binding, goal, stage, task, deliverable, evidence, gate_result, decision, session_binding, board_event; additive, state-machine guards | applied to governance D1 (ledger 25; `p1apply-20261215-235840` completed) |
+| `db/0031_approval_routing.sql` + `workers/findings/src/approval-routing.mjs` | DB-governed Watchdog approval routing: versioned owner-approved routing policy, one owner-approved plan envelope per lap with immutable per-step digest pins, independent rt/reviewer decision reference and Host receipt reference; binds to 0025/0027 `approval_request`/`decision`/`gate_result`/`task` records | implemented and tested; **not applied to live D1** until an owner-approved Host migration request; seed policy `arp-2026-12-1` awaits E2 owner approval |
 | `db/0026_board_archive.sql` | P0 old-board archive: immutable snapshot, manifest, raw chunks and normalized rows (UPDATE/DELETE refused) | applied to governance D1 (ledger 26; `p0archive-20261216-001300` partially completed; archive insert `p0archive-insert-20261216-001820` completed) |
 | `docs/plans/P0-STATUS-MAPPING.md` | P0 old-board baseline counts and status mapping | accepted |
 | `docs/plans/P1-LEGACY-STATUS-MAPPING.md` | legacy status → P1 `0025` enums (minimal, lossy; archive keeps originals) | accepted |
@@ -79,6 +80,26 @@ The comparison, including gaps and dispositions, is in
 | `schemas/watchdog-operation-catalog.json` | operation catalog: provider, capability, allowed fields, evidence, gates, runbook | draft |
 | `schemas/watchdog-admin-request.schema.json` | request schema `watchdog_admin_request@1` | baseline |
 | `schemas/watchdog-admin-receipt.schema.json` | receipt schema `watchdog_admin_receipt@1` | baseline |
+
+## DB-governed Watchdog approval routing (0031)
+
+The Watchdog Host resolves approval routing from DB records instead of code prose or
+owner-only per-request checks. `approval_routing_policy` is versioned and only an
+owner-approved E2 policy is active; the seed policy is a draft awaiting owner approval
+and the Host keeps the previous owner-approval behavior until then. One owner-approved
+`approval_plan_envelope` per lap pins the plan digest and its immutable
+`approval_plan_step` request/payload digests. Routine delegated steps require an
+independent active `rt/reviewer` decision (`independent_decision_reference` +
+`decision`) bound to the pinned subject digest, signer identity, policy and evidence
+refs; owner-reserved operations, unknown operations, risky requests and E1-E6 stay
+owner-approved. Delegated execution is governed by the plan envelope expiry and records
+a `receipt_reference` for project-management readback. The API is Host-only
+(`workers/findings/src/approval-routing.mjs`, REST under `/api/approval-routing/*`,
+MCP read tools plus Host-only decision writes). `rb/owner-signoff@2026-12` is the
+signing runbook for the delegated position; its staging payload is
+`scripts/provisioning/runbook.json` in the implementation repo and it lands through the
+Host `runbook_create` request path. See
+`workers/findings/README.md` and the Watchdog README for the endpoint/tool contract.
 
 ## Authority
 

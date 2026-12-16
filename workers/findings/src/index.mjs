@@ -11,6 +11,7 @@ import { MEMORY_TOOLS, handleMemoryTool, handleMemoryApi, handleWatchdogApi } fr
 import { createBoardApi } from './board-api.mjs'
 import { biApi } from './bi-ingest.mjs'
 import { biReadApi, BI_READ_TOOLS, handleBiReadTool } from './bi-read.mjs'
+import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRoutingTool } from './approval-routing.mjs'
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -48,6 +49,9 @@ function hostTokenOk(request, env) {
 // P2 board REST/command endpoint: findings bearer gate (tokenOk) runs first,
 // then the board handler enforces x-host-token and uses the FINDINGS_DB binding.
 const boardApi = createBoardApi()
+// DB-governed Watchdog approval routing (migration 0031): findings bearer gate runs first,
+// then approval-routing enforces the Host token on every route.
+const approvalRoutingApi = createApprovalRoutingApi()
 
 async function all(env, sql, ...params) {
   const { results } = await env.FINDINGS_DB.prepare(sql).bind(...params).all()
@@ -313,7 +317,7 @@ async function handleMcp(request, env, hostAuthorized = false) {
     return ok({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: env.MCP_SERVER_NAME || 'race-team-findings', version: '1.0.0' } })
   }
   if (method === 'ping') return ok({})
-  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS] })
+  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS, ...APPROVAL_ROUTING_TOOLS] })
   if (method === 'tools/call') {
     const name = params?.name
     const args = params?.arguments || {}
@@ -331,7 +335,9 @@ async function handleMcp(request, env, hostAuthorized = false) {
                 ? await handleGovernanceTool(env, name, args, { hostAuthorized })
                 : BI_READ_TOOLS.some((tool) => tool.name === name)
                   ? await handleBiReadTool(env, name, args)
-                  : await callTool(env, name, args)
+                  : APPROVAL_ROUTING_TOOLS.some((tool) => tool.name === name)
+                    ? await handleApprovalRoutingTool(env, name, args, { hostAuthorized })
+                    : await callTool(env, name, args)
     const text = JSON.stringify(result.ok ? result : { error: result.errors }, null, 2)
     return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: result, isError: !result.ok } })
   }
@@ -343,7 +349,7 @@ async function handleApi(request, env, url) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
   if (path === '/health') return json({ ok: true, service: 'race-team-findings', time: now() })
   if (path === '/' && request.method === 'GET') {
-    return json({ service: 'race-team-findings', schema: 'research_findings@1', endpoints: ['GET /api/findings', 'POST /api/findings', 'GET /api/findings/:id', 'PATCH /api/findings/:id', 'DELETE /api/findings/:id', 'POST /api/findings/:id/classify', 'GET /api/stats', 'GET /api/domains', 'POST /api/import', 'GET /api/agents', 'POST /api/agents', 'GET /api/agents/:id', 'POST /api/agents/:id/runs', 'GET /api/leaderboard', 'GET /api/messages', 'POST /api/messages', 'GET /api/agents/:id/history', 'GET /api/agents/:id/peers', 'GET /api/planning/assignments', 'POST /api/planning/assignments', 'POST /api/planning/assignments/:id/claim', 'POST /api/planning/assignments/:id/complete', 'GET /api/planning/artifacts', 'POST /api/planning/artifacts', 'GET /api/roles', 'POST /api/roles', 'GET /api/roles/:id', 'POST /api/roles/:id/components', 'DELETE /api/roles/:id/components/:componentId', 'GET /api/runbooks', 'POST /api/runbooks', 'GET /api/runbooks/:id', 'PATCH /api/runbooks/:id', 'GET /api/runbooks/:id/events', 'GET /api/memory/settings', 'PUT /api/memory/settings', 'GET /api/memory/health', 'POST /api/memory/health', 'POST /mcp'] })
+    return json({ service: 'race-team-findings', schema: 'research_findings@1', endpoints: ['GET /api/approval-routing/policy', 'POST /api/approval-routing/policy', 'POST /api/approval-routing/resolve', 'GET/POST /api/approval-routing/plan-envelopes', 'GET /api/approval-routing/steps/by-request', 'POST /api/approval-routing/independent-decisions', 'POST /api/approval-routing/gate-results', 'POST /api/approval-routing/receipts', 'GET /api/approval-routing/readback', 'GET /api/findings', 'POST /api/findings', 'GET /api/findings/:id', 'PATCH /api/findings/:id', 'DELETE /api/findings/:id', 'POST /api/findings/:id/classify', 'GET /api/stats', 'GET /api/domains', 'POST /api/import', 'GET /api/agents', 'POST /api/agents', 'GET /api/agents/:id', 'POST /api/agents/:id/runs', 'GET /api/leaderboard', 'GET /api/messages', 'POST /api/messages', 'GET /api/agents/:id/history', 'GET /api/agents/:id/peers', 'GET /api/planning/assignments', 'POST /api/planning/assignments', 'POST /api/planning/assignments/:id/claim', 'POST /api/planning/assignments/:id/complete', 'GET /api/planning/artifacts', 'POST /api/planning/artifacts', 'GET /api/roles', 'POST /api/roles', 'GET /api/roles/:id', 'POST /api/roles/:id/components', 'DELETE /api/roles/:id/components/:componentId', 'GET /api/runbooks', 'POST /api/runbooks', 'GET /api/runbooks/:id', 'PATCH /api/runbooks/:id', 'GET /api/runbooks/:id/events', 'GET /api/memory/settings', 'PUT /api/memory/settings', 'GET /api/memory/health', 'POST /api/memory/health', 'POST /mcp'] })
   }
   if (path === '/mcp') {
     if (request.method !== 'POST') return json({ error: 'MCP uses POST JSON-RPC (streamable HTTP)' }, 405)
@@ -361,6 +367,7 @@ async function handleApi(request, env, url) {
   if (path.startsWith('/api/bi/read/')) return biReadApi(request, { ...env, DB: env.FINDINGS_DB }, url)
   if (path.startsWith('/api/bi/')) return biApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/board/')) return boardApi(request, { ...env, DB: env.FINDINGS_DB })
+  if (path.startsWith('/api/approval-routing/')) return approvalRoutingApi(request, { ...env, DB: env.FINDINGS_DB })
 
   const actor = actorOf(request)
   const agentResponse = await handleAgentApi(request, env, url, { hostAuthorized: hostTokenOk(request, env) })
