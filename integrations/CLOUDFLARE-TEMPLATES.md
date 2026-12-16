@@ -12,7 +12,7 @@ their own license (for example `internal-sites-template` and
 
 ## 0. Implemented: searchable catalog and MCP server
 
-- **Source fork:** `glaudeGode/app-builders` (fork of `cloudflare/templates`), seeded at
+- **Source fork:** `Glaude-Gode-Harness/app-builders` (fork of `cloudflare/templates`), seeded at
   commit `9674298a122ac464f8d4d8d2b38c3491d6b35d18` on 2026-12-15.
 - **Catalog database:** governance D1 `race-team-findings`
   (`fdfa0143-9dff-4868-b8aa-b65d7da51023`), migration `0022_app_builders_catalog.sql`:

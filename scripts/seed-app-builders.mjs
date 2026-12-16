@@ -2,7 +2,7 @@
 /**
  * Seed the app-builders template catalog in the governance D1 database.
  *
- * Source: a local checkout of https://github.com/glaudeGode/app-builders
+ * Source: a local checkout of https://github.com/Glaude-Gode-Harness/app-builders
  * (fork of cloudflare/templates). The catalog stores template metadata, README
  * bodies, AGENTS.md instruction sections and review/research workflows.
  *
@@ -69,7 +69,7 @@ const stripMd = (s) => String(s || '')
   .replace(/[#>*_`]/g, ' ')
   .replace(/\s+/g, ' ').trim();
 
-const repo = 'glaudeGode/app-builders';
+const repo = 'Glaude-Gode-Harness/app-builders';
 const upstreamRepo = 'cloudflare/templates';
 const rootReadme = read(join(source, 'README.md')) || '';
 const agentsMd = read(join(source, 'AGENTS.md')) || '';
@@ -207,7 +207,7 @@ const instructions = [
   {
     id: 'research.cloudflare-template-selection',
     source: 'Glaude Gode governance',
-    source_url: 'https://github.com/glaudeGode/app-builders',
+    source_url: 'https://github.com/Glaude-Gode-Harness/app-builders',
     section: 'research-first',
     title: 'Research first: select a Cloudflare template before planning or installing',
     body_md: [
