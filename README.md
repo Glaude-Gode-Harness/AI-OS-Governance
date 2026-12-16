@@ -116,10 +116,13 @@ The comparison, including gaps and dispositions, is in
 
 The Watchdog is Host-side control, not an LLM agent. `AI-OS-Harness/packages/watchdog-admin`
 now exposes the Host-only `watchdogAdminHost` service (`listRequests`, `getRequest`,
-`approvalView`, `approveRequest`, `runOnce`) via `ctx.provide`, runs a single-flight
+`approvalView`, `runOnce`, `activationStatus`) via `ctx.provide`, runs a single-flight
 runner that consumes `watchdog_relay_watchdog_inbox_v` by exact request id, executes
-only Host-approved requests (owner decision bound to request id + subject digest), and
-replies through the relay as `sender_kind='watchdog'`. The Cloudflare adapter adds D1
+only Host-approved requests, and replies through the relay as `sender_kind='watchdog'`.
+Owner approval is reachable only through the owner-Peer-only Fetch routes
+`GET/POST /api/watchdog-admin/approvals` and `/api/watchdog-admin/approvals-view`;
+the approval subject digest binds the request and its snapshot `payloadSha256`, audit
+is recorded, and pre-repair self-attested records are quarantined (never Host proof). The Cloudflare adapter adds D1
 `create_resource` / `apply_migration` and the findings adapter adds
 `planning_assignment_create` / `create_governed_bi_lap`. See
 `integrations/WATCHDOG-RELAY.md` §4 and `schemas/watchdog-admin-request.schema.json`

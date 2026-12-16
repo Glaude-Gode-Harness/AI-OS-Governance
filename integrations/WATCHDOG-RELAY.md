@@ -156,14 +156,33 @@ tools, no chat approval, no agent credentials:
   reads queued rows of `watchdog_relay_watchdog_inbox_v` and routes each message
   by the exact admin request id found in its subject/body. No request id, an
   unknown id or multiple known ids are blocked with an explicit reply.
-- **Owner approval capture.** The Host service `watchdogAdminHost` (provided via
-  `ctx.provide`, never registered as a tool) exposes `approvalView(requestId)`
-  (request id, subject digest, operation, target, risk, expiry) and
-  `approveRequest({ requestId, status, ownerDecisionRef, subjectDigest })`.
-  Approval is recorded only through `store.host.recordApproval` and only when the
-  supplied SHA-256 digest matches the stored request; the request payload's
-  `approval` field is never an authorization. There is no agent tool, relay
-  message or chat shortcut for approval.
+- **Owner approval capture.** Owner approval is reachable only through the
+  owner-Peer-only exact Fetch routes on the DSH connection bridge:
+  `GET /api/watchdog-admin/approvals` (JSON list: requestId, subjectDigest,
+  payloadSha256, operation, target, risk, expiry, status),
+  `POST /api/watchdog-admin/approvals` (`{requestId, subjectDigest, decision}`)
+  and `GET /api/watchdog-admin/approvals-view` (minimal owner HTML view). The
+  connection dispatcher refuses non-owner peers (403); the actor is derived from
+  the authenticated owner route, the Host generates a server-side decisionId /
+  ownerDecisionRef (caller-supplied refs and identities are ignored) and appends
+  an audit record. `watchdogAdminHost` (provided via `ctx.provide`, never a tool)
+  exposes `listRequests`, `getRequest`, `approvalView`, `runOnce` and
+  `activationStatus` — no general approve method. If the connection service is
+  unavailable the approval surface is absent and requests cannot be approved.
+  The request payload's `approval` field is never an authorization.
+- **Payload binding.** At request creation the Host reads `payloadRef`, stores an
+  immutable snapshot and `payloadSha256` on the record; the approval subject
+  digest binds both the request and the payload hash. Execution verifies the
+  stored snapshot and the live file hash against the approved `payloadSha256` and
+  blocks when the payload changed after approval.
+- **Provenance and quarantine.** New records carry
+  `provenance.storeSchema='watchdog_admin_store@2'`; new receipts carry
+  `provenance.kind='host-runner'` (runnerVersion, adapter, executionId). On plugin
+  load a one-time idempotent quarantine pass preserves pre-repair requests and
+  copies (no current provenance) in a separate quarantine table, frees the live
+  request id, reports quarantine through `admin_request_get` with no receipt, and
+  execute/setReceipt refuse quarantined records. Legacy self-attested receipts
+  never count as Host execution proof.
 - **Execution and receipts.** The runner executes only Host-approved,
   unexpired requests through the provider adapters (Cloudflare D1
   `create_resource` / `apply_migration`; findings `planning_assignment_create` /
