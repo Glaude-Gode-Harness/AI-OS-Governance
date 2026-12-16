@@ -56,7 +56,7 @@ MCP `tools/list` adds `approval_routing_get`, `approval_plan_get`,
 `exec.agent.id` and call these REST endpoints with the Host token. Owner plan/E2
 approvals still use `POST /api/board/approval-decision` with the owner-only
 `x-owner-approval: rt/owner` Host route; a delegated decision never transitions an
-`approval_request`. Tests: `tests/approval-routing.test.mjs`.
+`approval_request`. Tests: `tests/approval-routing.test.mjs` and the DB trigger suite `scripts/test-approval-routing-sql.mjs`.
 
 ## BI ingestion (`bi.ingest` / `sync_templates`)
 
