@@ -148,6 +148,50 @@
       "evidence": ["identity", "before_digest", "after_digest"],
       "gates": ["execution exists", "secretsExposed=false"],
       "runbook": "rb/watchdog-integration-inventory@2026-12"
+    },
+    {
+      "operation": "profile_repoint",
+      "capability": "cap.hostmaster",
+      "provider": "dsh",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["host.profileRef", "host.expectedProfileSha256", "host.backupRef", "host.linkChanges", "host.expectedReceiptRequestId"],
+      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
+      "gates": ["owner-approved exact two board links", "backup digest and rollback reference", "watchdog-admin approval guard present", "board source + receipt store verified after reload"],
+      "runbook": "rb/host-routing@2026-12"
+    },
+    {
+      "operation": "board_seed_cutover",
+      "capability": "cap.hostmaster",
+      "provider": "dsh",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["host.boardRef", "host.commit", "host.projectionEndpoint", "host.failClosed", "host.backupRef"],
+      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
+      "gates": ["P2 board-projects endpoint well-formed", "failClosed=true and no sample fallback", "reviewed AI-OS-Harness commit has no static seed", "reload board verified"],
+      "runbook": "rb/host-routing@2026-12"
+    },
+    {
+      "operation": "legacy_state_write_refusal",
+      "capability": "cap.hostmaster",
+      "provider": "dsh",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["host.fileRef", "host.baselineRef", "host.expectedStateSha256", "host.expectedBytes"],
+      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
+      "gates": ["fresh baseline matches expected sha/bytes", "host Windows attribute/ACL applied", "write attempt refused and digest unchanged", "no dev-interface edit"],
+      "runbook": "rb/host-routing@2026-12"
+    },
+    {
+      "operation": "legacy_checkout_archive",
+      "capability": "cap.hostmaster",
+      "provider": "dsh",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": ["host.checkoutRefs", "host.baselineRef", "host.baselineSha256", "host.ownerConfirmationRef"],
+      "evidence": ["identity", "before_digest", "after_digest", "health_check", "rollback_reference", "owner_receipt"],
+      "gates": ["fresh baseline bundle/patch hashes", "owner confirmation for dirty worktrees", "archive-only, no deletion", "source checkouts still present"],
+      "runbook": "rb/host-routing@2026-12"
     }
   ],
   "proposedSchemaAdditions": [
