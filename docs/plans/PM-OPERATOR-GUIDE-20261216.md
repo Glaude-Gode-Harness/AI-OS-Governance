@@ -98,10 +98,12 @@ What it does each drain:
 4. Auto-dispatches eligible work-record tasks and open planning assignments (throttled).
 5. Blocks no-progress tasks and notifies the owner.
 
-Live proof (23:06–23:18Z): 3 `assignment_assigned` notifications delivered to the BI lead,
+Live proof (23:06–23:23Z): 3 `assignment_assigned` notifications delivered to the BI lead,
 planner, reviewer; the lead ran; the planner (an archived seat) was unarchived and **completed
 `asg-bi-20261216-advisor-plan`** with handoff_review, plan and research artifacts; a pause/wake
-test on a seat completed with receipts. The no-progress scan also blocked five lap tasks owned
+test on a seat completed with receipts. After the 23:19Z host restart dropped the seats, the
+lead woke the BI lead and reviewer; the reviewer **completed `asg-bi-20261216-review-plan`**
+at 23:22:50Z and the lead was running. The no-progress scan also blocked five lap tasks owned
 by the desktop lead session after 15 min idle; that exposed the cross-Host scope defect fixed
 in `af22da8`: the scan now blocks only tasks whose owner is a live, unpaused agent on the
 draining Host (foreign/offline/paused owners are skipped), and the ten pre-fix failed
@@ -238,10 +240,11 @@ Shell (no `gh` CLI in WSL); the branch is pushed.
    drive, or run a desktop-side automation instance.
 5. **Desktop client reload**: the desktop Host PM proxy is live; the client bundle hot-reload
    was not independently screenshot-verified. Refresh the window if the old workspace is shown.
-6. **BI planning loop**: at capture the advisor plan was completed (`asg-bi-20261216-advisor-plan`,
-   23:17:43Z); the review-plan and lead were still `in_progress`. After the 23:19Z host restart
-   the BI lead and reviewer were woken manually; let the BI lap finish through its own
-   lead/reviewer, not through this PM lap.
+6. **BI planning loop**: `asg-bi-20261216-advisor-plan` completed 23:17:43Z and
+   `asg-bi-20261216-review-plan` completed 23:22:50Z; the lead assignment was still
+   `in_progress` at 23:23Z after the post-restart manual wake. Let the BI lap finish through
+   its own lead, not through this PM lap. Evidence: `unarchive-wake-outcome-20261216.json`,
+   `bi-wake-outcome-20261216.json`.
 8. **Host-restart recovery**: planning dispatch is once per assignment (a delivered notification
    is not re-sent), so after a Host restart open assignments whose owners are offline are not
    auto-woken. A future automation rule should re-wake offline owners of open assignments on

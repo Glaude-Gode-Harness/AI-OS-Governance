@@ -3,7 +3,7 @@
 **Date:** 2026-12-16 (UTC)
 **Auditor / independent reviewer:** `governance-auditor` (task-1; not an author of the implementation)
 **Audit window:** 2026-12-16 22:37Z–22:50Z (14:37–14:50 PST) for baseline probes; lead decisions on the contract issues recorded at ~22:47Z and captured in §3A.
-**Artifact state:** **baseline readiness audit + recorded lead decisions (§1–§7), with the final independent candidate review in §8 (verdict: PASS — B1 found live, fixed in `af22da8`, deployed; residual 23:33Z idle-window confirmation and §8.6 limits)**. Candidate review window: 2026-12-16 23:16Z–23:25Z (15:16–15:25 PST), extending to post-fix observations at 23:20:30Z.
+**Artifact state:** **baseline readiness audit + recorded lead decisions (§1–§7), with the final independent candidate review in §8 (verdict: PASS — B1 found live, fixed in `af22da8`, deployed; **post-review confirmation in §8.9: idle-window check PASSED at 23:32:47Z; T-665…T-670 advanced to `done` 23:33:02–07Z; audit + operator guide committed at `5877705`; 8.6 items 1, 2 and 15 resolved**; §8.6 remaining limits disclosed)**. Candidate review window: 2026-12-16 23:16Z–23:25Z (15:16–15:25 PST), extending to post-fix observations at 23:20:30Z and the post-review confirmation at 23:32–23:34Z.
 **Mode:** read-only. No D1 write, no Worker deploy, no profile/config change, no code edit. Secrets were never printed; credential files were inspected by key name only and used only to authenticate read-only GETs.
 
 ---
@@ -512,8 +512,8 @@ If those hold, the PASS is final; if a new `np:T-66x` block or failed notificati
 
 ### 8.6 Not verified / residual limits
 
-1. **B1 live idle-window confirmation** — due ~23:32–23:33Z (see 8.5); current evidence (code + 44/44 tests + restart + no recurrence at 23:20:30Z) supports PASS, but the elapsed >15-min window is the final proof.
-2. **Post-restart agent drop** — all 7 WSL seats offline/1 idle and running 0 at 23:20:30Z after the 23:19:38Z restart; 2 BI assignments in_progress with offline owners and no automatic re-wake (`planningCovering` dispatch-once). Decide: wake or mark complete; disclose as restart resilience limit.
+1. **B1 live idle-window confirmation — RESOLVED (see §8.9):** passed at 23:32:47Z; reviewer re-queried D1 at 23:33:09Z: zero `np:%` rows created after 23:19:38Z, last `np:` remains 23:14:54.044Z, notifications unchanged, T-665…T-670 were not blocked (they legitimately advanced to `done` at 23:33:02–07Z).
+2. **Post-restart agent drop — RESOLVED (see §8.9):** lead woke 480a and 82dc at 23:21:39–40Z (completed 23:21:42–43Z, `live:true`); review-plan completed 23:22:50Z, lead 23:23:15Z, advisor-plan 23:17:43Z — all 3 BI assignments completed. The dispatch-once/restart-recovery behaviour remains a documented operational note in the operator guide.
 3. **Post-restart web UI screenshot** — UI evidence (screenshot `04-pm-workspace-full.png` and `ui-report.json`, startedAt 23:06:40.732Z) predates the 23:13:54Z and 23:19:38Z restarts; `web-verify-pm-dashboard-20261216.json` has `asOf 23:10:10Z`. Reviewer viewed the screenshot and verified post-restart Worker API 200s (23:17–23:20Z); **no fresh post-restart screenshot** captured. Desktop client UI after hot reload **not screenshot-verified**; desktop Host PM API verified 200 at 23:17:57Z.
 4. **Tests not re-run by reviewer:** shell 15/15 + `tsc --noEmit` clean (evidence; not re-run); Worker suite (51) not re-run; reviewer ran governance PM 16, SQL 12, harness 42→44.
 5. **Rewards (known gaps, no fake data):** `reward_event` 0, `gate_result` 0, dashboard `rewards.design:null`, ledgerCount 0, done 11 / doneUnvalidated 11; `claim:pm-cost-unknown-not-zero` records CPVO as unknown, not zero; owner decisions open (failure taxonomy, measurement window, formula, done-vs-validated, cohort, cost telemetry); no points/weights. Research artifacts committed; not independently audited for research quality.
@@ -526,7 +526,7 @@ If those hold, the PASS is final; if a new `np:T-66x` block or failed notificati
 12. **Live state moved during review:** tasks blocked 23:14 → restored 23:17; claims 12/45 → 13/57 (23:18:24Z) → 14 with 9 supported/5 proposed (23:20:13Z); evidence growing; cursor 72 → 106 → 107; samples 20 → 27; seats 4 running → 0 after restart. Bound snapshots are stated in 8.1; numbers may advance with agents.
 13. **BI claims are draft** (177); KG links target active BI nodes (25/25 found); BI claim status does not imply governance claim verification.
 14. **Owner decisions read from DB rows** (`approval_request`/`decision`, `focus.set_by`, `velocity.set_by`); reviewer did not independently verify the human behind them.
-15. **Uncommitted deliverables at review time:** this §8 update and `docs/plans/PM-OPERATOR-GUIDE-20261216.md` (operator guide; reviewer read its header only). Lead to commit. The audit file remains owned by `governance-auditor`; only this doc was edited by the reviewer.
+15. **Deliverables committed at `5877705` (see §8.9):** the §8 review and `docs/plans/PM-OPERATOR-GUIDE-20261216.md` are committed/pushed (governance remote HEAD `5877705`; audit doc hash `a686b778…` unchanged through that commit). This §8.9 append is a new uncommitted change to the audit doc (lead to commit). The audit file remains owned by `governance-auditor`; only this doc was edited by the reviewer.
 16. **D1 evidence records verified:** `claim:pm-cross-host-owner` supported with `ev-pm-no-progress-cross-host`; `claim:pm-no-progress-scope` supported with the same evidence; evidence/claim timestamps 23:17:42–23:20:12Z.
 
 ### 8.7 Next actions
@@ -543,6 +543,22 @@ If those hold, the PASS is final; if a new `np:T-66x` block or failed notificati
 ### 8.8 Reviewer statement
 
 No author or lead work was approved without evidence. The B1 defect was observed live, reported with exact evidence, fixed in `af22da8`, and re-verified by the reviewer (code diff, 44/44 tests, remote hash, host restart, post-fix D1 observations). The reviewer did not edit implementation code, D1, profiles, or live state; the only file edited is this document. The delegated-reviewer route was not used per C8, so this review does not issue an independent decision for the migration/deploy; it reviews the owner-directed direct path and its receipts. Historical failed notifications are accepted as retained append-only evidence; no mutation/deletion is requested. **Disposition: PASS**, with the 23:33Z idle-window confirmation and 8.6 residuals disclosed.
+
+### 8.9 Post-review confirmation — 2026-12-16 23:32–23:34Z
+
+The lead reported the >15-min idle-window check passed at **23:32:47Z**, and the reviewer independently re-queried D1 at **23:33:09Z** (read-only) and inspected the new evidence. Confirmed:
+
+| Item | Verified 23:33:09Z |
+|---|---|
+| B1 idle window | `board_command` `np:%` created after `2026-12-16T23:19:38Z` = **0**; last `np:` remains `np:T-667:2` at `23:14:54.044Z`. T-665…T-670 were `review`/not blocked at the 23:32:47Z capture; they then legitimately advanced to **`done`** at `23:33:02.976Z`–`23:33:07.469Z` (revisions 12/7/6/7/7/6). Blocked rows remain only the 3 legacy rows (`asg-plan-01`, `asg-research-01`, `asg-review-01`). |
+| Notifications | Unchanged: 3 delivered (`assignment_assigned`), 10 historical failed (5 `no-progress` last created 23:14:54.498Z + 5 `task_blocked` last created 23:15:00.839Z), **0 pending**. No new failed notifications after the fix. |
+| Automation health | Cursor `last_event_seq` **113** at 23:33:06.508Z (leased until 23:33:19.309Z); **51** samples 23:05:13.901–23:32:50.297Z; running_agents 0 at 23:32:50Z. |
+| BI assignments | All 3 completed: `asg-bi-20261216-advisor-plan` 23:17:43.275Z; `asg-bi-20261216-review-plan` 23:22:50.317Z; `asg-bi-20261216-lead` 23:23:15.634Z. New wakes: lead 480a requested 23:21:39.744Z → completed 23:21:42.503Z (`live:true, resumed:false`); reviewer 82dc requested 23:21:40.236Z → completed 23:21:43.663Z (`live:true, resumed:true, unarchived:false`); wake total 6, pause total 1. |
+| Post-restart UI evidence | `C:\Apps\AI-OS-SHELL\verification\pm-web-20261216T232037Z\` exists: `ui-report.json` startedAt `23:20:37.227Z`, `shellMounted:true`, `liveProjectRendered:true`, `mockFallbackPresent:false`, `workspaceState:"workspace"`, 14 PM panels; `03-pm-workspace.png` (195,082 B), `04-pm-workspace-full.png` (195,105 B) — captured after the 23:19:38Z restart. |
+| New D1 evidence | `ev-pm-noprogress-scope-live` → `claim:pm-no-progress-scope`, `claim:pm-cross-host-owner`, `claim:pm-independent-review` (23:32:54.657–55.281Z); `ev-pm-ui-live-report-postrestart` + `ev-pm-ui-screenshot-postrestart` → `claim:pm-ui-live`, `claim:pm-ui-live-observed` (23:21:07–23:22:47Z); `ev-pm-bi-wake-outcome` → `claim:pm-automation-wake`, `claim:pm-archived-seat-wake` (23:23:06–07Z). Claims 16 (11 supported, 5 proposed); `claim_evidence` 78. |
+| Commits / docs | Governance remote HEAD **`5877705`** ("docs(pm): independent review PASS after B1 fix + operator guide") = `481d00e` + docs commit; audit doc hash unchanged `a686b778f86d85ac2de1e3c4f0170d25887dfd06b06a453ff39f2a48b4b34887` at that commit. Operator guide documents the cross-host no-progress scope, restart recovery and the historical failed receipts (grep confirmed lines 104–108, 152, 216–218, 236–242). |
+
+**Effect on verdict:** **PASS stands.** §8.6 item 1 (idle-window) is confirmed; item 2 (post-restart agent drop) is resolved by the 23:21:39Z wakes and completed BI assignments; item 15 (uncommitted review/guide) is resolved by `5877705`. Remaining residuals are unchanged and disclosed in §8.6: desktop client UI not screenshot-verified (desktop Host PM API verified), shell/Worker suites not re-run by the reviewer, rewards ledger 0 / gate_result 0 / CPVO unknown / owner decisions open, (f) remains Partial (delegated approval chain unexercised per C8), no work-record MCP tools, no Done/Approve UI, `AI-OS-SHELL` branch pushed without PR, pre-existing non-candidate uncommitted files. The hash after this §8.9 append supersedes the prior doc hash; the verdict is unchanged.
 
 ---
 
