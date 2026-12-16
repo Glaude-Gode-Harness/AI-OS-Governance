@@ -191,6 +191,16 @@ BEGIN
           NEW.revision, json_object('status', NEW.status, 'owner_session', NEW.owner_session, 'project_id', NEW.project_id));
 END;
 
+CREATE TRIGGER IF NOT EXISTS trg_p2_task_status_event
+AFTER UPDATE OF status ON task
+WHEN NEW.status <> OLD.status
+BEGIN
+  INSERT INTO board_event (id, entity_type, entity_id, event_type, actor, actor_session, at, revision_before, revision_after, before_json, after_json)
+  VALUES ('be_' || lower(hex(randomblob(8))), 'task', NEW.id, 'p2_status', 'db-trigger', NEW.owner_session, NEW.updated_at,
+          OLD.revision, NEW.revision, json_object('status', OLD.status),
+          json_object('status', NEW.status, 'owner_session', NEW.owner_session, 'project_id', NEW.project_id, 'revision', NEW.revision));
+END;
+
 CREATE TRIGGER IF NOT EXISTS trg_p2_deliverable_submitted_event
 AFTER INSERT ON deliverable
 WHEN NEW.status = 'submitted'

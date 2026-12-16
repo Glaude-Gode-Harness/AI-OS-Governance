@@ -253,3 +253,34 @@ test('projects endpoint: returns the DB board projection with per-status task an
   assert.equal(p1.goalCounts.active, 1)
   assert.equal(p1.taskCounts.in_progress ?? 0, 0)
 })
+
+test('tasks and approval-requests keyset pagination past the default page (no truncation)', async () => {
+  const db = makeDb()
+  const insTask = db.prepare("INSERT INTO task (id, project_id, title, status, revision, created_at, updated_at) VALUES (?, 'p1', ?, 'assigned', 1, 't', 't')")
+  for (let i = 1; i <= 205; i += 1) insTask.run(`x${String(i).padStart(3, '0')}`, `extra ${i}`)
+  const insReq = db.prepare("INSERT INTO approval_request (id, request_id, task_id, scope, subject_digest, requested_by, required_outcome, status, created_at) VALUES (?,?,?, 'E3', ?, 'lead', 'approve', 'pending', 't')")
+  for (let i = 0; i < 105; i += 1) insReq.run(`ar-${String(i).padStart(3, '0')}`, `req-${i}`, 't1', HEX)
+  const now = { now: '2026-12-16T01:00:00.000Z' }
+  const { call } = harness(db, now)
+
+  const t1 = await call('GET', '/api/board/tasks?projectId=p1&limit=200')
+  assert.equal(t1.status, 200)
+  assert.equal(t1.data.tasks.length, 200)
+  assert.ok(t1.data.nextAfterId)
+  const t2 = await call('GET', `/api/board/tasks?projectId=p1&limit=200&afterId=${encodeURIComponent(t1.data.nextAfterId)}`)
+  assert.equal(t2.status, 200)
+  assert.equal(t2.data.tasks.length, 8)
+  const allIds = [...t1.data.tasks, ...t2.data.tasks].map((t) => t.id)
+  assert.equal(new Set(allIds).size, 208)
+
+  const a1 = await call('GET', '/api/board/approval-requests?status=all&limit=100')
+  assert.equal(a1.status, 200)
+  assert.equal(a1.data.approvalRequests.length, 100)
+  assert.ok(a1.data.nextAfterId)
+  const a2 = await call('GET', `/api/board/approval-requests?status=all&limit=100&afterId=${encodeURIComponent(a1.data.nextAfterId)}`)
+  assert.equal(a2.status, 200)
+  assert.equal(a2.data.approvalRequests.length, 5)
+  const allReq = [...a1.data.approvalRequests, ...a2.data.approvalRequests].map((r) => r.id)
+  assert.equal(new Set(allReq).size, 105)
+})
+

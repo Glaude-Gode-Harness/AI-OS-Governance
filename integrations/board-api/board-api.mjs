@@ -354,21 +354,25 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
         const valid = ['pending', 'approved', 'returned', 'denied', 'escalated', 'blocked', 'expired', 'all']
         if (!valid.includes(status)) return json(400, { ok: false, error: 'invalid_status' })
         const limit = Math.min(MAX_LIMIT, Math.max(1, Number(url.searchParams.get('limit') ?? 100) || 100))
+        const afterId = url.searchParams.get('afterId')
+        // Keyset pagination by id; callers page through until a short page. Never rely on a truncated page.
         const rows = status === 'all'
-          ? await db.all('SELECT * FROM approval_request ORDER BY created_at, id LIMIT ?', [limit])
-          : await db.all('SELECT * FROM approval_request WHERE status = ? ORDER BY created_at, id LIMIT ?', [status, limit])
-        return json(200, { ok: true, approvalRequests: rows })
+          ? await db.all('SELECT * FROM approval_request WHERE (? IS NULL OR id > ?) ORDER BY id LIMIT ?', [afterId, afterId, limit])
+          : await db.all('SELECT * FROM approval_request WHERE status = ? AND (? IS NULL OR id > ?) ORDER BY id LIMIT ?', [status, afterId, afterId, limit])
+        return json(200, { ok: true, approvalRequests: rows, nextAfterId: rows.length === limit ? rows[rows.length - 1].id : null })
       }
       if (request.method === 'GET' && path === '/api/board/tasks') {
         const projectId = url.searchParams.get('projectId')
         const status = url.searchParams.get('status')
         const limit = Math.min(MAX_LIMIT, Math.max(1, Number(url.searchParams.get('limit') ?? 200) || 200))
+        const afterId = url.searchParams.get('afterId')
         const rows = await db.all(
           `SELECT id, project_id, goal_id, stage_id, title, status, owner_session, revision, updated_at, submitted_at, done_at
-           FROM task WHERE (? IS NULL OR project_id = ?) AND (? IS NULL OR status = ?) ORDER BY id LIMIT ?`,
-          [projectId, projectId, status, status, limit],
+           FROM task WHERE (? IS NULL OR project_id = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR id > ?)
+           ORDER BY id LIMIT ?`,
+          [projectId, projectId, status, status, afterId, afterId, limit],
         )
-        return json(200, { ok: true, tasks: rows })
+        return json(200, { ok: true, tasks: rows, nextAfterId: rows.length === limit ? rows[rows.length - 1].id : null })
       }
       if (request.method === 'GET' && path === '/api/board/projects') {
         // Read contract for the DB-backed board projection (P4 UI / P3 seed removal).
