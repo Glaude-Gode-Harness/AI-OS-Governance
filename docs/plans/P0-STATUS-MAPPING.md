@@ -42,6 +42,10 @@ Worker 1 accepted this minimal mapping in commit `77677d8`, mapping-only, with n
 
 Mapped totals asserted in the P0 dry-run: projects 24 (active 15, archived 9); tasks 651 (assigned 185, in_progress 45, review 401, done 20); goals 137 (active 132, blocked 1, done 4). Unknown legacy statuses fail closed (`unmapped legacy <kind> status: <status>`). The archive remains the lossless source for original statuses. No P0 dry-run/apply proceeds until Reviewer 1's mapping review and the host receipt conditions are met.
 
+## Archive chunk limit
+
+Cloudflare D1 rejects SQL statements longer than 100,000 bytes (`SQLITE_TOOBIG`), including the statement wrapper and escaping. `scripts/board-archive.mjs` therefore caps base64 chunks at 48,000 characters by default; `db/0026_board_archive.sql` keeps a 200,000-character DDL upper bound for schema headroom, but the writer never emits chunks that large. The tests materialize archive INSERT statements and assert every statement is under 100,000 bytes while the chunk/hash chain reconstructs the exact raw `state.json`.
+
 ## Identity / collision check (read-only)
 
 - Old project/task/goal IDs do not collide with current P1 rows: existing project `proj-race-team`; 24 existing tasks `asg-*`; 0 goals.

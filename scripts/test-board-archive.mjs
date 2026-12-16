@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -135,6 +136,40 @@ test('buildArchivePlan is deterministic and records unavailable gaps honestly', 
     goalStatus: { at_risk: 1, planned: 1 },
   })
   assert.equal(first.blobParts.filter((part) => part.object_kind === 'live-state').map((part) => part.data).join(''), encodeArchiveBlob(STATE_RAW).parts.map((part) => part.data).join(''))
+})
+
+test('every archive INSERT stays below D1 100KB and chunks rebuild the exact state', () => {
+  const largeState = {
+    projects: [{ id: 'P-1', key: 'P1', name: 'Large', status: 'active' }],
+    tasks: [],
+    goals: [],
+    knowledge: [{ id: 'K-1', text: randomBytes(300000).toString('base64') }],
+  }
+  const raw = Buffer.from(JSON.stringify(largeState))
+  const plan = buildArchivePlan(baseInput({
+    state: largeState,
+    stateRaw: raw,
+    snapshotId: 'bas_20261216T010000Z',
+    localStorage: undefined,
+    rendered: undefined,
+  }))
+  const quote = (value) => {
+    if (value === null || value === undefined) return 'NULL'
+    if (typeof value === 'number') return String(value)
+    if (typeof value === 'boolean') return value ? '1' : '0'
+    if (typeof value === 'string') return `'${value.replaceAll("'", "''")}'`
+    throw new Error(`unsupported param: ${typeof value}`)
+  }
+  const statements = plan.statements.map((statement) => {
+    let index = 0
+    return statement.sql.replace(/\?/g, () => quote(statement.params[index++])) + ';'
+  })
+  const maxBytes = Math.max(...statements.map((statement) => Buffer.byteLength(statement)))
+  assert.ok(maxBytes < 100000, `max statement ${maxBytes} bytes must stay below D1 100KB limit`)
+  assert.ok(plan.blobParts.filter((part) => part.object_kind === 'live-state').length > 1)
+  const assembled = plan.blobParts.filter((part) => part.object_kind === 'live-state').sort((a, b) => a.part_no - b.part_no).map((part) => part.data).join('')
+  assert.equal(gunzipSync(Buffer.from(assembled, 'base64')).equals(raw), true)
+  assert.equal(plan.manifest.objects.find((object) => object.object_kind === 'live-state').sha256, sha256Hex(raw))
 })
 
 test('buildArchivePlan refuses an invalid snapshotId prefix', () => {
