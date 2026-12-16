@@ -527,6 +527,34 @@
         "secretsExposed=false"
       ],
       "runbook": "rb/watchdog-bi-template-sync@2026-12"
+    },
+    {
+      "operation": "deploy_worker",
+      "capability": "cap.hostmaster",
+      "provider": "cloudflare",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": [
+        "payloadRef",
+        "resourceRefs"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "deployment_id",
+        "health_check",
+        "rollback_reference"
+      ],
+      "gates": [
+        "owner approval bound to requestId + subject digest",
+        "script allowlisted in Host config",
+        "module digests match the approved manifest",
+        "bindings exactly the allowlisted d1/plain_text set",
+        "secret_text keys preserved via keep_bindings, never supplied",
+        "secretsExposed=false"
+      ],
+      "runbook": "rb/watchdog-worker-deploy@2026-12"
     }
   ],
   "proposedSchemaAdditions": [

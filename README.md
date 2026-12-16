@@ -140,5 +140,12 @@ owner-approved Watchdog requests + receipts. Validation, idempotency, counts and
 normalisation rules are documented in `workers/findings/README.md`; tests cover the
 verified staging envelopes (177 claims / 830 nodes / 1383 edges; 41 links / 543
 attachments) against the real BI schema in SQLite. Deployment of the Worker binding/routes
-and a live run require owner approval. The scoped read API/MCP proposal is in
-`docs/plans/BI-READ-API-MCP-PROPOSAL.md`.
+and a live run require owner approval. The Worker is redeployed only through the governed Watchdog `cloudflare` adapter
+operation `deploy_worker` (owner-approved request + Host receipt: allowlisted
+script/bindings, sha256-bound module manifest, Cloudflare Workers Script Upload API
+`PUT /accounts/{account_id}/workers/scripts/{script_name}` with multipart metadata +
+module parts, `keep_bindings: [secret_text]` preserving FINDINGS_TOKEN/HOST_TOKEN);
+registration of the operation in the request schema and operation catalog is staged
+with its docs. The scoped read API/MCP proposal is in
+`docs/plans/BI-READ-API-MCP-PROPOSAL.md`; the reviewers' status normalization map is
+in `workers/findings/README.md`.
