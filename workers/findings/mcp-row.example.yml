@@ -1,0 +1,11 @@
+# DSH profile cordis patch (requires dsh-mcp-client; credential FINDINGS_TOKEN)
+- id: mcp-race-team-findings
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: race_team_findings
+    transport: streamable-http
+    url: https://race-team-findings.glaudegode.workers.dev/mcp
+    headers:
+      Authorization: 'Bearer ${credential:FINDINGS_TOKEN}'
+    toolCallTimeoutMs: 15000
+    failOnStartupError: false

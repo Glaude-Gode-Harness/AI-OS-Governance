@@ -1,0 +1,6358 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Race Team findings service",
+    "version": "1.1.0",
+    "description": "REST plus MCP over one Cloudflare Worker, backed by D1 `race-team-findings`.\n\nGenerated from the running worker: paths from `GET /`, the tool catalog from a live `tools/list`,\nand every request and response body typed from `docs/schemas/research-findings.schema.json`,\nthe migrations and the response mappers in `src/`.\n\nTwo credentials, two jobs: `Authorization: Bearer $FINDINGS_TOKEN` authenticates the caller;\n`x-host-token: $HOST_TOKEN` authorises writes that grant identity, roles, runbooks, planning\nstate or memory settings. A findings-only caller cannot promote itself.\n\nResponse bodies are camelCase (the handlers map the snake_case columns before returning)."
+  },
+  "servers": [
+    {
+      "url": "https://race-team-findings.glaudegode.workers.dev",
+      "description": "Production Worker (workers.dev)"
+    }
+  ],
+  "security": [
+    {
+      "findingsToken": []
+    }
+  ],
+  "tag": [
+    {
+      "name": "findings"
+    },
+    {
+      "name": "identity"
+    },
+    {
+      "name": "planning"
+    },
+    {
+      "name": "roles"
+    },
+    {
+      "name": "runbooks"
+    },
+    {
+      "name": "memory"
+    },
+    {
+      "name": "mcp"
+    },
+    {
+      "name": "service"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "findingsToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "FINDINGS_TOKEN"
+      },
+      "hostToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-host-token",
+        "description": "HOST_TOKEN — required for privileged writes"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hint": {
+            "type": "string"
+          }
+        }
+      },
+      "Evidence": {
+        "type": "object",
+        "required": [
+          "sourceType",
+          "url",
+          "quote",
+          "location"
+        ],
+        "properties": {
+          "sourceType": {
+            "enum": [
+              "official-doc",
+              "official-api",
+              "official-blog",
+              "third-party",
+              "inference"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "description": "Source URL or local path"
+          },
+          "quote": {
+            "type": "string",
+            "description": "Exact quoted text, not a paraphrase"
+          },
+          "location": {
+            "type": "string",
+            "description": "Where in the source: section, heading or line range"
+          }
+        }
+      },
+      "Recommendation": {
+        "type": "object",
+        "required": [
+          "action",
+          "what",
+          "why"
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "adopt",
+              "adapt",
+              "reject",
+              "monitor"
+            ]
+          },
+          "what": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      },
+      "Finding": {
+        "type": "object",
+        "description": "API shape (camelCase). One documented rule or value, never a summary.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "system": {
+            "type": "string",
+            "default": "manual"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "rule": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "whyItMatters": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "exampleDifference": {
+            "type": "string",
+            "maxLength": 600,
+            "description": "How adopting this changes output, quality, speed, transparency or control"
+          },
+          "productDomain": {
+            "type": "string"
+          },
+          "valueCategories": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "works",
+                "transparency",
+                "control",
+                "leverage",
+                "quality"
+              ]
+            },
+            "minItems": 1
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/Recommendation"
+          },
+          "impact": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "effort": {
+            "enum": [
+              "S",
+              "M",
+              "L",
+              "XL"
+            ]
+          },
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "sourceMaturity": {
+            "enum": [
+              "documented",
+              "marketing",
+              "inferred"
+            ]
+          },
+          "risks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "relatedFindings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "accepted",
+              "rejected",
+              "deferred"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            }
+          }
+        }
+      },
+      "FindingSummary": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Finding"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "evidenceCount": {
+                "type": "integer"
+              }
+            }
+          }
+        ]
+      },
+      "FindingInput": {
+        "type": "object",
+        "description": "Validated by validateFinding; a bad body returns 400 with the named field.",
+        "required": [
+          "title",
+          "rule",
+          "whyItMatters",
+          "productDomain",
+          "valueCategories",
+          "evidence",
+          "recommendation",
+          "impact",
+          "effort",
+          "confidence",
+          "sourceMaturity",
+          "exampleDifference"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Optional; generated when absent"
+          },
+          "system": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "rule": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "whyItMatters": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "exampleDifference": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "productDomain": {
+            "type": "string"
+          },
+          "valueCategories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "minItems": 1
+          },
+          "recommendation": {
+            "$ref": "#/components/schemas/Recommendation"
+          },
+          "impact": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "effort": {
+            "enum": [
+              "S",
+              "M",
+              "L",
+              "XL"
+            ]
+          },
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "sourceMaturity": {
+            "enum": [
+              "documented",
+              "markediting",
+              "marketing",
+              "inferred"
+            ]
+          },
+          "risks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "relatedFindings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "owner": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "accepted",
+              "rejected",
+              "deferred"
+            ]
+          }
+        }
+      },
+      "FindingPatch": {
+        "type": "object",
+        "description": "Partial update; only supplied fields change.",
+        "additionalProperties": true
+      },
+      "FindingList": {
+        "type": "object",
+        "properties": {
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FindingSummary"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          }
+        }
+      },
+      "Vocabularies": {
+        "type": "object",
+        "properties": {
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "efforts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "confidences": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "statuses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sourceTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Stats": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "byDomain": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "byValue": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "byAction": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "byStatus": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "averageImpact": {
+            "type": "number"
+          }
+        }
+      },
+      "AgentIdentity": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "roleId": {
+            "type": "string"
+          },
+          "roleVersion": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preset": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "lineage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "lastRunAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AgentRunInput": {
+        "type": "object",
+        "description": "Host-only. One run event; the aggregates are projections of these rows.",
+        "required": [
+          "id",
+          "startedAt",
+          "endedAt",
+          "fairnessClass",
+          "runClass"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "lapId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "string"
+          },
+          "endedAt": {
+            "type": "string"
+          },
+          "costUsd": {
+            "type": "number"
+          },
+          "firstTokenMs": {
+            "type": "number"
+          },
+          "reasoningMs": {
+            "type": "number"
+          },
+          "toolCalls": {
+            "type": "integer"
+          },
+          "toolMs": {
+            "type": "number"
+          },
+          "inputTokens": {
+            "type": "integer"
+          },
+          "outputTokens": {
+            "type": "integer"
+          },
+          "cacheReadTokens": {
+            "type": "integer"
+          },
+          "revisions": {
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "gateResult": {
+            "type": "string"
+          },
+          "qualityScore": {
+            "type": "number"
+          },
+          "validatedOutcome": {
+            "type": "boolean"
+          },
+          "fairnessClass": {
+            "type": "string",
+            "enum": [
+              "fair",
+              "unfair",
+              "exhibition",
+              "contaminated"
+            ]
+          },
+          "runClass": {
+            "type": "string"
+          },
+          "failureClass": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "object"
+          }
+        }
+      },
+      "AgentProfile": {
+        "type": "object",
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/AgentIdentity"
+          },
+          "basis": {
+            "type": "string",
+            "description": "rankable | unrankable; raw averages are profile data, never ranking data"
+          },
+          "legacy": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "averages": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "ranking": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "rates": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "failureDistribution": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "topDefectClasses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "drilldown": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "Leaderboard": {
+        "type": "object",
+        "description": "Ranked only by cost per validated outcome, clean runs only, same role version, minimum sample.",
+        "properties": {
+          "roleVersion": {
+            "type": "string"
+          },
+          "minSample": {
+            "type": "integer"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      },
+      "CompanyMessage": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "authorAgentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authorName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanyMessageInput": {
+        "type": "object",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "authorAgentId": {
+            "type": "string"
+          },
+          "authorName": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "panelId": {
+            "type": "string"
+          },
+          "laneId": {
+            "type": "string"
+          },
+          "experimentId": {
+            "type": "string"
+          }
+        }
+      },
+      "Assignment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "lead",
+              "researcher",
+              "planner",
+              "reviewer"
+            ]
+          },
+          "roleId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "roleVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "brief": {
+            "type": "string"
+          },
+          "goal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "acceptance": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fallback": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ownerSession": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "assigned",
+              "in_progress",
+              "blocked",
+              "submitted",
+              "completed"
+            ]
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "submittedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AssignmentInput": {
+        "type": "object",
+        "required": [
+          "role",
+          "title",
+          "brief"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "lead",
+              "researcher",
+              "planner",
+              "reviewer"
+            ]
+          },
+          "roleId": {
+            "type": "string"
+          },
+          "roleVersion": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "brief": {
+            "type": "string"
+          },
+          "goal": {
+            "type": "string",
+            "description": "Required when role is lead"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Required when role is lead"
+          },
+          "acceptance": {
+            "type": "string"
+          },
+          "fallback": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ownerSession": {
+            "type": "string"
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Artifact": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "assignmentId": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "handoff_review",
+              "research",
+              "plan",
+              "review",
+              "lead_log"
+            ]
+          },
+          "authorSession": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "bodyMd": {
+            "type": "string"
+          },
+          "structured": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "status": {
+            "enum": [
+              "draft",
+              "submitted",
+              "approved",
+              "rejected"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "ArtifactInput": {
+        "type": "object",
+        "required": [
+          "kind",
+          "assignmentId",
+          "title",
+          "bodyMd"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "handoff_review",
+              "research",
+              "plan",
+              "review",
+              "lead_log"
+            ]
+          },
+          "assignmentId": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "bodyMd": {
+            "type": "string"
+          },
+          "structured": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "handoff_review requires understood, ambiguities, missingResources, questions, ready"
+          },
+          "status": {
+            "enum": [
+              "draft",
+              "submitted",
+              "approved",
+              "rejected"
+            ]
+          },
+          "authorSession": {
+            "type": "string"
+          }
+        }
+      },
+      "Role": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "retired"
+            ]
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "promptClass": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reportsTo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "RoleComponent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "roleId": {
+            "type": "string"
+          },
+          "roleVersion": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "goal | task | value | lap0 | fallback | responsibility | input | output | gate | tool | policy | metric | prompt_section"
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": {},
+          "required": {
+            "type": "boolean"
+          },
+          "ordinal": {
+            "type": "integer"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "RoleComponentInput": {
+        "type": "object",
+        "required": [
+          "roleId",
+          "type",
+          "key",
+          "value"
+        ],
+        "properties": {
+          "roleId": {
+            "type": "string"
+          },
+          "roleVersion": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": {},
+          "required": {
+            "type": "boolean"
+          },
+          "ordinal": {
+            "type": "integer"
+          }
+        }
+      },
+      "RunbookStep": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "ordinal": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "gateKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RunbookGate": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "criteria": {
+            "type": "string"
+          },
+          "outputSchema": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "onFail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RunbookParameter": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "defaultValue": {},
+          "required": {
+            "type": "boolean"
+          },
+          "editable": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ordinal": {
+            "type": "integer"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RunbookEndpoint": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "authRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "ordinal": {
+            "type": "integer"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Runbook": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "roleId": {
+            "type": "string"
+          },
+          "roleVersion": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "retired"
+            ]
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "readme": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunbookParameter"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunbookStep"
+            }
+          },
+          "gates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunbookGate"
+            }
+          },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunbookEndpoint"
+            }
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "PitStop": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "roleId": {
+            "type": "string"
+          },
+          "roleVersion": {
+            "type": "string"
+          },
+          "runbookId": {
+            "type": "string"
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "MemorySettings": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "enum": [
+              "global",
+              "project"
+            ]
+          },
+          "projectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "updatedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MemoryHealth": {
+        "type": "object",
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "checkedAt": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "RunbookEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "runbookId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "ImportResult": {
+        "type": "object",
+        "properties": {
+          "inserted": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AgentList": {
+        "type": "object",
+        "properties": {
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentIdentity"
+            }
+          }
+        }
+      },
+      "AssignmentList": {
+        "type": "object",
+        "properties": {
+          "assignments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Assignment"
+            }
+          }
+        }
+      },
+      "ArtifactList": {
+        "type": "object",
+        "properties": {
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            }
+          }
+        }
+      },
+      "RoleList": {
+        "type": "object",
+        "properties": {
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            }
+          }
+        }
+      },
+      "RunbookList": {
+        "type": "object",
+        "properties": {
+          "runbooks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Runbook"
+            }
+          }
+        }
+      },
+      "PitStopList": {
+        "type": "object",
+        "properties": {
+          "pitStops": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PitStop"
+            }
+          }
+        }
+      },
+      "MessageList": {
+        "type": "object",
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanyMessage"
+            }
+          }
+        }
+      },
+      "HistoryList": {
+        "type": "object",
+        "properties": {
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentIdentity"
+            }
+          }
+        }
+      },
+      "PeerList": {
+        "type": "object",
+        "properties": {
+          "peers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentProfile"
+            }
+          }
+        }
+      },
+      "EventList": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunbookEvent"
+            }
+          }
+        }
+      },
+      "RoleComponentList": {
+        "type": "object",
+        "properties": {
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleComponent"
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/findings": {
+      "get": {
+        "summary": "List findings with filters and search",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "value",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "system",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Search title, rule, why and example"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create one finding",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/findings/{id}": {
+      "get": {
+        "summary": "Read one finding with its evidence",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "includeDeleted",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Partial update (audited in finding_events)",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingPatch"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Soft-delete, or hard-delete with ?hard=true",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "hard",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/findings/{id}/classify": {
+      "post": {
+        "summary": "Classify by product domain and value categories",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "productDomain": {
+                    "type": "string"
+                  },
+                  "valueCategories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "status": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/stats": {
+      "get": {
+        "summary": "Counts by domain, value, action, status and average impact",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stats"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/domains": {
+      "get": {
+        "summary": "Enumerate the controlled vocabularies",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Vocabularies"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/import": {
+      "post": {
+        "summary": "Bulk upsert findings by id",
+        "tags": [
+          "findings"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "findings"
+                ],
+                "properties": {
+                  "findings": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/FindingInput"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents": {
+      "get": {
+        "summary": "List identities, optionally by role, version or status",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Register a versioned identity",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "roleId",
+                  "roleVersion",
+                  "name"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "roleId": {
+                    "type": "string"
+                  },
+                  "roleVersion": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "preset": {
+                    "type": "string"
+                  },
+                  "lineage": {
+                    "type": "string"
+                  },
+                  "seat": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{id}": {
+      "get": {
+        "summary": "One identity with aggregates",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{id}/runs": {
+      "post": {
+        "summary": "Append a run event. Host-only: agents cannot self-report.",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentRunInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{id}/history": {
+      "get": {
+        "summary": "Recent runs for one identity",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "windowDays",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agents/{id}/peers": {
+      "get": {
+        "summary": "Compare identities in the same role and version",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeerList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/leaderboard": {
+      "get": {
+        "summary": "Rank by cost per validated outcome",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "roleVersion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "minSample",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Leaderboard"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/messages": {
+      "get": {
+        "summary": "Company board messages (scoped read)",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "channel",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "panelId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "laneId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Post to the company board",
+        "tags": [
+          "identity"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanyMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanyMessageInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/planning/assignments": {
+      "get": {
+        "summary": "List assignments",
+        "tags": [
+          "planning"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ownerSession",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignmentList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create an assignment. Host-only; lead requires goal and tasks.",
+        "tags": [
+          "planning"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assignment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignmentInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/planning/assignments/{id}/claim": {
+      "post": {
+        "summary": "Claim for a session. Refuses if a dependency is not complete.",
+        "tags": [
+          "planning"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assignment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "sessionId"
+                ],
+                "properties": {
+                  "sessionId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/planning/assignments/{id}/complete": {
+      "post": {
+        "summary": "Mark complete with an optional note",
+        "tags": [
+          "planning"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assignment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sessionId": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/planning/artifacts": {
+      "get": {
+        "summary": "List artifacts by assignment, kind, parent or author",
+        "tags": [
+          "planning"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignmentId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "parentId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "authorSession",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Submit an artifact; handoff_review is validated on its five keys",
+        "tags": [
+          "planning"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Artifact"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtifactInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/roles": {
+      "get": {
+        "summary": "List roles",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "retired"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a role. Host-only.",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name",
+                  "purpose"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "purpose": {
+                    "type": "string"
+                  },
+                  "version": {
+                    "type": "string"
+                  },
+                  "promptClass": {
+                    "type": "string"
+                  },
+                  "reportsTo": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/roles/{id}": {
+      "get": {
+        "summary": "One role with its active components",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeInactive",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Role"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/roles/{id}/components": {
+      "post": {
+        "summary": "Add a component. Host-only.",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleComponent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleComponentInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/roles/{id}/components/{componentId}": {
+      "delete": {
+        "summary": "Retire a component without deleting history. Host-only.",
+        "tags": [
+          "roles"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "componentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleComponent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runbooks": {
+      "get": {
+        "summary": "List runbooks",
+        "tags": [
+          "runbooks"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "roleId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunbookList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a runbook. Endpoints are mandatory. Host-only.",
+        "tags": [
+          "runbooks"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Runbook"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Runbook with steps, gates and endpoints"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runbooks/{id}": {
+      "get": {
+        "summary": "One runbook with parameters, steps, gates and endpoints",
+        "tags": [
+          "runbooks"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Runbook"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Live edit; a revision mismatch is refused. Host-only.",
+        "tags": [
+          "runbooks"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Runbook"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Requires expectedRevision"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runbooks/{id}/events": {
+      "get": {
+        "summary": "Runbook execution events",
+        "tags": [
+          "runbooks"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/memory/settings": {
+      "get": {
+        "summary": "Read memory settings by scope",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "global",
+                "project"
+              ]
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemorySettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Write memory settings. Host-only.",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemorySettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host token required: x-host-token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "scope, projectId and values"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/memory/health": {
+      "get": {
+        "summary": "Read the latest health checks",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryHealth"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Record a health check",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryHealth"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation refused; the body names the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Unauthenticated liveness",
+        "tags": [
+          "service"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Service identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "time": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/": {
+      "get": {
+        "summary": "Service identity and endpoint index",
+        "tags": [
+          "service"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Identity and endpoints",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "service": {
+                      "type": "string"
+                    },
+                    "schema": {
+                      "type": "string"
+                    },
+                    "endpoints": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "summary": "MCP streamable-HTTP endpoint (JSON-RPC 2.0)",
+        "description": "Methods: initialize, ping, tools/list, tools/call. Protocol 2024-11-05. tools/list returns 42 tools. Notifications (no id) answer 202. Tools that mutate identity, roles, runbooks or planning state additionally require x-host-token.",
+        "tags": [
+          "mcp"
+        ],
+        "security": [
+          {
+            "findingsToken": []
+          },
+          {
+            "hostToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "jsonrpc",
+                  "method"
+                ],
+                "properties": {
+                  "jsonrpc": {
+                    "const": "2.0"
+                  },
+                  "id": {
+                    "type": [
+                      "string",
+                      "number"
+                    ]
+                  },
+                  "method": {
+                    "enum": [
+                      "initialize",
+                      "ping",
+                      "tools/list",
+                      "tools/call"
+                    ]
+                  },
+                  "params": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "arguments": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC result or error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "jsonrpc": {
+                      "const": "2.0"
+                    },
+                    "id": {
+                      "type": [
+                        "string",
+                        "number"
+                      ]
+                    },
+                    "result": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "error": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "type": "integer"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Notification accepted, no body"
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-mcp-tools": [
+          {
+            "name": "add_finding",
+            "description": "Add a research finding (claim/rule, source, importance, example difference, domain, value, recommendation).",
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "title",
+                "rule",
+                "whyItMatters",
+                "productDomain",
+                "valueCategories",
+                "evidence",
+                "recommendation",
+                "impact",
+                "effort",
+                "confidence",
+                "sourceMaturity",
+                "exampleDifference"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "system": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 160
+                },
+                "rule": {
+                  "type": "string",
+                  "maxLength": 600
+                },
+                "whyItMatters": {
+                  "type": "string",
+                  "maxLength": 500
+                },
+                "productDomain": {
+                  "type": "string",
+                  "enum": [
+                    "project-data-portability",
+                    "backup-restore",
+                    "settings-governance",
+                    "focus",
+                    "project-time",
+                    "fallback-fail-fast",
+                    "roles-prompting",
+                    "handoff-isolation",
+                    "review-evidence",
+                    "automations",
+                    "ux-transparency",
+                    "leverage-resources",
+                    "security-permissions",
+                    "cross-platform",
+                    "efficiency-cost",
+                    "other"
+                  ]
+                },
+                "valueCategories": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "works",
+                      "transparency",
+                      "control",
+                      "leverage",
+                      "quality"
+                    ]
+                  }
+                },
+                "evidence": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "sourceType",
+                      "url",
+                      "quote",
+                      "location"
+                    ],
+                    "properties": {
+                      "sourceType": {
+                        "type": "string",
+                        "enum": [
+                          "official-doc",
+                          "official-api",
+                          "official-blog",
+                          "third-party",
+                          "inference"
+                        ]
+                      },
+                      "url": {
+                        "type": "string"
+                      },
+                      "quote": {
+                        "type": "string"
+                      },
+                      "location": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "recommendation": {
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "what",
+                    "why"
+                  ],
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "adopt",
+                        "adapt",
+                        "reject",
+                        "monitor"
+                      ]
+                    },
+                    "what": {
+                      "type": "string"
+                    },
+                    "why": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "impact": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                },
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "S",
+                    "M",
+                    "L",
+                    "XL"
+                  ]
+                },
+                "confidence": {
+                  "type": "string",
+                  "enum": [
+                    "high",
+                    "medium",
+                    "low"
+                  ]
+                },
+                "sourceMaturity": {
+                  "type": "string",
+                  "enum": [
+                    "documented",
+                    "marketing",
+                    "inferred"
+                  ]
+                },
+                "exampleDifference": {
+                  "type": "string",
+                  "maxLength": 600
+                },
+                "risks": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "relatedFindings": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "proposed",
+                    "accepted",
+                    "rejected",
+                    "deferred"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "name": "list_findings",
+            "description": "List findings with optional domain/value/action/status/system/search filters.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "domain": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "system": {
+                  "type": "string"
+                },
+                "q": {
+                  "type": "string"
+                },
+                "limit": {
+                  "type": "integer"
+                },
+                "offset": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "name": "get_finding",
+            "description": "Get one finding with its evidence.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "update_finding",
+            "description": "Update a finding (partial).",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "patch": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "name": "delete_finding",
+            "description": "Soft-delete a finding (set hard=true for permanent delete).",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "hard": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          {
+            "name": "classify_finding",
+            "description": "Classify a finding by product domain and value categories.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "productDomain": {
+                  "type": "string",
+                  "enum": [
+                    "project-data-portability",
+                    "backup-restore",
+                    "settings-governance",
+                    "focus",
+                    "project-time",
+                    "fallback-fail-fast",
+                    "roles-prompting",
+                    "handoff-isolation",
+                    "review-evidence",
+                    "automations",
+                    "ux-transparency",
+                    "leverage-resources",
+                    "security-permissions",
+                    "cross-platform",
+                    "efficiency-cost",
+                    "other"
+                  ]
+                },
+                "valueCategories": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "works",
+                      "transparency",
+                      "control",
+                      "leverage",
+                      "quality"
+                    ]
+                  }
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "proposed",
+                    "accepted",
+                    "rejected",
+                    "deferred"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "name": "finding_stats",
+            "description": "Counts by domain, value, action, status and average impact.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          {
+            "name": "import_findings",
+            "description": "Import an array of findings (upsert by id).",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "findings"
+              ],
+              "properties": {
+                "findings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "title",
+                      "rule",
+                      "whyItMatters",
+                      "productDomain",
+                      "valueCategories",
+                      "evidence",
+                      "recommendation",
+                      "impact",
+                      "effort",
+                      "confidence",
+                      "sourceMaturity",
+                      "exampleDifference"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "system": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string",
+                        "maxLength": 160
+                      },
+                      "rule": {
+                        "type": "string",
+                        "maxLength": 600
+                      },
+                      "whyItMatters": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "productDomain": {
+                        "type": "string",
+                        "enum": [
+                          "project-data-portability",
+                          "backup-restore",
+                          "settings-governance",
+                          "focus",
+                          "project-time",
+                          "fallback-fail-fast",
+                          "roles-prompting",
+                          "handoff-isolation",
+                          "review-evidence",
+                          "automations",
+                          "ux-transparency",
+                          "leverage-resources",
+                          "security-permissions",
+                          "cross-platform",
+                          "efficiency-cost",
+                          "other"
+                        ]
+                      },
+                      "valueCategories": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "works",
+                            "transparency",
+                            "control",
+                            "leverage",
+                            "quality"
+                          ]
+                        }
+                      },
+                      "evidence": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "sourceType",
+                            "url",
+                            "quote",
+                            "location"
+                          ],
+                          "properties": {
+                            "sourceType": {
+                              "type": "string",
+                              "enum": [
+                                "official-doc",
+                                "official-api",
+                                "official-blog",
+                                "third-party",
+                                "inference"
+                              ]
+                            },
+                            "url": {
+                              "type": "string"
+                            },
+                            "quote": {
+                              "type": "string"
+                            },
+                            "location": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "recommendation": {
+                        "type": "object",
+                        "required": [
+                          "action",
+                          "what",
+                          "why"
+                        ],
+                        "properties": {
+                          "action": {
+                            "type": "string",
+                            "enum": [
+                              "adopt",
+                              "adapt",
+                              "reject",
+                              "monitor"
+                            ]
+                          },
+                          "what": {
+                            "type": "string"
+                          },
+                          "why": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "impact": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5
+                      },
+                      "effort": {
+                        "type": "string",
+                        "enum": [
+                          "S",
+                          "M",
+                          "L",
+                          "XL"
+                        ]
+                      },
+                      "confidence": {
+                        "type": "string",
+                        "enum": [
+                          "high",
+                          "medium",
+                          "low"
+                        ]
+                      },
+                      "sourceMaturity": {
+                        "type": "string",
+                        "enum": [
+                          "documented",
+                          "marketing",
+                          "inferred"
+                        ]
+                      },
+                      "exampleDifference": {
+                        "type": "string",
+                        "maxLength": 600
+                      },
+                      "risks": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "relatedFindings": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "owner": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "proposed",
+                          "accepted",
+                          "rejected",
+                          "deferred"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "name": "list_domains",
+            "description": "List product domains, value categories, actions, efforts, confidences and statuses.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          {
+            "name": "profile_get",
+            "description": "Read a persistent identity summary: role, role version, sessions, cost per validated outcome, raw averages, failure distribution, top defect classes. Raw averages are profile data, not ranking data.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                },
+                "roleId": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "profile_history",
+            "description": "Read recent runs for one identity; bounded and scoped to that identity.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "agentId"
+              ],
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                },
+                "windowDays": {
+                  "type": "integer"
+                },
+                "limit": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "name": "profile_peers",
+            "description": "Compare identities in the same role and role version. Aggregates only; never in-flight lane content.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "roleId",
+                "roleVersion"
+              ],
+              "properties": {
+                "roleId": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "validated_leaderboard",
+            "description": "Rank exclusively by cost per validated outcome, clean runs only, same role version, minimum validated sample. Unfair/exhibition/contaminated runs are excluded.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "roleVersion"
+              ],
+              "properties": {
+                "roleVersion": {
+                  "type": "string"
+                },
+                "minSample": {
+                  "type": "integer"
+                },
+                "role": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "register_agent",
+            "description": "Host-only: register a versioned persistent identity (role, roleVersion, lineage, seat).",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id",
+                "roleId",
+                "roleVersion",
+                "name"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "roleId": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "preset": {
+                  "type": "string"
+                },
+                "lineage": {
+                  "type": "string"
+                },
+                "seat": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "record_agent_run",
+            "description": "Host-only: append one run event with fairness/version/failure class and validated outcome; aggregates are projections.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "agentId",
+                "id",
+                "startedAt",
+                "endedAt",
+                "fairnessClass",
+                "runClass"
+              ],
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                },
+                "projectId": {
+                  "type": "string"
+                },
+                "lapId": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "startedAt": {
+                  "type": "string"
+                },
+                "endedAt": {
+                  "type": "string"
+                },
+                "costUsd": {
+                  "type": "number"
+                },
+                "firstTokenMs": {
+                  "type": "number"
+                },
+                "reasoningMs": {
+                  "type": "number"
+                },
+                "toolCalls": {
+                  "type": "integer"
+                },
+                "toolMs": {
+                  "type": "number"
+                },
+                "inputTokens": {
+                  "type": "integer"
+                },
+                "outputTokens": {
+                  "type": "integer"
+                },
+                "cacheReadTokens": {
+                  "type": "integer"
+                },
+                "revisions": {
+                  "type": "integer"
+                },
+                "outcome": {
+                  "type": "string"
+                },
+                "gateResult": {
+                  "type": "string"
+                },
+                "qualityScore": {
+                  "type": "number"
+                },
+                "fairnessClass": {
+                  "type": "string"
+                },
+                "runClass": {
+                  "type": "string"
+                },
+                "failureClass": {
+                  "type": "string"
+                },
+                "validatedOutcome": {
+                  "type": "boolean"
+                },
+                "evidence": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          {
+            "name": "post_company_message",
+            "description": "Post to the company board. No task-specific content, no cross-lane visibility, experiment lockdown enforced.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "body"
+              ],
+              "properties": {
+                "body": {
+                  "type": "string"
+                },
+                "channel": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
+                },
+                "panelId": {
+                  "type": "string"
+                },
+                "laneId": {
+                  "type": "string"
+                },
+                "experimentId": {
+                  "type": "string"
+                },
+                "authorAgentId": {
+                  "type": "string"
+                },
+                "authorName": {
+                  "type": "string"
+                },
+                "parentId": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "list_company_messages",
+            "description": "Read public/role board messages; panel/lane content requires an exact scope selector. Posts are untrusted input.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "channel": {
+                  "type": "string"
+                },
+                "scope": {
+                  "type": "string"
+                },
+                "panelId": {
+                  "type": "string"
+                },
+                "laneId": {
+                  "type": "string"
+                },
+                "limit": {
+                  "type": "integer"
+                },
+                "offset": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "name": "delete_company_message",
+            "description": "Host-only: soft-delete a company message.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "get_agent_profile",
+            "description": "Alias for profile_get.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                },
+                "roleId": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "list_agents",
+            "description": "List identities, optionally by role/version.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "agent_leaderboard",
+            "description": "Alias for validated_leaderboard: only cost per validated outcome, clean runs, same version. Raw averages are not ranked.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "roleVersion"
+              ],
+              "properties": {
+                "roleVersion": {
+                  "type": "string"
+                },
+                "minSample": {
+                  "type": "integer"
+                },
+                "role": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_assignment_list",
+            "description": "List planning assignments by owner session, role or status.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "ownerSession": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "lead",
+                    "researcher",
+                    "planner",
+                    "reviewer"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "assigned",
+                    "in_progress",
+                    "blocked",
+                    "submitted",
+                    "completed"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_assignment_get",
+            "description": "Read one assignment (brief, inputs, dependencies, status).",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_assignment_claim",
+            "description": "Claim an assignment for a session; refuses if a dependency is not complete.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_assignment_complete",
+            "description": "Mark an assignment complete with an optional note.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_artifact_submit",
+            "description": "Submit a handoff_review, research, plan, review or lead_log artifact (structured JSON + markdown). review requires a plan parent; handoff_review requires understood/ambiguities/missingResources/questions/ready.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "kind",
+                "assignmentId",
+                "title",
+                "bodyMd"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "handoff_review",
+                    "research",
+                    "plan",
+                    "review",
+                    "lead_log"
+                  ]
+                },
+                "assignmentId": {
+                  "type": "string"
+                },
+                "parentId": {
+                  "type": "string"
+                },
+                "authorSession": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "bodyMd": {
+                  "type": "string"
+                },
+                "structured": {
+                  "type": "object"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "draft",
+                    "submitted",
+                    "approved",
+                    "rejected"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_artifact_list",
+            "description": "Read artifacts by assignment, kind, parent or author.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "assignmentId": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "handoff_review",
+                    "research",
+                    "plan",
+                    "review",
+                    "lead_log"
+                  ]
+                },
+                "parentId": {
+                  "type": "string"
+                },
+                "authorSession": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_artifact_get",
+            "description": "Read one artifact with structured data and markdown body.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_assignment_update",
+            "description": "Host-only: correct an assignment title, brief, inputs, owner, status or dependencies after Lap 0 feedback.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "brief": {
+                  "type": "string"
+                },
+                "inputs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "ownerSession": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "assigned",
+                    "in_progress",
+                    "blocked",
+                    "submitted",
+                    "completed"
+                  ]
+                },
+                "dependsOn": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "name": "planning_assignment_create",
+            "description": "Host-only: create a DB-backed assignment for lead/researcher/planner/reviewer, linked to a role with values. Lead requires goal and tasks.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "role",
+                "title",
+                "brief"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "lead",
+                    "researcher",
+                    "planner",
+                    "reviewer"
+                  ]
+                },
+                "roleId": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "brief": {
+                  "type": "string"
+                },
+                "goal": {
+                  "type": "string"
+                },
+                "tasks": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "acceptance": {
+                  "type": "string"
+                },
+                "fallback": {
+                  "type": "string"
+                },
+                "inputs": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "ownerSession": {
+                  "type": "string"
+                },
+                "dependsOn": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "name": "role_list",
+            "description": "List reusable role definitions.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "retired"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "name": "role_get",
+            "description": "Read a role with its active components; optional version includes retired components.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "includeInactive": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          {
+            "name": "role_create",
+            "description": "Host-only: create a reusable role definition.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "purpose"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "purpose": {
+                  "type": "string"
+                },
+                "promptClass": {
+                  "type": "string"
+                },
+                "reportsTo": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "role_update",
+            "description": "Host-only: update role name/version/purpose/status/reporting line.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "retired"
+                  ]
+                },
+                "purpose": {
+                  "type": "string"
+                },
+                "promptClass": {
+                  "type": "string"
+                },
+                "reportsTo": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "role_component_add",
+            "description": "Host-only: add a responsibility/input/output/gate/tool/policy/prompt section to a role.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "roleId",
+                "type",
+                "key",
+                "value"
+              ],
+              "properties": {
+                "roleId": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "goal",
+                    "task",
+                    "value",
+                    "lap0",
+                    "fallback",
+                    "responsibility",
+                    "input",
+                    "output",
+                    "gate",
+                    "tool",
+                    "policy",
+                    "metric",
+                    "prompt_section"
+                  ]
+                },
+                "key": {
+                  "type": "string"
+                },
+                "value": {},
+                "required": {
+                  "type": "boolean"
+                },
+                "ordinal": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          {
+            "name": "role_component_remove",
+            "description": "Host-only: retire a role component without deleting its history.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "roleId",
+                "componentId"
+              ],
+              "properties": {
+                "roleId": {
+                  "type": "string"
+                },
+                "componentId": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "runbook_list",
+            "description": "List DB-backed runbooks by role or status.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "roleId": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "retired"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "name": "runbook_get",
+            "description": "Read one runbook with parameters, steps and gates; the role reads this as its operating manual.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "includeInactive": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          {
+            "name": "pit_stop_list",
+            "description": "List Pit Stop environments and aligned resources.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "roleId": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "pit_stop_create",
+            "description": "Host-only: create a Pit Stop pairing a role, runbook and resources.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "name",
+                "roleId",
+                "runbookId"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "roleId": {
+                  "type": "string"
+                },
+                "runbookId": {
+                  "type": "string"
+                },
+                "resources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "name": "runbook_create",
+            "description": "Host-only: create a DB-backed runbook. Endpoints are mandatory; every step names its endpoint, gate and plugin.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "version",
+                "roleId",
+                "roleVersion",
+                "purpose",
+                "readme",
+                "endpoints"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "roleId": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                },
+                "purpose": {
+                  "type": "string"
+                },
+                "readme": {
+                  "type": "string"
+                },
+                "parameters": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "gates": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "endpoints": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "name": "runbook_patch",
+            "description": "Host-only: live-edit a runbook. Requires expectedRevision; a revision mismatch is refused. Endpoints are mandatory; parameters/steps/gates/endpoints replace the target version when supplied.",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "id",
+                "expectedRevision"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "expectedRevision": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "roleId": {
+                  "type": "string"
+                },
+                "roleVersion": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "retired"
+                  ]
+                },
+                "purpose": {
+                  "type": "string"
+                },
+                "readme": {
+                  "type": "string"
+                },
+                "parameters": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "gates": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "endpoints": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
