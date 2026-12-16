@@ -8,6 +8,7 @@ import { ROLE_TOOLS, handleRoleTool, handleRoleApi } from './roles.mjs'
 import { RUNBOOK_TOOLS, handleRunbookTool, handleRunbookApi } from './runbooks.mjs'
 import { GOVERNANCE_TOOLS, handleGovernanceTool } from './governance.mjs';
 import { MEMORY_TOOLS, handleMemoryTool, handleMemoryApi, handleWatchdogApi } from './memory.mjs'
+import { createBoardApi } from './board-api.mjs'
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -41,6 +42,10 @@ function actorOf(request) {
 function hostTokenOk(request, env) {
   return Boolean(env.HOST_TOKEN) && request.headers.get('x-host-token') === env.HOST_TOKEN
 }
+
+// P2 board REST/command endpoint: findings bearer gate (tokenOk) runs first,
+// then the board handler enforces x-host-token and uses the FINDINGS_DB binding.
+const boardApi = createBoardApi()
 
 async function all(env, sql, ...params) {
   const { results } = await env.FINDINGS_DB.prepare(sql).bind(...params).all()
@@ -349,6 +354,7 @@ async function handleApi(request, env, url) {
   }
   if (!path.startsWith('/api/')) return json({ error: 'not found' }, 404)
   if (!tokenOk(request, env)) return unauthorized()
+  if (path.startsWith('/api/board/')) return boardApi(request, { ...env, DB: env.FINDINGS_DB })
 
   const actor = actorOf(request)
   const agentResponse = await handleAgentApi(request, env, url, { hostAuthorized: hostTokenOk(request, env) })
