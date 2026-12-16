@@ -149,6 +149,9 @@ registration of the operation in the request schema and operation catalog is sta
 with its docs. The scoped read API/MCP is implemented in `workers/findings/src/bi-read.mjs`
 (8 `GET /api/bi/read/*` routes + 8 MCP tools, `BI_READ_PRINCIPAL` active principal
 with `bi.read` scope grants applied in SQL, fail-closed `unknown` responses,
-`bi.read@1` envelope); it is not deployed until the owner-approved Worker deploy and
-principal provisioning. See `docs/plans/BI-READ-API-MCP-PROPOSAL.md` and the reviewers'
+`bi.read@1` envelope); the required principal/role/scope seed SQL is
+`workers/findings/seed/bi-principal-seed-20261216.sql` and is applied only through an
+owner-approved Watchdog `apply_migration` request. It is not deployed until the
+owner-approved Worker deploy (`BI_DB`, `/api/bi/*` and the read API activate together)
+and the principal seed. See `docs/plans/BI-READ-API-MCP-PROPOSAL.md` and the reviewers'
 status normalization map in `workers/findings/README.md`.

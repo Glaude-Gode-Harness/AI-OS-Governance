@@ -54,7 +54,13 @@ async function seededEnv() {
   biDb.exec("UPDATE weight_sets SET status='active' WHERE id='ws:1'")
   biDb.exec("INSERT INTO boost_offers (id, product_id, profile_id, offer_text, status, created_at, created_by) VALUES ('bo:1','product:real-estate-intel','profile:advisor-default','Try Boost','offered','t','owner')")
   biDb.exec("INSERT INTO boost_trials (id, offer_id, account_id, product_id, status, trial_started_at, trial_expires_at, decision_due_at, created_at, updated_at) VALUES ('bt:1','bo:1','acct-1','product:real-estate-intel','active','t','t',NULL,'t','t')")
+  // Second product (not granted to the principal) with a boost trial on the SAME account:
+  // account/installation lookups must not return it.
+  biDb.exec("INSERT INTO products (id, slug, name, description, vertical_id, status, owner, revision, created_at, updated_at) VALUES ('product:mortgage-intel','mortgage-intel','Mortgage Intelligence','desc','vertical:mortgage','active','owner',1,'t','t')")
+  biDb.exec("INSERT INTO boost_offers (id, product_id, profile_id, offer_text, status, created_at, created_by) VALUES ('bo:2','product:mortgage-intel','profile:advisor-default','Mortgage Boost','offered','t','owner')")
+  biDb.exec("INSERT INTO boost_trials (id, offer_id, account_id, product_id, status, trial_started_at, trial_expires_at, decision_due_at, created_at, updated_at) VALUES ('bt:2','bo:2','acct-1','product:mortgage-intel','active','t','t',NULL,'t','t')")
   biDb.exec("INSERT INTO claims (id, claim_kind, title, statement, scope_type, scope_id, status, created_at, updated_at) VALUES ('claim:mortgage-1','claim','Mortgage scoped','Out of scope statement','vertical','mortgage','active','t','t')")
+  env._bi = biDb
   return env
 }
 
@@ -115,7 +121,18 @@ test('BI read endpoints return scoped claims, verticals, rules, templates, produ
 
   const boost = await (await get(env, '/api/bi/read/boost-state?accountId=acct-1')).json()
   assert.equal(boost.status, 'ok')
+  assert.equal(boost.trials.length, 1, 'only the granted product trial is returned for an account lookup')
   assert.equal(boost.trials[0].offer_text, 'Try Boost')
+  assert.equal(boost.trials[0].product_id, 'product:real-estate-intel')
+  assert.ok(!boost.trials.some(t => t.product_id === 'product:mortgage-intel'), 'out-of-scope product trial must not leak via account lookup')
+  const byInstall = await (await get(env, '/api/bi/read/boost-state?installationId=inst-1')).json()
+  assert.equal(byInstall.status, 'unknown')
+  assert.equal(byInstall.trials, undefined)
+  // product lookup for the ungranted product fails closed
+  const deniedBoost = await (await get(env, '/api/bi/read/boost-state?productId=product:mortgage-intel')).json()
+  assert.equal(deniedBoost.status, 'unknown')
+  assert.equal(deniedBoost.unknowns[0].code, 'out_of_scope')
+
 
   // out-of-scope vertical/claim are explicit unknown, not inferred
   const mortgage = await (await get(env, '/api/bi/read/vertical?slug=mortgage')).json()
@@ -146,3 +163,33 @@ test('BI read MCP tools are listed and callable with the same scoping', { skip: 
   assert.equal(denied.result.structuredContent.ok, false)
   assert.equal(denied.result.structuredContent.status, 403)
 })
+
+test('boost-state fails closed with no product grant and scopeSql wildcard grants cover whole scope_type', { skip: !fixtures }, async () => {
+  const env = await seededEnv()
+  // principal with only a vertical grant (no product grant): account/installation lookups must not leak boost trials
+  env._bi.prepare("DELETE FROM principal_roles WHERE principal_id = 'bi:reader' AND scope_type = 'product'").run()
+  const boost = await (await get(env, '/api/bi/read/boost-state?accountId=acct-1')).json()
+  assert.equal(boost.status, 'unknown')
+  assert.equal(boost.unknowns[0].code, 'out_of_scope')
+  assert.equal(boost.trials, undefined)
+  const byInstall = await (await get(env, '/api/bi/read/boost-state?installationId=inst-1')).json()
+  assert.equal(byInstall.status, 'unknown')
+  assert.equal(byInstall.unknowns[0].code, 'out_of_scope')
+  const byProduct = await (await get(env, '/api/bi/read/boost-state?productId=product:real-estate-intel')).json()
+  assert.equal(byProduct.status, 'unknown')
+  assert.equal(byProduct.unknowns[0].code, 'out_of_scope')
+
+  // wildcard scope grant: vertical '*' allows every vertical scope (SQL scopeSql + canAccessScope aligned)
+  env._bi.prepare("DELETE FROM principal_roles WHERE principal_id = 'bi:reader' AND scope_type = 'vertical'").run()
+  env._bi.prepare("INSERT INTO principal_roles (principal_id, role_id, scope_type, scope_id, granted_by, granted_at, expires_at) VALUES ('bi:reader','role:reader','vertical','*','owner','t',NULL)").run()
+  env._bi.exec("INSERT INTO claims (id, claim_kind, title, statement, scope_type, scope_id, status, created_at, updated_at) VALUES ('claim:wildcard-1','claim','Wildcard vertical claim','Scope wildcard statement','vertical','mortgage','active','t','t')")
+  const claim = await (await get(env, '/api/bi/read/claim?id=claim:wildcard-1')).json()
+  assert.equal(claim.status, 'partial')
+  assert.equal(claim.claim.id, 'claim:wildcard-1')
+  const vertical = await (await get(env, '/api/bi/read/vertical?slug=mortgage')).json()
+  assert.equal(vertical.status, 'ok', 'wildcard vertical grant allows the mortgage vertical')
+  assert.equal(vertical.vertical.slug, 'mortgage')
+  const search = await (await get(env, '/api/bi/read/search?q=Wildcard&limit=5')).json()
+  assert.ok(search.results.claims.some(c => c.id === 'claim:wildcard-1'), 'wildcard vertical grant returns the vertical-scoped claim')
+})
+

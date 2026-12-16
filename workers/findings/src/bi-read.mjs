@@ -48,8 +48,23 @@ function scopeSql(alias, auth) {
   if (auth.allScopes) return { sql: '1=1', params: [] }
   const parts = [`${alias}.scope_type = 'global'`]
   const params = []
-  for (const s of auth.scopes) { parts.push(`(${alias}.scope_type = ? AND ${alias}.scope_id = ?)`); params.push(s.scope_type, s.scope_id) }
+  for (const s of auth.scopes) {
+    // A '*' scope_id wildcard grants every row of that scope_type (same semantics as
+    // canAccessScope); otherwise the row's scope_id must equal the granted id exactly.
+    if (s.scope_id === '*') { parts.push(`${alias}.scope_type = ?`); params.push(s.scope_type) }
+    else { parts.push(`(${alias}.scope_type = ? AND ${alias}.scope_id = ?)`); params.push(s.scope_type, s.scope_id) }
+  }
   return { sql: `(${parts.join(' OR ')})`, params }
+}
+
+/** SQL filter limiting rows with a product_id column to the caller's product grants. */
+function productScopeSql(alias, auth) {
+  if (auth.allScopes) return { sql: '1=1', params: [] }
+  const grants = auth.scopes.filter(s => s.scope_type === 'product').map(s => s.scope_id)
+  if (grants.length === 0) return { sql: '0=1', params: [] }
+  if (grants.includes('*')) return { sql: '1=1', params: [] }
+  const marks = grants.map(() => '?').join(',')
+  return { sql: `(${alias}.product_id IN (SELECT p.id FROM products p WHERE p.id IN (${marks}) OR p.slug IN (${marks})))`, params: [...grants, ...grants] }
 }
 
 function canAccessScope(auth, type, ids) {
@@ -199,8 +214,15 @@ async function biGetBoostState(env, auth, args) {
     const ids = product ? [product.id, product.slug] : [args.productId]
     if (!canAccessScope(auth, 'product', ids)) return unknown(scopeSummary(auth), 'boost state is outside the caller scope', { code: 'out_of_scope' })
   }
-  const rows = await all(env, `SELECT bt.id, bt.offer_id, bt.account_id, bt.installation_id, bt.product_id, bt.status, bt.trial_started_at, bt.trial_expires_at, bt.decision_due_at, bt.decision_at, bt.metadata_json, bo.offer_text, bo.status AS offer_status, bo.expires_at AS offer_expires_at FROM boost_trials bt JOIN boost_offers bo ON bo.id = bt.offer_id WHERE ${filters.join(' AND ')} ORDER BY bt.created_at DESC LIMIT 20`, params)
-  if (rows.length === 0) return unknown(scopeSummary(auth), 'no boost offer/trial matches the given identifiers', { code: 'not_found' })
+  // Product scope is enforced in SQL for EVERY lookup path (account/installation/product),
+  // so an accountId or installationId lookup can never return out-of-scope products.
+  const productScope = productScopeSql('bt', auth)
+  if (isNonEmpty(args?.productId) && productScope.sql === '0=1') return unknown(scopeSummary(auth), 'boost state is outside the caller scope', { code: 'out_of_scope' })
+  const rows = await all(env, `SELECT bt.id, bt.offer_id, bt.account_id, bt.installation_id, bt.product_id, bt.status, bt.trial_started_at, bt.trial_expires_at, bt.decision_due_at, bt.decision_at, bt.metadata_json, bo.offer_text, bo.status AS offer_status, bo.expires_at AS offer_expires_at FROM boost_trials bt JOIN boost_offers bo ON bo.id = bt.offer_id WHERE ${filters.join(' AND ')} AND ${productScope.sql} ORDER BY bt.created_at DESC LIMIT 20`, [...params, ...productScope.params])
+  if (rows.length === 0) {
+    const noProductGrant = !auth.allScopes && !auth.scopes.some(s => s.scope_type === 'product')
+    return unknown(scopeSummary(auth), noProductGrant && !isNonEmpty(args?.productId) ? 'boost state is outside the caller scope' : 'no boost offer/trial matches the given identifiers', { code: noProductGrant && !isNonEmpty(args?.productId) ? 'out_of_scope' : 'not_found' })
+  }
   const trials = rows.map(r => ({ ...r, metadata: parseJson(r.metadata_json) }))
   return { ok: true, status: 200, ...envelope(scopeSummary(auth), { trials, unknowns: [], status: 'ok' }) }
 }

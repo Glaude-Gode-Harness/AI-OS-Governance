@@ -95,9 +95,13 @@ by an agent with credentials. Path:
    Worker version stays available for an owner-approved rollback redeploy.
    Requires no `nodejs_compat` flag (the Worker uses pure-JS SHA-256).
 
-Deployment of this binding/routes requires the owner-approved `deploy_worker`
-request (not applied yet); after deploy: `GET /health`, then one owner-approved
-`bi.ingest` and `sync_templates` Host request against the live BI D1.
+Deployment of this binding/routes (and the read API below) requires the
+owner-approved `deploy_worker` request (not applied yet); one Worker deploy activates
+`BI_DB`, `/api/bi/*`, and the read API. After deploy verify: `GET /health` 200;
+`/api/bi/ingest` without a host token 401/403; a read with a valid `bi.read` principal
+returns `schema_version: bi.read@1`, and without a principal/grant returns 403. Then the
+owner-approved BI principal seed apply_migration, `bi.ingest` and `sync_templates` Host
+requests against the live BI D1.
 
 ### BI read API / MCP (implemented, not deployed)
 
@@ -126,11 +130,21 @@ cross-DB query):
   claim→supports, explanation→context, example→example, proof→proof), so
   `bi_get_claim`/`bi_search` citations resolve to source URL, locator, quote,
   quote_sha256 and mapped evidence_status.
-- Owner provisioning (not applied; owner-approved DB write when awake): insert an
-  active `principals` row with subject `bi-reader` (or change `BI_READ_PRINCIPAL`),
-  a `bi.reader` role with `role_permissions('bi.read')`, and
-  `principal_roles` scope grants; deploy the Worker with the `BI_READ_PRINCIPAL`
-  var. Until then the read endpoints return 403.
+- Owner provisioning (not applied; owner-approved DB write when awake): the seed SQL is
+  `workers/findings/seed/bi-principal-seed-20261216.sql` (idempotent INSERT OR IGNORE):
+  principal `principal:bi-reader` (service, subject `bi-reader`, active), role
+  `role:bi.reader` (`bi.reader`), `role_permissions('role:bi.reader','bi.read')`, and
+  `principal_roles('principal:bi-reader','role:bi.reader','global','*','rt/owner',…)`.
+  The initial grant is global `*` (all scopes); narrow it by replacing the
+  `principal_roles` row with vertical/product/profile grants if the owner prefers.
+  Apply it through the governed path as an owner-approved Watchdog **apply_migration**
+  request against `platform-economics-bi` (payload/file `migration:` resourceRef =
+  `/home/jason/src/AI-OS-Governance/workers/findings/seed/bi-principal-seed-20261216.sql`
+  under the existing `migrationRoots` `/home/jason/src/AI-OS-Governance`; include
+  `migration_sha256:<64-hex>` and `schema_objects:33_tables_4_views_14_triggers`; the
+  adapter verifies unchanged schema counts + pre/post export; no schema objects change)
+  plus the owner-approved Worker deploy that sets the `BI_READ_PRINCIPAL` var
+  (`bi-reader`). Until both land the read endpoints return 403/503.
 
 ### Status normalization map (reviewers)
 
