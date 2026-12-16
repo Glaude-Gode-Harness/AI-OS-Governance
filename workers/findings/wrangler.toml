@@ -7,6 +7,8 @@ workers_dev = true
 [vars]
 ENVIRONMENT = "production"
 MCP_SERVER_NAME = "race-team-findings"
+# BI read principal subject bound to the findings bearer (owner-provisioned principal/role rows in BI_DB).
+BI_READ_PRINCIPAL = "bi-reader"
 
 [[d1_databases]]
 binding = "FINDINGS_DB"

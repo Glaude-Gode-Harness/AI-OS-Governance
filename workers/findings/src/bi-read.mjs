@@ -1,0 +1,258 @@
+/**
+ * BI scoped read API + MCP tools (BI-SCHEMA-DESIGN.md §3). Read-only, executed only
+ * against env.BI_DB. Every call requires an active BI principal with the `bi.read`
+ * permission in `principal_roles`/`role_permissions`; the caller identity for the
+ * findings bearer is env.BI_READ_PRINCIPAL (owner-provisioned principal row).
+ * Scope filtering happens in SQL (global rows are readable by any bi.read principal;
+ * vertical/product/profile rows require a matching grant, and a global '*' grant
+ * allows all scopes). Edges never expand a caller's scope; missing, unverified or
+ * out-of-scope data returns an explicit `unknown`, never an inferred answer.
+ */
+const SCHEMA_VERSION = 'bi.read@1'
+const MAX_LIMIT = 50
+
+const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
+const isNonEmpty = (v) => typeof v === 'string' && v.trim().length > 0
+const clampLimit = (v) => { const n = Number.parseInt(v ?? '20', 10); return Number.isFinite(n) ? Math.max(1, Math.min(MAX_LIMIT, n)) : 20 }
+const likeEscape = (q) => `%${String(q).replace(/[\\%_]/g, '\\$&')}%`
+const parseJson = (v) => { try { return v === null || v === undefined ? null : JSON.parse(v) } catch { return null } }
+const asOf = () => new Date().toISOString()
+
+function envelope(scope, extra) {
+  return { schema_version: SCHEMA_VERSION, scope, as_of: asOf(), citations: [], unknowns: [], status: 'ok', ...extra }
+}
+
+function unknown(scope, reason, extra = {}) {
+  return { ok: true, status: 200, ...envelope(scope, { status: 'unknown', unknowns: [{ code: extra.code ?? 'unknown', reason }], ...extra.body }) }
+}
+
+/** Resolve the BI read principal + granted scopes. Fails closed. */
+export async function authorizeBiRead(env, now = asOf()) {
+  if (!env.BI_DB) return { ok: false, status: 503, errors: ['BI_DB binding not configured'] }
+  const subject = env.BI_READ_PRINCIPAL
+  if (!isNonEmpty(subject)) return { ok: false, status: 403, errors: ['BI_READ_PRINCIPAL not configured'] }
+  const principal = await env.BI_DB.prepare("SELECT id, subject, principal_kind, status FROM principals WHERE (subject = ? OR id = ?) AND status = 'active'").bind(subject, subject).first()
+  if (!principal) return { ok: false, status: 403, errors: ['bi.read principal not found or disabled'] }
+  const rows = await env.BI_DB.prepare(`SELECT pr.scope_type, pr.scope_id, pr.expires_at FROM principal_roles pr JOIN role_permissions rp ON rp.role_id = pr.role_id AND rp.permission = 'bi.read' JOIN roles r ON r.id = pr.role_id AND r.status = 'active' WHERE pr.principal_id = ?`).bind(principal.id).all()
+  const scopes = (rows?.results ?? []).filter(r => !r.expires_at || r.expires_at > now).map(r => ({ scope_type: r.scope_type, scope_id: r.scope_id }))
+  if (scopes.length === 0) return { ok: false, status: 403, errors: ['principal has no bi.read permission'] }
+  return { ok: true, principal, scopes, allScopes: scopes.some(s => s.scope_type === 'global' && (s.scope_id === '*' || s.scope_id === 'global')) }
+}
+
+function scopeSummary(auth) {
+  return auth.allScopes ? { grants: 'global:*' } : { grants: auth.scopes }
+}
+
+/** SQL fragment limiting rows to global rows + explicitly granted scopes. */
+function scopeSql(alias, auth) {
+  if (auth.allScopes) return { sql: '1=1', params: [] }
+  const parts = [`${alias}.scope_type = 'global'`]
+  const params = []
+  for (const s of auth.scopes) { parts.push(`(${alias}.scope_type = ? AND ${alias}.scope_id = ?)`); params.push(s.scope_type, s.scope_id) }
+  return { sql: `(${parts.join(' OR ')})`, params }
+}
+
+function canAccessScope(auth, type, ids) {
+  if (auth.allScopes) return true
+  if (type === 'global') return true
+  return auth.scopes.some(s => s.scope_type === type && (s.scope_id === '*' || ids.includes(s.scope_id)))
+}
+
+async function all(env, sql, params = []) { return (await env.BI_DB.prepare(sql).bind(...params).all())?.results ?? [] }
+async function first(env, sql, params = []) { return (await env.BI_DB.prepare(sql).bind(...params).first()) ?? null }
+
+async function claimCitations(env, claimIds) {
+  const out = new Map()
+  for (let i = 0; i < claimIds.length; i += 50) {
+    const chunk = claimIds.slice(i, i + 50)
+    const rows = await all(env, `SELECT cc.claim_id, e.id AS evidence_id, e.source_url, e.quote, e.quote_sha256, e.locator, e.evidence_status FROM claim_citations cc JOIN evidence e ON e.id = cc.evidence_id WHERE cc.claim_id IN (${chunk.map(() => '?').join(',')})`, chunk)
+    for (const r of rows) { if (!out.has(r.claim_id)) out.set(r.claim_id, []); out.get(r.claim_id).push({ evidenceId: r.evidence_id, sourceUrl: r.source_url, quote: r.quote, quoteSha256: r.quote_sha256, locator: r.locator, evidenceStatus: r.evidence_status }) }
+  }
+  return out
+}
+
+async function biSearch(env, auth, args) {
+  const q = args?.q
+  if (!isNonEmpty(q)) return { ok: false, status: 400, errors: ['q required'] }
+  const limit = clampLimit(args.limit)
+  const pattern = likeEscape(q)
+  const scope = scopeSql('c', auth)
+  const params = [pattern, pattern]
+  let claimSql = `SELECT c.id, c.claim_kind, c.title, c.statement, c.scope_type, c.scope_id, c.status, c.updated_at FROM claims c WHERE (c.title LIKE ? ESCAPE '\\' OR c.statement LIKE ? ESCAPE '\\') AND ${scope.sql}`
+  params.push(...scope.params)
+  if (isNonEmpty(args.status)) { claimSql += ' AND c.status = ?'; params.push(args.status) }
+  if (isNonEmpty(args.verticalId)) { claimSql += " AND c.scope_type = 'vertical' AND c.scope_id IN (?, ?)"; params.push(args.verticalId, args.verticalId.replace(/^vertical:/, '')) }
+  if (isNonEmpty(args.productId)) { claimSql += " AND c.scope_type = 'product' AND c.scope_id IN (?, ?)"; params.push(args.productId, args.productId.replace(/^product:/, '')) }
+  claimSql += ' ORDER BY c.updated_at DESC LIMIT ?'; params.push(limit)
+  const claims = await all(env, claimSql, params)
+  const cites = await claimCitations(env, claims.map(c => c.id))
+  const claimResults = claims.map(c => ({ ...c, citations: cites.get(c.id) ?? [] }))
+
+  const rules = await all(env, "SELECT id, code, title, statement, status, priority FROM rules WHERE (title LIKE ? ESCAPE '\\' OR statement LIKE ? ESCAPE '\\') ORDER BY priority DESC, code LIMIT ?", [pattern, pattern, limit])
+  const templates = await all(env, "SELECT template_id, name, description, family, maintenance_status, snapshot_digest, sync_status FROM appbuilder_template_links WHERE (name LIKE ? ESCAPE '\\' OR COALESCE(description, '') LIKE ? ESCAPE '\\') ORDER BY name LIMIT ?", [pattern, pattern, limit])
+  const evidence = await all(env, `SELECT id, source_url, quote, locator, quote_sha256, evidence_status, confidence FROM evidence WHERE (quote LIKE ? ESCAPE '\\' OR locator LIKE ? ESCAPE '\\') AND evidence_status <> 'rejected' ORDER BY observed_at DESC LIMIT ?`, [pattern, pattern, limit])
+  const citations = [
+    ...claimResults.flatMap(c => c.citations.map(x => ({ ...x, claimId: c.id }))),
+    ...evidence.map(e => ({ evidenceId: e.id, sourceUrl: e.source_url, quote: e.quote, quoteSha256: e.quote_sha256, locator: e.locator, evidenceStatus: e.evidence_status })),
+  ]
+  const unknowns = []
+  if (claimResults.length === 0 && rules.length === 0 && templates.length === 0 && evidence.length === 0) unknowns.push({ code: 'no_match', reason: `no scoped BI rows match ${JSON.stringify(q)}` })
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { query: { q, verticalId: args.verticalId ?? null, productId: args.productId ?? null, status: args.status ?? null, limit }, results: { claims: claimResults, rules, templates, evidence }, citations, unknowns, status: unknowns.length ? 'unknown' : 'ok' }) }
+}
+
+async function biGetClaim(env, auth, args) {
+  if (!isNonEmpty(args?.id)) return { ok: false, status: 400, errors: ['id required'] }
+  const claim = await first(env, 'SELECT c.id, c.claim_kind, c.title, c.statement, c.explanation, c.example_text, c.proof_text, c.proof_json, c.scope_type, c.scope_id, c.status, c.node_id, c.revision, c.created_at, c.updated_at FROM claims c WHERE c.id = ?', [args.id])
+  if (!claim) return unknown(scopeSummary(auth), `claim ${args.id} not found`, { code: 'not_found' })
+  if (claim.scope_type !== 'global' && !canAccessScope(auth, claim.scope_type, [claim.scope_id])) return unknown(scopeSummary(auth), `claim ${args.id} is outside the caller scope`, { code: 'out_of_scope' })
+  const citesMap = await claimCitations(env, [claim.id])
+  const citations = citesMap.get(claim.id) ?? []
+  let neighbors = []
+  let versions = []
+  if (claim.node_id) {
+    const edgeScope = scopeSql('e', auth)
+    neighbors = await all(env, `SELECT e.id, e.edge_type, e.source_node_id, e.target_node_id, e.scope_type, e.scope_id, v.evidence_status, v.evidence_id, v.confidence FROM edges e JOIN edge_versions v ON v.edge_id = e.id AND v.version = e.current_version WHERE (e.source_node_id = ? OR e.target_node_id = ?) AND ${edgeScope.sql} ORDER BY e.edge_type, e.id LIMIT 50`, [claim.node_id, claim.node_id, ...edgeScope.params])
+    versions = await all(env, 'SELECT id, version, label, properties_json, evidence_status, change_reason, valid_from, valid_to, created_at FROM node_versions WHERE node_id = ? ORDER BY version DESC LIMIT 20', [claim.node_id])
+  }
+  const unknowns = []
+  if (claim.status !== 'active') unknowns.push({ code: 'not_active', reason: `claim status is ${claim.status}` })
+  if (citations.length === 0) unknowns.push({ code: 'no_citations', reason: 'claim has no evidence citations' })
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { claim, citations, graph: { neighbors, versions }, unknowns, status: unknowns.length ? 'partial' : 'ok' }) }
+}
+
+async function biGetVertical(env, auth, args) {
+  const key = args?.slug ?? args?.id
+  if (!isNonEmpty(key)) return { ok: false, status: 400, errors: ['slug or id required'] }
+  const vertical = await first(env, 'SELECT id, slug, name, description, status, owner, created_at, updated_at FROM verticals WHERE slug = ? OR id = ?', [key, key])
+  if (!vertical) return unknown(scopeSummary(auth), `vertical ${key} not found`, { code: 'not_found' })
+  if (!canAccessScope(auth, 'vertical', [vertical.id, vertical.slug])) return unknown(scopeSummary(auth), `vertical ${key} is outside the caller scope`, { code: 'out_of_scope' })
+  const examples = await all(env, 'SELECT id, example_kind, title, body, example_json, status FROM vertical_examples WHERE vertical_id = ? AND status = ? ORDER BY example_kind, title LIMIT 100', [vertical.id, 'active'])
+  const claims = await all(env, "SELECT id, claim_kind, title, statement, status, updated_at FROM claims WHERE scope_type = 'vertical' AND scope_id IN (?, ?) ORDER BY updated_at DESC LIMIT 50", [vertical.id, vertical.slug])
+  const unknowns = []
+  if (examples.length === 0) unknowns.push({ code: 'no_examples', reason: 'no active vertical examples' })
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { vertical, examples: examples.map(e => ({ ...e, example: parseJson(e.example_json) })), claims, unknowns, status: unknowns.length ? 'partial' : 'ok' }) }
+}
+
+async function biListRules(env, auth, args) {
+  const params = []
+  let sql = 'SELECT id, code, title, statement, rationale, status, priority, owner, revision, updated_at FROM rules WHERE 1=1'
+  if (isNonEmpty(args?.status)) { sql += ' AND status = ?'; params.push(args.status) }
+  if (isNonEmpty(args?.verticalId)) { sql += " AND 'rule:' || id IN (SELECT DISTINCT source_node_id FROM edges WHERE edge_type = 'applies_to' AND target_node_id IN (?, ?))"; params.push(args.verticalId, args.verticalId.replace(/^vertical:/, '')) }
+  sql += ' ORDER BY priority DESC, code LIMIT 20'
+  const rules = await all(env, sql, params)
+  const ruleIds = rules.map(r => r.id)
+  let sources = []
+  if (ruleIds.length > 0) {
+    sources = await all(env, `SELECT rs.id, rs.rule_id, rs.source_document_id, rs.evidence_id, rs.locator, sd.title AS source_title, sd.url AS source_url, e.quote, e.quote_sha256, e.evidence_status FROM rule_sources rs LEFT JOIN source_documents sd ON sd.id = rs.source_document_id LEFT JOIN evidence e ON e.id = rs.evidence_id WHERE rs.rule_id IN (${ruleIds.map(() => '?').join(',')}) ORDER BY rs.rule_id, rs.id`, ruleIds)
+  }
+  const byRule = new Map()
+  for (const s of sources) { if (!byRule.has(s.rule_id)) byRule.set(s.rule_id, []); byRule.get(s.rule_id).push(s) }
+  const results = rules.map(r => ({ ...r, sources: byRule.get(r.id) ?? [] }))
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { rules: results, citations: results.flatMap(r => r.sources.map(s => ({ ruleId: r.id, sourceDocumentId: s.source_document_id, evidenceId: s.evidence_id, sourceUrl: s.source_url, quote: s.quote, quoteSha256: s.quote_sha256, evidenceStatus: s.evidence_status }))), unknowns: results.length === 0 ? [{ code: 'no_rules', reason: 'no rules match the filters' }] : [], status: results.length === 0 ? 'unknown' : 'ok' }) }
+}
+
+async function biGetTemplate(env, auth, args) {
+  if (!isNonEmpty(args?.templateId)) return { ok: false, status: 400, errors: ['templateId required'] }
+  const link = await first(env, 'SELECT template_id, source_database, source_table, source_id, source_hash, source_updated_at, package_json_hash, repo, path, name, description, maintenance_status, license, family, research_status, upstream_url, vertical_overlay_json, snapshot_json, snapshot_digest, synced_at, node_id, sync_status FROM appbuilder_template_links WHERE template_id = ?', [args.templateId])
+  if (!link) return unknown(scopeSummary(auth), `template ${args.templateId} not found`, { code: 'not_found' })
+  const attachments = await all(env, 'SELECT id, attachment_kind, raw_value, normalized_id, node_id, source_field, evidence_status, curation_note FROM template_kg_attachments WHERE template_id = ? ORDER BY attachment_kind, normalized_id LIMIT 600', [args.templateId])
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { template: { ...link, snapshot: parseJson(link.snapshot_json), verticalOverlay: parseJson(link.vertical_overlay_json) }, attachments, unknowns: [], status: 'ok' }) }
+}
+
+async function biGetProduct(env, auth, args) {
+  const key = args?.slug ?? args?.id
+  if (!isNonEmpty(key)) return { ok: false, status: 400, errors: ['slug or id required'] }
+  const product = await first(env, 'SELECT id, slug, name, description, vertical_id, status, owner, revision, created_at, updated_at FROM products WHERE slug = ? OR id = ?', [key, key])
+  if (!product) return unknown(scopeSummary(auth), `product ${key} not found`, { code: 'not_found' })
+  if (!canAccessScope(auth, 'product', [product.id, product.slug])) return unknown(scopeSummary(auth), `product ${key} is outside the caller scope`, { code: 'out_of_scope' })
+  const boundaries = await all(env, 'SELECT id, boundary_type, statement, evidence_id, claim_id, status, created_at, updated_at FROM product_boundaries WHERE product_id = ? AND status = ? ORDER BY boundary_type, id LIMIT 100', [product.id, 'active'])
+  const evidenceIds = [...new Set(boundaries.map(b => b.evidence_id).filter(Boolean))]
+  let evidence = []
+  if (evidenceIds.length > 0) evidence = await all(env, `SELECT id, evidence_kind, source_url, quote, quote_sha256, locator, evidence_status, confidence FROM evidence WHERE id IN (${evidenceIds.map(() => '?').join(',')})`, evidenceIds)
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { product, boundaries, evidence, citations: evidence.map(e => ({ evidenceId: e.id, sourceUrl: e.source_url, quote: e.quote, quoteSha256: e.quote_sha256, locator: e.locator, evidenceStatus: e.evidence_status })), unknowns: boundaries.length === 0 ? [{ code: 'no_boundaries', reason: 'product has no active boundaries' }] : [], status: boundaries.length === 0 ? 'partial' : 'ok' }) }
+}
+
+async function biGetWeightProfile(env, auth, args) {
+  const key = args?.profileId ?? args?.slug
+  if (!isNonEmpty(key)) return { ok: false, status: 400, errors: ['profileId or slug required'] }
+  const profile = await first(env, 'SELECT id, slug, name, description, status, owner, revision, updated_at FROM admin_profiles WHERE id = ? OR slug = ?', [key, key])
+  if (!profile) return unknown(scopeSummary(auth), `weight profile ${key} not found`, { code: 'not_found' })
+  if (!canAccessScope(auth, 'profile', [profile.id, profile.slug])) return unknown(scopeSummary(auth), `profile ${key} is outside the caller scope`, { code: 'out_of_scope' })
+  const sets = await all(env, 'SELECT id, profile_id, name, version, release_rules_json, status, digest, created_at, updated_at, created_by, approved_by, approval_ref FROM weight_sets WHERE profile_id = ? AND status = ? ORDER BY version DESC LIMIT 5', [profile.id, 'active'])
+  const withItems = []
+  for (const s of sets) {
+    const items = await all(env, 'SELECT objective_key, weight, target, cap, direction FROM weight_items WHERE weight_set_id = ? ORDER BY objective_key', [s.id])
+    withItems.push({ ...s, releaseRules: parseJson(s.release_rules_json), items })
+  }
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { profile, weightSets: withItems, unknowns: withItems.length === 0 ? [{ code: 'no_active_weight_set', reason: 'profile has no active weight set' }] : [], status: withItems.length === 0 ? 'unknown' : 'ok' }) }
+}
+
+async function biGetBoostState(env, auth, args) {
+  const filters = []
+  const params = []
+  if (isNonEmpty(args?.accountId)) { filters.push('bt.account_id = ?'); params.push(args.accountId) }
+  if (isNonEmpty(args?.installationId)) { filters.push('bt.installation_id = ?'); params.push(args.installationId) }
+  if (isNonEmpty(args?.productId)) { filters.push('bt.product_id = ?'); params.push(args.productId) }
+  if (filters.length === 0) return { ok: false, status: 400, errors: ['accountId, installationId or productId required'] }
+  if (isNonEmpty(args?.productId)) {
+    const product = await first(env, 'SELECT id, slug FROM products WHERE id = ? OR slug = ?', [args.productId, args.productId])
+    const ids = product ? [product.id, product.slug] : [args.productId]
+    if (!canAccessScope(auth, 'product', ids)) return unknown(scopeSummary(auth), 'boost state is outside the caller scope', { code: 'out_of_scope' })
+  }
+  const rows = await all(env, `SELECT bt.id, bt.offer_id, bt.account_id, bt.installation_id, bt.product_id, bt.status, bt.trial_started_at, bt.trial_expires_at, bt.decision_due_at, bt.decision_at, bt.metadata_json, bo.offer_text, bo.status AS offer_status, bo.expires_at AS offer_expires_at FROM boost_trials bt JOIN boost_offers bo ON bo.id = bt.offer_id WHERE ${filters.join(' AND ')} ORDER BY bt.created_at DESC LIMIT 20`, params)
+  if (rows.length === 0) return unknown(scopeSummary(auth), 'no boost offer/trial matches the given identifiers', { code: 'not_found' })
+  const trials = rows.map(r => ({ ...r, metadata: parseJson(r.metadata_json) }))
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { trials, unknowns: [], status: 'ok' }) }
+}
+
+function dispatch(env, auth, operation, args) {
+  switch (operation) {
+    case 'bi_search': return biSearch(env, auth, args)
+    case 'bi_get_claim': return biGetClaim(env, auth, args)
+    case 'bi_get_vertical': return biGetVertical(env, auth, args)
+    case 'bi_list_rules': return biListRules(env, auth, args)
+    case 'bi_get_template': return biGetTemplate(env, auth, args)
+    case 'bi_get_product': return biGetProduct(env, auth, args)
+    case 'bi_get_weight_profile': return biGetWeightProfile(env, auth, args)
+    case 'bi_get_boost_state': return biGetBoostState(env, auth, args)
+    default: return null
+  }
+}
+
+const TOOL_DEFS = {
+  bi_search: { description: 'Search BI claims, rules, templates and evidence (scoped, max 50).', inputSchema: { type: 'object', properties: { q: { type: 'string' }, verticalId: { type: 'string' }, productId: { type: 'string' }, status: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } }, required: ['q'] } },
+  bi_get_claim: { description: 'Get a BI claim with citations, versions and scoped graph neighbours.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
+  bi_get_vertical: { description: 'Get a BI vertical with looks_like/does_not_like examples and linked claims.', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, id: { type: 'string' } } } },
+  bi_list_rules: { description: 'List BI rules (max 20) with sources.', inputSchema: { type: 'object', properties: { verticalId: { type: 'string' }, status: { type: 'string' } } } },
+  bi_get_template: { description: 'Get a BI template snapshot link, digest and knowledge-graph attachments.', inputSchema: { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'] } },
+  bi_get_product: { description: 'Get a BI product with included/excluded/condition boundaries and evidence.', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, id: { type: 'string' } } } },
+  bi_get_weight_profile: { description: 'Get a BI weight profile with active weight sets/items and release rules (read-only).', inputSchema: { type: 'object', properties: { profileId: { type: 'string' }, slug: { type: 'string' } } } },
+  bi_get_boost_state: { description: 'Get BI boost offer/trial state for an account, installation or product (read-only).', inputSchema: { type: 'object', properties: { accountId: { type: 'string' }, installationId: { type: 'string' }, productId: { type: 'string' } } } },
+}
+
+export const BI_READ_TOOLS = Object.entries(TOOL_DEFS).map(([name, def]) => ({ name, ...def }))
+
+export async function handleBiReadTool(env, name, args) {
+  if (!TOOL_DEFS[name]) return { ok: false, status: 404, errors: [`unknown BI read tool ${name}`] }
+  const auth = await authorizeBiRead(env)
+  if (!auth.ok) return { ok: false, status: auth.status, errors: auth.errors }
+  return dispatch(env, auth, name, args ?? {})
+}
+
+/** Worker fetch handler for GET /api/bi/read/<operation> (bearer auth handled by the caller). */
+export async function biReadApi(request, env, url) {
+  if (request.method !== 'GET') return json(405, { ok: false, errors: ['GET only'] })
+  const path = url.pathname.replace(/\/+$/, '')
+  const match = path.match(/^\/api\/bi\/read\/([a-z-]+)$/)
+  if (!match) return json(404, { ok: false, errors: ['not found'] })
+  const map = { search: 'bi_search', claim: 'bi_get_claim', vertical: 'bi_get_vertical', rules: 'bi_list_rules', template: 'bi_get_template', product: 'bi_get_product', 'weight-profile': 'bi_get_weight_profile', 'boost-state': 'bi_get_boost_state' }
+  const operation = map[match[1]]
+  if (!operation) return json(404, { ok: false, errors: ['not found'] })
+  const args = Object.fromEntries([...url.searchParams.entries()].filter(([, v]) => v !== ''))
+  if (args.limit !== undefined) args.limit = Number(args.limit)
+  const auth = await authorizeBiRead(env)
+  if (!auth.ok) return json(auth.status, { ok: false, errors: auth.errors })
+  const result = await dispatch(env, auth, operation, args)
+  if (!result) return json(404, { ok: false, errors: ['not found'] })
+  return json(typeof result.status === 'number' ? result.status : 200, result)
+}

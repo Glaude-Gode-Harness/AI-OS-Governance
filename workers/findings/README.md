@@ -99,6 +99,39 @@ Deployment of this binding/routes requires the owner-approved `deploy_worker`
 request (not applied yet); after deploy: `GET /health`, then one owner-approved
 `bi.ingest` and `sync_templates` Host request against the live BI D1.
 
+### BI read API / MCP (implemented, not deployed)
+
+`workers/findings/src/bi-read.mjs` implements the scoped read surface from
+`docs/plans/BI-READ-API-MCP-PROPOSAL.md` against `env.BI_DB` only (read-only; no
+cross-DB query):
+
+- HTTP `GET /api/bi/read/{search,claim,vertical,rules,template,product,weight-profile,boost-state}`
+  (bearer FINDINGS_TOKEN; `POST` → 405) and the same eight tools on the existing
+  `/mcp` server: `bi_search`, `bi_get_claim`, `bi_get_vertical`, `bi_list_rules`,
+  `bi_get_template`, `bi_get_product`, `bi_get_weight_profile`, `bi_get_boost_state`.
+- Principal: `env.BI_READ_PRINCIPAL` (wrangler var `bi-reader`) is resolved to an
+  active `principals` row; it must have `bi.read` via `principal_roles` +
+  `role_permissions` (non-expired). Missing/unconfigured/disabled/no-permission →
+  403. The findings bearer alone is not a BI identity.
+- Scope is applied in SQL: any `bi.read` principal may read `global` rows; a
+  `vertical`/`product`/`profile` grant (or a global `*` grant) is required for scoped
+  rows and direct lookups; edges returned for a claim are scope-filtered and never
+  expand the caller's scope. Out-of-scope or missing rows return an explicit
+  `unknown` (`out_of_scope` / `not_found`), never an inferred value.
+- Every response includes `schema_version: bi.read@1`, `scope`, `as_of`,
+  `citations`, `unknowns`, `status` (`ok`/`partial`/`unknown`). `bi_list_rules` caps
+  at 20 with sources; `bi_get_weight_profile` and `bi_get_boost_state` are
+  read-only; unknown/unverified data is explicit.
+- Ingestion now also writes `claim_citations` from `claims[].evidence_ids` (role:
+  claim→supports, explanation→context, example→example, proof→proof), so
+  `bi_get_claim`/`bi_search` citations resolve to source URL, locator, quote,
+  quote_sha256 and mapped evidence_status.
+- Owner provisioning (not applied; owner-approved DB write when awake): insert an
+  active `principals` row with subject `bi-reader` (or change `BI_READ_PRINCIPAL`),
+  a `bi.reader` role with `role_permissions('bi.read')`, and
+  `principal_roles` scope grants; deploy the Worker with the `BI_READ_PRINCIPAL`
+  var. Until then the read endpoints return 403.
+
 ### Status normalization map (reviewers)
 
 The W7 staging envelopes use status labels that are not all in the live DB CHECK
@@ -117,7 +150,8 @@ values are preserved where a column exists:
 | `ruleSources[].source_document_id = source:owner-directive` | placeholder `source_documents` row `source:owner-directive` (`source_kind=owner_statement`, `access_status=unknown`, `metadata_source=bi-ingest:rule_sources_placeholder`) | counted in receipt as `syntheticSourceDocuments: 1`; envelope `sourceDocuments` stays 9 | `rule_sources.source_document_id` is a FK and the owner directive is not one of the 9 extracted documents |
 | `ruleOwnerRefs` | `rules.owner` comma-joined (rule 20: both refs) | `ruleOwnerRefs` count in receipt; no dedicated table | no rule_owner_refs table in the live schema |
 | `ingestionRun.status` `staged` | `ingestion_runs.status` lifecycle `started` → `completed` (or `failed`) | `counts_json` holds runtime counts (incl. syntheticSourceDocuments), `digest` = envelope run digest | run lifecycle must reflect Host execution, not staging |
-| `claims[]` extra fields (`evidence_ids`, `original_kind`, `extraction_metadata`) | not in `claims` columns | carried by the graph (claim node `node_id`, `supported_by` edges, node version `properties_json` with `original_kind`) | `claims` table is the core projection; graph keeps provenance |
+| `claims[]` `evidence_ids` | `claim_citations` rows (claim_id, evidence_id, citation_role: claim→supports, explanation→context, example→example, proof→proof) | source URL/locator/quote/quote_sha256/evidence_status resolve through `evidence` | citations must be queryable by read API |
+| `claims[]` other extra fields (`original_kind`, `extraction_metadata`) | not in `claims` columns | carried by the graph (claim node `node_id`, `supported_by` edges, node version `properties_json` with `original_kind`) | `claims` table is the core projection; graph keeps provenance |
 
 ## Data model
 

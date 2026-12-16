@@ -10,6 +10,7 @@ import { GOVERNANCE_TOOLS, handleGovernanceTool } from './governance.mjs';
 import { MEMORY_TOOLS, handleMemoryTool, handleMemoryApi, handleWatchdogApi } from './memory.mjs'
 import { createBoardApi } from './board-api.mjs'
 import { biApi } from './bi-ingest.mjs'
+import { biReadApi, BI_READ_TOOLS, handleBiReadTool } from './bi-read.mjs'
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -312,7 +313,7 @@ async function handleMcp(request, env, hostAuthorized = false) {
     return ok({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: env.MCP_SERVER_NAME || 'race-team-findings', version: '1.0.0' } })
   }
   if (method === 'ping') return ok({})
-  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS] })
+  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS] })
   if (method === 'tools/call') {
     const name = params?.name
     const args = params?.arguments || {}
@@ -328,7 +329,9 @@ async function handleMcp(request, env, hostAuthorized = false) {
               ? await handleMemoryTool(env, name, args, { hostAuthorized })
               : GOVERNANCE_TOOLS.some((tool) => tool.name === name)
                 ? await handleGovernanceTool(env, name, args, { hostAuthorized })
-                : await callTool(env, name, args)
+                : BI_READ_TOOLS.some((tool) => tool.name === name)
+                  ? await handleBiReadTool(env, name, args)
+                  : await callTool(env, name, args)
     const text = JSON.stringify(result.ok ? result : { error: result.errors }, null, 2)
     return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: result, isError: !result.ok } })
   }
@@ -355,6 +358,7 @@ async function handleApi(request, env, url) {
   }
   if (!path.startsWith('/api/')) return json({ error: 'not found' }, 404)
   if (!tokenOk(request, env)) return unauthorized()
+  if (path.startsWith('/api/bi/read/')) return biReadApi(request, { ...env, DB: env.FINDINGS_DB }, url)
   if (path.startsWith('/api/bi/')) return biApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/board/')) return boardApi(request, { ...env, DB: env.FINDINGS_DB })
 
