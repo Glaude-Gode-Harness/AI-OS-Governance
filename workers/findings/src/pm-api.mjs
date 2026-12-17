@@ -3062,8 +3062,11 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     if (!task) return fail(404, 'task_not_found', { taskId })
     const pilotError = await pilotOnlyError(db, task.project_id)
     if (pilotError) return pilotError
-    if (toStatus === 'done' && body.ownerAccepted !== true) return fail(403, 'owner_acceptance_required', { taskId, required: 'ownerAccepted: true' })
     const initialStatus = task.status
+    const sameStatus = toStatus !== null && toStatus === initialStatus
+    // done -> done is an idempotent no-op: the task is already accepted/closed, so do not demand
+    // ownerAccepted again; it does not need the done evidence gate either (it is already done).
+    if (toStatus === 'done' && !sameStatus && body.ownerAccepted !== true) return fail(403, 'owner_acceptance_required', { taskId, required: 'ownerAccepted: true' })
 
     // A note/result must land on the task's intake assignment and respect its owner.
     const needsArtifact = note !== null
@@ -3098,6 +3101,10 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       }
     }
     const artifactReused = Boolean(artifactRow)
+    const artifactStructured = artifactRow ? parseJson(artifactRow.structured, {}) : null
+    // A previous same-status no-op note (fromStatus === toStatus) must replay as a no-op too,
+    // even if the task has since moved, so a replay can never re-open a task.
+    const priorNoopReplay = Boolean(artifactReused && artifactStructured && typeof artifactStructured.fromStatus === 'string' && artifactStructured.fromStatus === artifactStructured.toStatus)
 
     const ensureArtifact = async () => {
       if (!needsArtifact) return { ok: true, artifact: null }
@@ -3141,6 +3148,24 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
 
     const runTransition = async () => {
       if (!toStatus) return { ok: true, transitioned: false, data: null }
+      if (sameStatus || priorNoopReplay) {
+        // A status note that names the task's current status is a valid no-op, not a board
+        // transition: do not call the board command (which rejects same-status moves like
+        // in_progress->in_progress or review->review as invalid_transition). CAS is still
+        // checked when the caller supplies expectedRevision.
+        // Exception: if this idempotency key already recorded a real transition (whose target
+        // now equals the current status), fall through so handleCommand replays the stored
+        // command instead of starting a new transition; a prior no-op replay has no command.
+        const priorKey = idemKey ? `chat-update:${taskId}:${idemKey}` : null
+        const prior = priorKey ? await db.first('SELECT idempotency_key FROM board_command WHERE idempotency_key = ?', [priorKey]) : null
+        if (!prior) {
+          if (body.expectedRevision !== undefined && body.expectedRevision !== Number(task.revision)) {
+            return { ok: false, status: 409, data: { ok: false, error: 'cas_conflict', taskId, current: { status: task.status, revision: Number(task.revision) } } }
+          }
+          return { ok: true, transitioned: false, data: null }
+        }
+        // A real transition was recorded under this key: fall through to the board command replay.
+      }
       const expectedRevision = body.expectedRevision ?? Number(task.revision)
       const idem = idemKey ? `chat-update:${taskId}:${idemKey}` : `chat-update:${taskId}:${toStatus}:${expectedRevision}:${initialStatus}`
       const synth = new Request('https://pm.internal/api/pm/command', {
@@ -3159,7 +3184,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     let evidence = null
     let transition = { ok: true, transitioned: false, data: null }
 
-    if (toStatus === 'done') {
+    if (toStatus === 'done' && !sameStatus) {
       // Done needs evidence to exist BEFORE the transition. A non-result note relies on existing evidence,
       // so refuse before writing anything; a result note creates the chat-result evidence below first.
       if (kind !== 'result') {

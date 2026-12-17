@@ -182,3 +182,41 @@ regression tests (`workers/findings/tests/chat-intake.test.mjs` 14/14; Worker 65
    exact c1a63144 args/key (goalId omitted) so a new session can replay it with
    `idempotencyKey = chat:session-c1a63144-ff03-419b-9505-ed4ffc50e3f6:pm-sync-audit-20261217`
    and get 200 `created:false` + the same IDs. See the hotfix receipt in the activation directory.
+
+## Hotfix #2 2026-12-17 (same-status `toStatus` is a no-op, not an invalid transition)
+
+A post-hotfix fresh session (auditor session `2e35356a`, task T-680 owned by it) sent a status note
+with `toStatus:"in_progress"` while the task was already `in_progress`. `handleChatUpdate` passed
+that to the board command, which correctly refused `in_progress -> in_progress` as
+`invalid_transition`, so the note was lost. A status note that names the current status is a
+normal, valid pattern: it should record the note (and evidence for a result note) without moving
+the task.
+
+Fix in `handleChatUpdate`:
+
+- When `toStatus` equals the task's current status, the board command is **not** called. The call
+  is a no-op (`transitioned:false`, `fromStatus = toStatus = current`), still writes the
+  `lead_log` note artifact (title `Chat <kind> update: <task title>`) and, for `kind:"result"`,
+  the `chat-result` evidence. No `board_command` or `board_event` row is created and the task
+  `revision` does not change.
+- `expectedRevision`, when supplied, is still checked against the current revision; a mismatch
+  returns `409 cas_conflict` with `current:{status,revision}` and writes nothing.
+- Idempotency: the note artifact is deduped by `chatIdem` as before; replaying the same key
+  returns the same artifact/evidence with `replayed:true`. If the key previously recorded a real
+  transition (whose target now equals the current status), the stored board command is replayed
+  (`transitioned:true, replayed:true`). Replaying a same-status no-op note after the task has
+  moved stays a no-op (or `409 cas_conflict` when a stale `expectedRevision` is supplied) and
+  never re-opens the task.
+- `done -> done` is an idempotent terminal no-op: it does **not** re-demand
+  `ownerAccepted:true` or re-run the done evidence gate (the task is already done), still records
+  a closing note artifact, and leaves `done_at` unchanged. `done -> review` etc. remain
+  `invalid_transition`.
+- True invalid transitions are unchanged: `assigned -> review` (and other non-done invalid moves)
+  are refused before any note is written; `assigned -> done` with `ownerAccepted:true` still
+  follows the evidence-first done rule (artifact + evidence created, then the board refuses with
+  `invalid_transition`, task stays `assigned`).
+- Tested in `workers/findings/tests/chat-intake.test.mjs`: in_progress same-status status note
+  (no board command/event, replay, CAS, no-revision, pure no-op), review same-status result note
+  (evidence + digest + replay), blocked same-status question note, done same-status no-op (no
+  ownerAccepted needed, done_at stable, stale revision 409, done->review 409), and true invalid
+  transitions (assigned->review, assigned->done) remain rejected.

@@ -1179,3 +1179,222 @@ test('optional string normalization: "", whitespace, "null", "undefined" and JSO
   assert.equal(listed.structured.projectId, PILOT)
   assert.ok(listed.structured.tasks.some((task) => task.id === taskId))
 })
+
+// ---------------------------------------------------------------------------
+// Hotfix #2 2026-12-17: a status note that names the task's current status is a
+// no-op transition (no board command/event), still records artifact (+ evidence
+// for kind result); expectedRevision is still checked; true invalid transitions
+// stay rejected.
+// ---------------------------------------------------------------------------
+test('chat-update same-status: in_progress/review/blocked/done notes are no-op transitions (no board command/event); expectedRevision CAS; true invalid transitions still rejected', async () => {
+  const { env, db } = makeEnv()
+
+  // --- in_progress -> in_progress status note ---
+  const created = expectOk(await intake(env), 201)
+  const taskId = created.task.id
+  const assignmentId = created.assignment.id
+  expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 's-start' }))
+  const countCommands = () => db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(taskId).n
+  const countEvents = () => db.prepare("SELECT COUNT(*) AS n FROM board_event WHERE entity_type = 'task' AND entity_id = ?").get(taskId).n
+  const cmdBefore = countCommands()
+  const evBefore = countEvents()
+  assert.equal(cmdBefore, 1)
+
+  const statusNote = 'Same-status status note: still in progress; endpoints patched.'
+  const noop = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'in_progress', kind: 'status', note: statusNote, expectedRevision: 2, idempotencyKey: 's-noop-1' }))
+  assert.equal(noop.transitioned, false)
+  assert.equal(noop.fromStatus, 'in_progress')
+  assert.equal(noop.toStatus, 'in_progress')
+  assert.equal(noop.task.status, 'in_progress')
+  assert.equal(noop.task.revision, 2)
+  assert.equal(noop.replayed, false)
+  assert.ok(noop.artifact)
+  assert.equal(noop.artifact.kind, 'lead_log')
+  assert.equal(noop.artifact.assignmentId, assignmentId)
+  assert.equal(noop.artifact.authorSession, SELF)
+  assert.equal(noop.artifact.title, 'Chat status update: Chat→board intake verification')
+  assert.equal(noop.artifact.bodyMd, statusNote)
+  assert.equal(noop.artifact.structured.toStatus, 'in_progress')
+  assert.equal(noop.artifact.structured.fromStatus, 'in_progress')
+  assert.equal(noop.artifact.structured.chatIdem, 's-noop-1')
+  assert.equal(noop.evidence, null)
+  assert.equal(countCommands(), cmdBefore, 'same-status note must not create a board command')
+  assert.equal(countEvents(), evBefore, 'same-status note must not create a board event')
+  // Replay with the same idempotency key: same artifact, no duplicate, still no board command.
+  const noopReplay = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'in_progress', kind: 'status', note: 'different text on replay', expectedRevision: 2, idempotencyKey: 's-noop-1' }))
+  assert.equal(noopReplay.transitioned, false)
+  assert.equal(noopReplay.replayed, true)
+  assert.equal(noopReplay.artifact.id, noop.artifact.id)
+  assert.equal(noopReplay.artifact.bodyMd, statusNote)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id = ?').get(assignmentId).n, 1)
+  assert.equal(countCommands(), cmdBefore)
+  // expectedRevision mismatch on a same-status call -> 409 cas_conflict, no artifact written.
+  const stale = expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'in_progress', kind: 'status', note: 'stale revision note', expectedRevision: 1, idempotencyKey: 's-noop-stale' }), 409, 'cas_conflict')
+  assert.equal(stale.current.revision, 2)
+  assert.equal(stale.current.status, 'in_progress')
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id = ?').get(assignmentId).n, 1)
+  // expectedRevision omitted: allowed no-op.
+  const noRev = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'in_progress', kind: 'status', note: 'no revision supplied', idempotencyKey: 's-noop-norev' }))
+  assert.equal(noRev.transitioned, false)
+  assert.ok(noRev.artifact)
+  // Pure same-status (no note): 200 no-op with no artifact/evidence and no board command.
+  const pure = expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'in_progress', expectedRevision: 2 }))
+  assert.equal(pure.transitioned, false)
+  assert.equal(pure.fromStatus, 'in_progress')
+  assert.equal(pure.toStatus, 'in_progress')
+  assert.equal(pure.artifact, null)
+  assert.equal(pure.evidence, null)
+  assert.equal(countCommands(), cmdBefore)
+
+  // --- review -> review result note: artifact + chat-result evidence, no board command/event ---
+  const review = expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'review', expectedRevision: 2, idempotencyKey: 's-review' }))
+  assert.equal(review.transitioned, true)
+  assert.equal(review.task.revision, 3)
+  const cmdReview = countCommands()
+  const evReview = countEvents()
+  assert.equal(cmdReview, cmdBefore + 1)
+  const reviewNote = 'Same-status review result note: verification complete while already in review.'
+  const reviewNoop = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'review', kind: 'result', note: reviewNote, expectedRevision: 3, idempotencyKey: 's-noop-review' }))
+  assert.equal(reviewNoop.transitioned, false)
+  assert.equal(reviewNoop.fromStatus, 'review')
+  assert.equal(reviewNoop.toStatus, 'review')
+  assert.equal(reviewNoop.task.status, 'review')
+  assert.equal(reviewNoop.task.revision, 3)
+  assert.equal(reviewNoop.artifact.structured.kind, 'result')
+  assert.equal(reviewNoop.artifact.structured.toStatus, 'review')
+  assert.equal(reviewNoop.evidence.kind, 'chat-result')
+  assert.equal(reviewNoop.evidence.path, `planning-artifact:${reviewNoop.artifact.id}`)
+  assert.equal(reviewNoop.evidence.digest, sha256(reviewNote))
+  assert.equal(reviewNoop.evidence.verification, 'unverified')
+  assert.equal(reviewNoop.evidence.producedBy, SELF)
+  assert.equal(countCommands(), cmdReview, 'review->review result note must not create a board command')
+  assert.equal(countEvents(), evReview, 'review->review result note must not create a board event')
+  // Replay reuses both artifact and evidence.
+  const reviewReplay = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'review', kind: 'result', note: reviewNote, expectedRevision: 3, idempotencyKey: 's-noop-review' }))
+  assert.equal(reviewReplay.transitioned, false)
+  assert.equal(reviewReplay.replayed, true)
+  assert.equal(reviewReplay.artifact.id, reviewNoop.artifact.id)
+  assert.equal(reviewReplay.evidence.id, reviewNoop.evidence.id)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id = ?').get(taskId).n, 1)
+
+  // --- blocked -> blocked question note on a second task ---
+  const second = expectOk(await intake(env, { idempotencyKey: 's-second', title: 'Blocked same-status task' }), 201)
+  const task2 = second.task.id
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: task2, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 's2-start' }))
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: task2, toStatus: 'blocked', expectedRevision: 2, idempotencyKey: 's2-blocked' }))
+  const cmd2 = db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(task2).n
+  const ev2 = db.prepare("SELECT COUNT(*) AS n FROM board_event WHERE entity_type = 'task' AND entity_id = ?").get(task2).n
+  const blockedNoop = expectOk(await post(env, '/api/pm/chat-update', { taskId: task2, sessionId: SELF, toStatus: 'blocked', kind: 'question', note: 'Blocked question: still blocked, waiting on owner.', expectedRevision: 3, idempotencyKey: 's2-noop' }))
+  assert.equal(blockedNoop.transitioned, false)
+  assert.equal(blockedNoop.fromStatus, 'blocked')
+  assert.equal(blockedNoop.toStatus, 'blocked')
+  assert.equal(blockedNoop.artifact.structured.kind, 'question')
+  assert.equal(blockedNoop.artifact.structured.toStatus, 'blocked')
+  assert.equal(blockedNoop.evidence, null)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(task2).n, cmd2)
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM board_event WHERE entity_type = 'task' AND entity_id = ?").get(task2).n, ev2)
+
+  // --- done -> done: idempotent no-op without re-demanding ownerAccepted/evidence; a closing note is still recorded ---
+  const third = expectOk(await intake(env, { idempotencyKey: 's-third', title: 'Done same-status task' }), 201)
+  const task3 = third.task.id
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 's3-start' }))
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, toStatus: 'review', expectedRevision: 2, idempotencyKey: 's3-review' }))
+  const done = expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, sessionId: SELF, kind: 'result', note: 'Done evidence for same-status test.', toStatus: 'done', ownerAccepted: true, expectedRevision: 3, idempotencyKey: 's3-done' }))
+  assert.equal(done.transitioned, true)
+  assert.equal(done.task.status, 'done')
+  assert.equal(done.task.revision, 4)
+  const doneAt = db.prepare('SELECT done_at FROM task WHERE id = ?').get(task3).done_at
+  const cmd3 = db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(task3).n
+  const ev3 = db.prepare("SELECT COUNT(*) AS n FROM board_event WHERE entity_type = 'task' AND entity_id = ?").get(task3).n
+  const art3 = db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id = ?').get(third.assignment.id).n
+  // No ownerAccepted supplied: done->done is already terminal, so no 403 and no done evidence gate.
+  const doneNoop = expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, sessionId: SELF, toStatus: 'done', kind: 'status', note: 'Closing note after done', expectedRevision: 4, idempotencyKey: 's3-noop-done' }))
+  assert.equal(doneNoop.transitioned, false)
+  assert.equal(doneNoop.fromStatus, 'done')
+  assert.equal(doneNoop.toStatus, 'done')
+  assert.equal(doneNoop.task.status, 'done')
+  assert.equal(doneNoop.task.revision, 4)
+  assert.equal(doneNoop.artifact.title, 'Chat status update: Done same-status task')
+  assert.equal(doneNoop.evidence, null)
+  assert.equal(db.prepare('SELECT done_at FROM task WHERE id = ?').get(task3).done_at, doneAt, 'done_at must not change on done->done no-op')
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(task3).n, cmd3)
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM board_event WHERE entity_type = 'task' AND entity_id = ?").get(task3).n, ev3)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id = ?').get(third.assignment.id).n, art3 + 1)
+  const staleDone = expectError(await post(env, '/api/pm/chat-update', { taskId: task3, sessionId: SELF, toStatus: 'done', kind: 'status', note: 'stale done note', expectedRevision: 3, idempotencyKey: 's3-noop-stale' }), 409, 'cas_conflict')
+  assert.equal(staleDone.current.revision, 4)
+  // done -> review is still an invalid transition (done is terminal except archived).
+  const reopen = expectError(await post(env, '/api/pm/chat-update', { taskId: task3, sessionId: SELF, toStatus: 'review', expectedRevision: 4, idempotencyKey: 's3-reopen' }), 409, 'invalid_transition')
+  assert.equal(reopen.from, 'done')
+  assert.equal(reopen.to, 'review')
+  assert.equal(db.prepare('SELECT status FROM task WHERE id = ?').get(task3).status, 'done')
+
+  // --- true invalid transitions on an assigned task remain rejected ---
+  const fourth = expectOk(await intake(env, { idempotencyKey: 's-fourth', title: 'Invalid transition task' }), 201)
+  const task4 = fourth.task.id
+  // Non-done invalid transition: board refusal happens before the note is written -> no artifact/evidence/command.
+  const badReview = expectError(await post(env, '/api/pm/chat-update', { taskId: task4, sessionId: SELF, toStatus: 'review', kind: 'status', note: 'must not be recorded', expectedRevision: 1, idempotencyKey: 's4-bad-review' }), 409, 'invalid_transition')
+  assert.equal(badReview.from, 'assigned')
+  assert.equal(badReview.to, 'review')
+  assert.equal(db.prepare('SELECT status FROM task WHERE id = ?').get(task4).status, 'assigned')
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id = ?').get(fourth.assignment.id).n, 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id = ?').get(task4).n, 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(task4).n, 0)
+  // assigned -> done with ownerAccepted: the done evidence-first rule creates artifact+evidence, then the board refuses; task stays assigned.
+  const badDone = await post(env, '/api/pm/chat-update', { taskId: task4, sessionId: SELF, toStatus: 'done', kind: 'result', note: 'must not transition', ownerAccepted: true, expectedRevision: 1, idempotencyKey: 's4-bad-done' })
+  expectError(badDone, 409, 'invalid_transition')
+  assert.equal(badDone.data.from, 'assigned')
+  assert.equal(badDone.data.to, 'done')
+  assert.ok(badDone.data.artifact)
+  assert.ok(badDone.data.evidence)
+  assert.equal(db.prepare('SELECT status FROM task WHERE id = ?').get(task4).status, 'assigned')
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(task4).n, 0)
+})
+
+test('chat-update replay safety: replaying a same-status no-op note after the task moved never re-opens it; a real transition key still replays', async () => {
+  const { env, db } = makeEnv()
+  const created = expectOk(await intake(env, { idempotencyKey: 'r-noop-intake' }), 201)
+  const taskId = created.task.id
+  expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'r-noop-start' }))
+
+  const note = 'Still in progress (no-op note with idempotency key).'
+  const noop = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'in_progress', kind: 'status', note, expectedRevision: 2, idempotencyKey: 'r-noop-note' }))
+  assert.equal(noop.transitioned, false)
+  assert.equal(noop.artifact.structured.fromStatus, 'in_progress')
+  assert.equal(noop.artifact.structured.toStatus, 'in_progress')
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(taskId).n, 1, 'no-op note adds no board command')
+
+  // Task moves on: in_progress -> review (rev 3) under a different key.
+  const moved = expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'review', expectedRevision: 2, idempotencyKey: 'r-noop-review' }))
+  assert.equal(moved.transitioned, true)
+  assert.equal(moved.task.status, 'review')
+  assert.equal(moved.task.revision, 3)
+
+  // Replaying the old no-op key (no expectedRevision) stays a no-op and must NOT move review -> in_progress.
+  const replayNoRev = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'in_progress', kind: 'status', note, idempotencyKey: 'r-noop-note' }))
+  assert.equal(replayNoRev.transitioned, false)
+  assert.equal(replayNoRev.task.status, 'review')
+  assert.equal(replayNoRev.task.revision, 3)
+  assert.equal(replayNoRev.replayed, true)
+  assert.equal(replayNoRev.artifact.id, noop.artifact.id)
+  assert.equal(replayNoRev.fromStatus, 'review')
+  assert.equal(replayNoRev.toStatus, 'review')
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(taskId).n, 2, 'replay of the no-op adds no board command')
+  assert.equal(db.prepare('SELECT status FROM task WHERE id = ?').get(taskId).status, 'review')
+
+  // Replaying it with the now-stale expectedRevision 2 -> 409 cas_conflict; still no reopen/artifact duplication.
+  const replayStale = expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'in_progress', kind: 'status', note, expectedRevision: 2, idempotencyKey: 'r-noop-note' }), 409, 'cas_conflict')
+  assert.equal(replayStale.current.status, 'review')
+  assert.equal(replayStale.current.revision, 3)
+  assert.equal(db.prepare('SELECT status FROM task WHERE id = ?').get(taskId).status, 'review')
+  assert.equal(db.prepare('SELECT revision FROM task WHERE id = ?').get(taskId).revision, 3)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id = ?').get(created.assignment.id).n, 1)
+
+  // Sanity: replaying the real review transition key (toStatus now equals the current status) still reports the stored replay.
+  const replayReview = expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'review', expectedRevision: 2, idempotencyKey: 'r-noop-review' }))
+  assert.equal(replayReview.transitioned, true)
+  assert.equal(replayReview.replayed, true)
+  assert.equal(replayReview.fromStatus, 'in_progress')
+  assert.equal(replayReview.toStatus, 'review')
+  assert.equal(replayReview.task.revision, 3)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(taskId).n, 2)
+})
