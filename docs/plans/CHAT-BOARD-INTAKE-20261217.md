@@ -150,3 +150,35 @@ contract change for the Shell/MCP consumers and is out of scope for T-678.
   commands. Task `T-671` is left in `review` (not `done`; `done_at` null) for owner
   acceptance; the assignment remains `status=assigned` (chat-update tracks task status,
   artifacts and evidence; it does not mutate `planning_assignments.status`).
+
+## Hotfix 2026-12-17 (D1 LIKE pattern cap + optional-string sentinels)
+
+Fresh-session intake exposed two real defects in `project_intake`; both are fixed and covered by
+regression tests (`workers/findings/tests/chat-intake.test.mjs` 14/14; Worker 65/65; scripts 67/67).
+
+1. **D1 caps LIKE/GLOB patterns at ~50 characters.** Measured on remote D1: a 50-char pattern
+   works, a 52-char pattern fails with 500 `LIKE or GLOB pattern too complex`. `findIntakeByIdem`
+   built `%chat-idem:<key>%`, so long session-scoped keys (e.g. the auditor's 72-char key →
+   85-char pattern) failed intake before the key could be checked. Fix: no LIKE on idempotency —
+   `SELECT * FROM planning_assignments WHERE instr(inputs, ?) > 0 ORDER BY created_at, rowid`
+   with the JSON-escaped `chat-idem:<key>` token prefilter, then an exact JS
+   `inputs.includes(token)` comparison. Literal `instr()` has no pattern semantics and handles
+   `%`, `_`, backslash and quotes; it was verified on remote D1 (`instr` works, long LIKE fails).
+   The same cap affected BI knowledge search in `pm-api.mjs` (`q` up to 200 chars); those LIKEs
+   now use `instr(lower(col), lower(?)) > 0` too. The only remaining `LIKE` in `pm-api.mjs` is
+   `nextId` with short fixed prefixes (`T-%`, `G-%`, …). Pre-existing `LIKE` search queries in
+   `bi-read.mjs` and `index.mjs` findings search were scanned and reported but are out of scope
+   for this hotfix.
+2. **Optional string sentinels.** Agents commonly fill optional string fields with `""`,
+   `"null"` or `"undefined"` (the auditor's attempts sent `goalId:""` then the literal string
+   `"null"`). `normalizeOptionalStrings` now treats empty/whitespace strings, the literal
+   `"null"`/`"undefined"` (case-insensitive) and explicit JSON `null` as absent before validation:
+   intake (`projectId, title, goalTitle, runbookId, goalId, dueAt, sessionId, source, assignTo,
+   idempotencyKey`), chat-update (`sessionId, toStatus, note, kind, assignmentId, idempotencyKey`)
+   and the MCP `project_task_list` filters. `goalId:""` / `goalId:"null"` / `goalId:null` all
+   create a new goal; `sessionId:""` with `assignTo:"self"` reports the normal required-session
+   validation error; `sessionId:""` with `assignTo:"role-seat"` is fine.
+3. The auditor's keyed task was created after the hotfix via `project_intake` with the auditor's
+   exact c1a63144 args/key (goalId omitted) so a new session can replay it with
+   `idempotencyKey = chat:session-c1a63144-ff03-419b-9505-ed4ffc50e3f6:pm-sync-audit-20261217`
+   and get 200 `created:false` + the same IDs. See the hotfix receipt in the activation directory.

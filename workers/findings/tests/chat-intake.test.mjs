@@ -1033,3 +1033,149 @@ test('MCP intake gates: pilot-only, runbook rules and validation surface as stru
   const noBearer = await post(env, '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { bearer: null, host: null })
   assert.equal(noBearer.status, 401)
 })
+
+// ---------------------------------------------------------------------------
+// Hotfix 2026-12-17: D1 LIKE pattern cap on long idempotency keys; optional
+// string sentinels ("", "null", "undefined") normalized to absent.
+// ---------------------------------------------------------------------------
+test('intake idempotency: long auditor key, %, _, backslash and quotes; exact-token replay; no LIKE on chat-idem', async () => {
+  const { env, db } = makeEnv()
+  const AUDITOR_KEY = 'chat:session-c1a63144-ff03-419b-9505-ed4ffc50e3f6:pm-sync-audit-20261217'
+  assert.ok(AUDITOR_KEY.length >= 70)
+
+  // D1 caps LIKE/GLOB patterns at ~50 chars; the old `%chat-idem:<key>%` pattern (85 chars for the
+  // auditor key) raised "LIKE or GLOB pattern too complex". The lookup must not use LIKE.
+  const source = readFileSync(new URL('../src/pm-api.mjs', import.meta.url), 'utf8')
+  const fn = source.slice(source.indexOf('async function findIntakeByIdem'), source.indexOf('async function intakeResponse'))
+  assert.ok(fn.length > 0, 'findIntakeByIdem not found in pm-api.mjs')
+  // Ignore comment lines (they explain the D1 LIKE cap); the executable SQL must not use LIKE.
+  const fnCode = fn.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n')
+  assert.ok(!/LIKE/i.test(fnCode), 'findIntakeByIdem must not use LIKE (D1 50-char pattern cap)')
+  assert.ok(fn.includes('instr(inputs, ?)'), 'findIntakeByIdem must use the literal instr() prefilter')
+  assert.ok(fn.includes('inputs.includes(token)'), 'findIntakeByIdem must compare parsed tokens exactly')
+
+  // Auditor's exact key (72 chars). goalId:"" must behave like omitted -> new goal, not a validation error.
+  const first = expectOk(await intake(env, { idempotencyKey: AUDITOR_KEY, goalId: '', title: 'Audit Windows-to-Ubuntu PM synchronization' }), 201)
+  assert.equal(first.created, true)
+  assert.equal(first.goal.id, 'G-1')
+  const assignmentRow = db.prepare('SELECT * FROM planning_assignments WHERE id = ?').get(first.assignment.id)
+  assert.deepEqual(JSON.parse(assignmentRow.inputs), [
+    'pm-task:' + first.task.id, 'runbook:rb/delivery-lap@2026-12', 'chat-source:chat', 'chat-idem:' + AUDITOR_KEY,
+  ])
+  // Replay with the same long key and the literal "null" goalId returns the stored record, creates nothing.
+  const replay = await intake(env, { idempotencyKey: AUDITOR_KEY, goalId: 'null', title: 'Different title', request: 'Different request' })
+  const replayData = expectOk(replay, 200)
+  assert.equal(replayData.created, false)
+  assert.equal(replayData.goal.id, first.goal.id)
+  assert.equal(replayData.task.id, first.task.id)
+  assert.equal(replayData.assignment.id, first.assignment.id)
+  assert.equal(replayData.chatRef, first.chatRef)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM goal').get().n, 1)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM task').get().n, 1)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_assignments').get().n, 1)
+
+  // Keys with LIKE wildcards/escapes (%, _, backslash) plus JSON-escaped quotes and apostrophes stay literal.
+  const SPECIAL_KEY = 'chat:session-x:50%_off\\"q\'edge'
+  const special = expectOk(await intake(env, { idempotencyKey: SPECIAL_KEY, title: 'Special key task' }), 201)
+  assert.equal(special.created, true)
+  const specialRow = db.prepare('SELECT * FROM planning_assignments WHERE id = ?').get(special.assignment.id)
+  assert.ok(JSON.parse(specialRow.inputs).includes('chat-idem:' + SPECIAL_KEY), 'stored inputs must carry the literal special key')
+  const specialReplay = expectOk(await intake(env, { idempotencyKey: SPECIAL_KEY, request: 'ignored on replay' }), 200)
+  assert.equal(specialReplay.created, false)
+  assert.equal(specialReplay.task.id, special.task.id)
+  // Wildcard-like and superstring near-misses must NOT replay the special-key record.
+  const nearMiss = expectOk(await intake(env, { idempotencyKey: 'chat:session-x:50Xoff\\"q\'edge', title: 'Wildcard near miss' }), 201)
+  assert.equal(nearMiss.created, true)
+  assert.notEqual(nearMiss.task.id, special.task.id)
+  const superKey = expectOk(await intake(env, { idempotencyKey: SPECIAL_KEY + '-extended', title: 'Superstring key' }), 201)
+  assert.equal(superKey.created, true)
+  assert.notEqual(superKey.task.id, special.task.id)
+  const specialReplay2 = expectOk(await intake(env, { idempotencyKey: SPECIAL_KEY }), 200)
+  assert.equal(specialReplay2.task.id, special.task.id)
+
+  // Prefix keys 'abc' and 'abcdef' are distinct; replaying 'abc' returns the original, not the superstring.
+  const k1 = expectOk(await intake(env, { idempotencyKey: 'abc', title: 'Prefix key 1' }), 201)
+  const k2 = expectOk(await intake(env, { idempotencyKey: 'abcdef', title: 'Prefix key 2' }), 201)
+  assert.notEqual(k1.task.id, k2.task.id)
+  const k1replay = expectOk(await intake(env, { idempotencyKey: 'abc' }), 200)
+  assert.equal(k1replay.task.id, k1.task.id)
+
+  // 6 creations: auditor, special, near-miss, superstring, abc, abcdef; replays created nothing.
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM task').get().n, 6)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM goal').get().n, 6)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_assignments').get().n, 6)
+})
+
+test('optional string normalization: "", whitespace, "null", "undefined" and JSON null act as absent (intake, chat-update, MCP list)', async () => {
+  const { env, db } = makeEnv({ seats: [{ sessionId: 's-idle-lead', roleId: LEAD_ROLE, observedStatus: 'idle' }] })
+
+  // Every optional string blank -> defaults: pilot, rb/delivery-lap, new goal, derived title, dueAt now+8h,
+  // source chat, assignTo self, no idempotency token.
+  const blank = expectOk(await post(env, '/api/pm/intake', {
+    request: 'Normalize optional blank strings',
+    title: '', goalTitle: '   ', projectId: '', runbookId: '', goalId: '', dueAt: '', assignTo: '', sessionId: SELF, source: '', idempotencyKey: '',
+  }), 201)
+  assert.equal(blank.created, true)
+  assert.equal(blank.goal.id, 'G-1')
+  assert.equal(blank.goal.title, 'Normalize optional blank strings')
+  assert.equal(blank.task.title, 'Normalize optional blank strings')
+  assert.equal(blank.task.roleId, LEAD_ROLE)
+  assert.equal(blank.assignment.runbookId, 'rb/delivery-lap')
+  assert.equal(blank.chatRef, 'chat:chat:T-1')
+  const dueDelta = Date.parse(blank.task.dueAt) - Date.now()
+  assert.ok(dueDelta > 8 * 3600 * 1000 - 15000 && dueDelta <= 8 * 3600 * 1000 + 2000, `dueAt ~ now+8h, delta=${dueDelta}`)
+  const blankTask = db.prepare('SELECT * FROM task WHERE id = ?').get(blank.task.id)
+  assert.match(blankTask.brief, /runbook: rb\/delivery-lap@2026-12/)
+  assert.match(blankTask.brief, /source: chat/)
+  assert.match(blankTask.brief, /assignment: self/)
+  const blankAsg = db.prepare('SELECT * FROM planning_assignments WHERE id = ?').get(blank.assignment.id)
+  assert.deepEqual(JSON.parse(blankAsg.inputs), ['pm-task:T-1', 'runbook:rb/delivery-lap@2026-12', 'chat-source:chat'])
+
+  // goalId literal "null" (what an agent actually sent) and JSON null both mean "create a new goal".
+  const literalNull = expectOk(await post(env, '/api/pm/intake', {
+    request: 'Literal null goal id', title: 'Literal null goal', goalId: 'null', goalTitle: 'undefined', runbookId: ' null ', dueAt: 'undefined', idempotencyKey: 'null', sessionId: SELF, assignTo: 'self', source: 'chat', projectId: 'proj-race-team',
+  }), 201)
+  assert.equal(literalNull.created, true)
+  assert.equal(literalNull.goal.id, 'G-2')
+  assert.equal(literalNull.task.goalId, 'G-2')
+  assert.equal(literalNull.task.title, 'Literal null goal')
+  assert.equal(literalNull.assignment.runbookId, 'rb/delivery-lap')
+  assert.equal(literalNull.chatRef, `chat:chat:${literalNull.task.id}`)
+  assert.equal(literalNull.task.ownerSession, SELF)
+  const literalAsg = db.prepare('SELECT * FROM planning_assignments WHERE id = ?').get(literalNull.assignment.id)
+  assert.ok(!JSON.parse(literalAsg.inputs).some((item) => item.startsWith('chat-idem:')), 'idempotencyKey:"null" must be absent')
+  const jsonNull = expectOk(await post(env, '/api/pm/intake', {
+    request: 'JSON null goal id', title: 'JSON null goal', goalId: null, sessionId: SELF,
+  }), 201)
+  assert.equal(jsonNull.created, true)
+  assert.equal(jsonNull.goal.id, 'G-3')
+  assert.equal(jsonNull.task.goalId, 'G-3')
+
+  // Empty/"null" sessionId is absent: self needs a session; role-seat still works.
+  const noSession = expectError(await post(env, '/api/pm/intake', { request: 'Empty session', assignTo: 'self', sessionId: '' }), 400, 'validation_failed')
+  assert.ok(noSession.errors.some((m) => m.includes('sessionId')))
+  const literalNoSession = expectError(await post(env, '/api/pm/intake', { request: 'Literal null session', assignTo: 'self', sessionId: 'null' }), 400, 'validation_failed')
+  assert.ok(literalNoSession.errors.some((m) => m.includes('sessionId')))
+  const seated = expectOk(await post(env, '/api/pm/intake', { request: 'Role seat with blank session', title: 'Role seat blank session', assignTo: 'role-seat', sessionId: '', runbookId: '' }), 201)
+  assert.equal(seated.owner.sessionId, 's-idle-lead')
+  assert.equal(seated.assignment.runbookId, 'rb/delivery-lap')
+
+  // chat-update: empty/"null" optionals are absent (blank idem/assignment/session on a pure transition; blank note -> 400).
+  const taskId = blank.task.id
+  const started = expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: '', assignmentId: '', sessionId: '' }))
+  assert.equal(started.task.status, 'in_progress')
+  assert.equal(started.artifact, null)
+  const noNote = expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, note: '', toStatus: '', kind: '', assignmentId: '', idempotencyKey: '' }), 400, 'validation_failed')
+  assert.ok(noNote.errors.some((m) => m.includes('note or toStatus')))
+  const noteNoSession = expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: 'null', kind: 'status', note: 'x' }), 400, 'validation_failed')
+  assert.ok(noteNoSession.errors.some((m) => m.includes('sessionId')))
+  const noted = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, kind: 'status', note: 'Blank optional strings on chat-update', assignmentId: '', idempotencyKey: '' }))
+  assert.equal(noted.artifact.title, 'Chat status update: Normalize optional blank strings')
+  assert.equal(noted.artifact.assignmentId, blank.assignment.id)
+
+  // MCP project_task_list: blank/"null" filters are absent, not validation errors.
+  const listed = await mcpTool(env, 'project_task_list', { projectId: '', status: '', ownerSession: 'null' }, { host: null })
+  assert.equal(listed.isError, false, JSON.stringify(listed.structured))
+  assert.equal(listed.structured.projectId, PILOT)
+  assert.ok(listed.structured.tasks.some((task) => task.id === taskId))
+})

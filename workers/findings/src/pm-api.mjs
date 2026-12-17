@@ -82,8 +82,19 @@ function deriveIntakeTitle(text, max = 120) {
   return String(text).replace(/\s+/g, ' ').trim().slice(0, max).trim()
 }
 
-function escapeLike(value) {
-  return String(value).replace(/[\\%_]/g, (ch) => '\\' + ch)
+// Optional string fields that agents commonly fill with "", "null" or "undefined" are
+// treated as absent before validation; explicit JSON null is absent too. So for intake,
+// `goalId: ""` / `goalId: "null"` / `goalId: null` all mean "create a new goal".
+const OPTIONAL_STRING_SENTINELS = new Set(['', 'null', 'undefined'])
+function normalizeOptionalStrings(body, fields) {
+  const out = { ...body }
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(out, field)) continue
+    const value = out[field]
+    if (value === null || value === undefined) { delete out[field]; continue }
+    if (typeof value === 'string' && OPTIONAL_STRING_SENTINELS.has(value.trim().toLowerCase())) delete out[field]
+  }
+  return out
 }
 
 const PILOT_PROJECT_ID = 'proj-race-team'
@@ -800,10 +811,6 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     return rows.map(linkApi)
   }
 
-  function likePattern(q) {
-    return `%${String(q).replace(/[\\%_]/g, '\\$&')}%`
-  }
-
   async function loadKnowledge(env, db, projectId, { q = null, limit = 20 } = {}) {
     const links = await loadLinks(db, projectId)
     const nodeIds = [...new Set(links.map((link) => link.nodeId))]
@@ -845,11 +852,13 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     if (q !== null && q !== undefined) {
       search = { nodes: [], claims: [] }
       if (biAvailable) {
-        const pattern = likePattern(q)
+        // D1 caps LIKE patterns at ~50 chars ("LIKE or GLOB pattern too complex"); a literal
+        // case-insensitive instr() keeps search working for the full 200-char q limit and
+        // treats %/_/backslash literally (same as the previous escaped LIKE).
         const nodeRes = await biQuery(
           env,
-          "SELECT id, node_type, label, status, scope_type, scope_id, current_version FROM nodes WHERE status = 'active' AND label LIKE ? ESCAPE '\\' ORDER BY label LIMIT ?",
-          [pattern, limit],
+          "SELECT id, node_type, label, status, scope_type, scope_id, current_version FROM nodes WHERE status = 'active' AND instr(lower(label), lower(?)) > 0 ORDER BY label LIMIT ?",
+          [q, limit],
         )
         if (!nodeRes.ok) {
           biAvailable = false
@@ -867,11 +876,10 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
         }
       }
       if (biAvailable) {
-        const pattern = likePattern(q)
         const claimRes = await biQuery(
           env,
-          "SELECT id, claim_kind, title, statement, status, scope_type, scope_id, updated_at FROM claims WHERE status = 'active' AND (title LIKE ? ESCAPE '\\' OR statement LIKE ? ESCAPE '\\') ORDER BY updated_at DESC LIMIT ?",
-          [pattern, pattern, limit],
+          "SELECT id, claim_kind, title, statement, status, scope_type, scope_id, updated_at FROM claims WHERE status = 'active' AND (instr(lower(title), lower(?)) > 0 OR instr(lower(statement), lower(?)) > 0) ORDER BY updated_at DESC LIMIT ?",
+          [q, q, limit],
         )
         if (!claimRes.ok) {
           biAvailable = false
@@ -2718,10 +2726,17 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   }
 
   async function findIntakeByIdem(db, idemKey) {
-    const rows = await db.all("SELECT * FROM planning_assignments WHERE inputs LIKE ? ESCAPE '\\' ORDER BY created_at, rowid LIMIT 50", [`%chat-idem:${escapeLike(idemKey)}%`])
+    const token = `chat-idem:${idemKey}`
+    // D1 rejects LIKE/GLOB patterns longer than ~50 chars ("LIKE or GLOB pattern too complex"),
+    // and chat idempotency keys are long session-scoped strings, so a LIKE lookup fails the
+    // whole intake before the key can be checked. Use a literal instr() prefilter over the
+    // JSON-escaped token (no pattern semantics; safe for %, _, backslash and quotes in the
+    // key) and then compare the parsed input tokens exactly in JS.
+    const escaped = JSON.stringify(token).slice(1, -1)
+    const rows = await db.all('SELECT * FROM planning_assignments WHERE instr(inputs, ?) > 0 ORDER BY created_at, rowid', [escaped])
     for (const row of rows) {
       const inputs = parseJson(row.inputs, [])
-      if (Array.isArray(inputs) && inputs.includes(`chat-idem:${idemKey}`)) return row
+      if (Array.isArray(inputs) && inputs.includes(token)) return row
     }
     return null
   }
@@ -2768,7 +2783,9 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   async function handleIntake(request, env, db, url, nowIso, actor) {
     const parsed = await parseBody(request)
     if (parsed.error) return parsed.error
-    const body = parsed.body
+    // Agents commonly fill optional string fields with "", "null" or "undefined"; treat those
+    // (and JSON null) as absent so e.g. goalId:"" / goalId:"null" create a new goal.
+    const body = normalizeOptionalStrings(parsed.body, ['projectId', 'title', 'goalTitle', 'runbookId', 'goalId', 'dueAt', 'sessionId', 'source', 'assignTo', 'idempotencyKey'])
     const keyCheck = checkKeys(body, {
       required: ['request'],
       allowed: ['request', 'title', 'projectId', 'runbookId', 'goalId', 'goalTitle', 'acceptance', 'dueAt', 'assignTo', 'sessionId', 'source', 'idempotencyKey'],
@@ -3014,7 +3031,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   async function handleChatUpdate(request, env, db, url, nowIso, actor) {
     const parsed = await parseBody(request)
     if (parsed.error) return parsed.error
-    const body = parsed.body
+    const body = normalizeOptionalStrings(parsed.body, ['sessionId', 'toStatus', 'note', 'kind', 'assignmentId', 'idempotencyKey'])
     const keyCheck = checkKeys(body, {
       required: ['taskId'],
       allowed: ['taskId', 'sessionId', 'toStatus', 'expectedRevision', 'note', 'kind', 'assignmentId', 'ownerAccepted', 'idempotencyKey'],
@@ -3487,18 +3504,19 @@ export async function handlePmTool({ env, pmApi, name, args = {} } = {}) {
   }
   if (name === 'project_task_list') {
     if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
-    if (args.projectId !== undefined && !singleLine(args.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
-    if (args.status !== undefined && !PM_TASK_STATUSES.includes(args.status)) return { ok: false, status: 400, error: 'validation_failed', errors: [`status must be one of: ${PM_TASK_STATUSES.join(', ')}`] }
-    if (args.ownerSession !== undefined && !singleLine(args.ownerSession, 120)) return { ok: false, status: 400, error: 'validation_failed', errors: ['ownerSession must be a single-line string of at most 120 characters'] }
+    const filters = normalizeOptionalStrings(args, ['projectId', 'status', 'ownerSession'])
+    if (filters.projectId !== undefined && !singleLine(filters.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
+    if (filters.status !== undefined && !PM_TASK_STATUSES.includes(filters.status)) return { ok: false, status: 400, error: 'validation_failed', errors: [`status must be one of: ${PM_TASK_STATUSES.join(', ')}`] }
+    if (filters.ownerSession !== undefined && !singleLine(filters.ownerSession, 120)) return { ok: false, status: 400, error: 'validation_failed', errors: ['ownerSession must be a single-line string of at most 120 characters'] }
     if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 200)) return { ok: false, status: 400, error: 'validation_failed', errors: ['limit must be an integer between 1 and 200'] }
     const limit = args.limit ?? 50
-    const query = args.projectId ? `?projectId=${encodeURIComponent(args.projectId.trim())}` : ''
+    const query = filters.projectId ? `?projectId=${encodeURIComponent(filters.projectId.trim())}` : ''
     const outcome = await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard${query}`)
     if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
     const dashboard = outcome.data
     let tasks = Array.isArray(dashboard.tasks) ? dashboard.tasks : []
-    if (args.status !== undefined) tasks = tasks.filter((task) => task.status === args.status)
-    if (args.ownerSession !== undefined) tasks = tasks.filter((task) => task.ownerSession === args.ownerSession.trim())
+    if (filters.status !== undefined) tasks = tasks.filter((task) => task.status === filters.status)
+    if (filters.ownerSession !== undefined) tasks = tasks.filter((task) => task.ownerSession === filters.ownerSession.trim())
     const selected = tasks.slice(0, limit)
     const counts = {}
     for (const task of tasks) counts[task.status] = (counts[task.status] ?? 0) + 1
