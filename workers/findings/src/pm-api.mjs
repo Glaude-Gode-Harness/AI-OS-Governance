@@ -39,13 +39,18 @@
  *   POST /api/pm/agent/command/receipt           final receipt for a pending command
  *   POST /api/pm/agent/sync                      Host observations + optional telemetry sample
  *   POST /api/pm/command                         structured wrapper around /api/board/command
- *
- * Write routes validate a strict field allowlist (unknown fields, oversized prose-only
+ *   POST /api/pm/intake                         chat work request -> PM goal + structured task + runbook assignment
+ *                                                (idempotent on idempotencyKey; default runbook rb/delivery-lap)
+ *   POST /api/pm/chat-update                    record chat status/question/result on a task + runbook artifact,
+ *                                                optional board transition (done requires ownerAccepted + evidence)
+ *   GET  /api/pm/task-detail?taskId=             task + goal + runbook assignments + artifacts + evidence + events
+ * * Write routes validate a strict field allowlist (unknown fields, oversized prose-only
  * payloads, wrong types and non-ISO timestamps are rejected with 400 validation_failed);
  * no route writes freeform prose into a board record.
  */
 
 import { d1Adapter } from './board-api.mjs'
+import { createAssignment, submitArtifact } from './planning.mjs'
 
 export const PM_STAGES = Object.freeze(['idea', 'research', 'plan', 'build', 'review', 'publish', 'operate'])
 export const PM_CLAIM_TYPES = Object.freeze(['objective', 'acceptance', 'finding', 'requirement', 'constraint', 'decision'])
@@ -59,6 +64,27 @@ export const PM_COMMAND_TYPES = Object.freeze(['pause', 'wake'])
 export const PM_COMMAND_STATUSES = Object.freeze(['pending', 'completed', 'failed'])
 export const PM_EVIDENCE_VERIFICATIONS = Object.freeze(['unverified', 'verified', 'failed'])
 export const PM_GOAL_STATUSES = Object.freeze(['active', 'blocked', 'done', 'cancelled', 'archived'])
+export const PM_TASK_STATUSES = Object.freeze(['assigned', 'in_progress', 'blocked', 'review', 'done', 'cancelled', 'archived'])
+export const PM_INTAKE_RUNBOOK_ROLES = Object.freeze({ 'rt/lead': 'lead', 'rt/researcher': 'researcher' })
+export const PM_INTAKE_SOURCES = Object.freeze(['chat', 'developer-lab', 'desktop-chat'])
+export const PM_INTAKE_ASSIGNS = Object.freeze(['self', 'role-seat'])
+export const PM_CHAT_UPDATE_STATUSES = Object.freeze(['in_progress', 'blocked', 'review', 'done', 'cancelled'])
+export const PM_CHAT_UPDATE_KINDS = Object.freeze(['status', 'question', 'result'])
+const DEFAULT_INTAKE_RUNBOOK_ID = 'rb/delivery-lap'
+
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text)
+  const hash = await crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+function deriveIntakeTitle(text, max = 120) {
+  return String(text).replace(/\s+/g, ' ').trim().slice(0, max).trim()
+}
+
+function escapeLike(value) {
+  return String(value).replace(/[\\%_]/g, (ch) => '\\' + ch)
+}
 
 const PILOT_PROJECT_ID = 'proj-race-team'
 const DEFAULT_WINDOW_SECONDS = 3600
@@ -573,7 +599,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const rows = await db.all(
       `SELECT id, task_id, goal_id, kind, path, digest, produced_by, produced_at, verification, reviewer_ref, created_at
        FROM evidence WHERE task_id IN (SELECT id FROM task WHERE project_id = ?) OR goal_id IN (SELECT id FROM goal WHERE project_id = ?)
-       ORDER BY created_at, id LIMIT 1000`,
+       ORDER BY created_at, rowid LIMIT 1000`,
       [projectId, projectId],
     )
     const byTask = new Map()
@@ -619,7 +645,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   }
 
   async function loadTasks(db, projectId, seats, byTask = new Map()) {
-    const rows = await db.all('SELECT * FROM task WHERE project_id = ? ORDER BY created_at, id LIMIT 500', [projectId])
+    const rows = await db.all('SELECT * FROM task WHERE project_id = ? ORDER BY created_at, rowid LIMIT 500', [projectId])
     return rows.map((row) => taskApi(row, seats, byTask.get(row.id)))
   }
 
@@ -667,7 +693,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   }
 
   async function loadClaims(db, projectId, linkRows) {
-    const rows = await db.all('SELECT * FROM claim WHERE project_id = ? ORDER BY created_at, id LIMIT 500', [projectId])
+    const rows = await db.all('SELECT * FROM claim WHERE project_id = ? ORDER BY created_at, rowid LIMIT 500', [projectId])
     const evidenceRows = rows.length
       ? await db.all(
         `SELECT ce.* FROM claim_evidence ce JOIN claim c ON c.id = ce.claim_id WHERE c.project_id = ? ORDER BY ce.claim_id, ce.created_at, ce.evidence_ref`,
@@ -713,7 +739,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   }
 
   async function loadRewards(db, projectId, validation = { validatedTaskCount: 0, doneTaskCount: 0 }) {
-    const rows = await db.all('SELECT * FROM reward_event WHERE project_id = ? ORDER BY recorded_at DESC, id LIMIT 100', [projectId])
+    const rows = await db.all('SELECT * FROM reward_event WHERE project_id = ? ORDER BY recorded_at DESC, rowid DESC LIMIT 100', [projectId])
     const countRow = await db.first('SELECT COUNT(*) AS n FROM reward_event WHERE project_id = ?', [projectId])
     const outcomeRows = await db.all('SELECT outcome, COUNT(*) AS n FROM reward_event WHERE project_id = ? GROUP BY outcome', [projectId])
     const byOutcome = { validated: 0, returned: 0, blocked: 0 }
@@ -768,7 +794,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
           OR (entity_type = 'task' AND entity_id IN (SELECT id FROM task WHERE project_id = ?))
           OR (entity_type = 'claim' AND entity_id IN (SELECT id FROM claim WHERE project_id = ?))
           OR (entity_type = 'deliverable' AND entity_id IN (SELECT d.id FROM deliverable d JOIN task t ON t.id = d.task_id WHERE t.project_id = ?))
-       ORDER BY created_at, id LIMIT 500`,
+       ORDER BY created_at, rowid LIMIT 500`,
       [projectId, projectId, projectId, projectId, projectId],
     )
     return rows.map(linkApi)
@@ -1724,11 +1750,11 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       const task = await db.first('SELECT id, project_id FROM task WHERE id = ?', [taskId.trim()])
       if (!task) return fail(404, 'task_not_found', { taskId: taskId.trim() })
       if (task.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`taskId ${task.id} does not belong to project ${projectId}`] })
-      rows = await db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at, id LIMIT ?', [taskId.trim(), limit.value])
+      rows = await db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at, rowid LIMIT ?', [taskId.trim(), limit.value])
     } else {
       rows = await db.all(
         `SELECT * FROM evidence WHERE task_id IN (SELECT id FROM task WHERE project_id = ?) OR goal_id IN (SELECT id FROM goal WHERE project_id = ?)
-         ORDER BY created_at, id LIMIT ?`,
+         ORDER BY created_at, rowid LIMIT ?`,
         [projectId, projectId, limit.value],
       )
     }
@@ -2159,7 +2185,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const pending = await db.first(
       `SELECT c.*, s.project_id AS project_id, s.role_id AS role_id
        FROM agent_command c LEFT JOIN agent_session s ON s.session_id = c.session_id
-       WHERE c.session_id = ? AND c.command = ? AND c.status = 'pending' ORDER BY c.requested_at, c.id LIMIT 1`,
+       WHERE c.session_id = ? AND c.command = ? AND c.status = 'pending' ORDER BY c.requested_at, c.rowid LIMIT 1`,
       [sessionId, command],
     )
     if (pending) return json(200, { ok: true, command: commandApi(pending), seat: seatApi(seat), reused: true })
@@ -2215,7 +2241,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       `SELECT c.*, s.project_id AS project_id, s.role_id AS role_id
        FROM agent_command c LEFT JOIN agent_session s ON s.session_id = c.session_id
        WHERE (? IS NULL OR c.status = ?) AND (? IS NULL OR s.project_id = ?)
-       ORDER BY c.requested_at, c.id LIMIT ?`,
+       ORDER BY c.requested_at, c.rowid LIMIT ?`,
       [statusFilter, statusFilter, projectId, projectId, limit.value],
     )
     const commands = rows.map(commandApi)
@@ -2569,6 +2595,672 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     return json(201, { ok: true, created: true, reused: false, rewardEvent: rewardEventApi(row) })
   }
 
+  // -------------------------------------------------------------------------
+  // Chat intake (T-678): a chat work request becomes a Project Board record —
+  // active PM goal (if none), structured PM task, and a Project Lab runbook
+  // assignment. `POST /api/pm/chat-update` records status/notes/results and
+  // moves the task through the board command path. `GET /api/pm/task-detail`
+  // reads the whole linkage back.
+  // -------------------------------------------------------------------------
+  function findingsBinding(env, db) {
+    if (env?.FINDINGS_DB && typeof env.FINDINGS_DB.prepare === 'function') return env.FINDINGS_DB
+    return {
+      prepare(sql) {
+        return {
+          bind(...params) {
+            return {
+              all: async () => ({ results: await db.all(sql, params) }),
+              first: async () => db.first(sql, params),
+              run: async () => { const result = await db.run(sql, params); return { meta: { changes: result.changes } } },
+            }
+          },
+        }
+      },
+    }
+  }
+
+  function artifactApi(row) {
+    return {
+      id: row.id,
+      assignmentId: row.assignment_id,
+      parentId: row.parent_id ?? null,
+      kind: row.kind,
+      authorSession: row.author_session,
+      title: row.title,
+      bodyMd: row.body_md,
+      structured: parseJson(row.structured, {}),
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  }
+
+  function eventApi(row) {
+    return {
+      seq: Number(row.seq),
+      id: row.id,
+      entityType: row.entity_type,
+      entityId: row.entity_id,
+      eventType: row.event_type,
+      actor: row.actor,
+      actorSession: row.actor_session ?? null,
+      at: row.at,
+      revisionBefore: row.revision_before === null || row.revision_before === undefined ? null : Number(row.revision_before),
+      revisionAfter: row.revision_after === null || row.revision_after === undefined ? null : Number(row.revision_after),
+      before: row.before_json ? parseJson(row.before_json, null) : null,
+      after: row.after_json ? parseJson(row.after_json, null) : null,
+    }
+  }
+
+  function assignmentRawApi(row) {
+    const inputs = parseJson(row.inputs, [])
+    const inputList = Array.isArray(inputs) ? inputs.filter((item) => typeof item === 'string') : []
+    const runbookToken = inputList.find((item) => item.startsWith('runbook:'))
+    let runbookId = null
+    let runbookVersion = null
+    if (runbookToken) {
+      const match = /^runbook:(.+)@([^@]+)$/.exec(runbookToken)
+      if (match) { runbookId = match[1]; runbookVersion = match[2] }
+    }
+    const sourceToken = inputList.find((item) => item.startsWith('chat-source:'))
+    const chatSource = sourceToken ? sourceToken.slice('chat-source:'.length) : null
+    const idemToken = inputList.find((item) => item.startsWith('chat-idem:'))
+    const chatIdem = idemToken ? idemToken.slice('chat-idem:'.length) : null
+    const taskToken = inputList.find((item) => item.startsWith('pm-task:'))
+    const pmTaskId = taskToken ? taskToken.slice('pm-task:'.length) : null
+    let acceptance = row.acceptance
+    if (typeof acceptance === 'string' && acceptance.trim()) {
+      const parsed = parseJson(acceptance, undefined)
+      if (parsed !== undefined) acceptance = parsed
+    }
+    const tasks = parseJson(row.tasks, [])
+    return {
+      id: row.id,
+      role: row.role,
+      roleId: row.role_id ?? null,
+      roleVersion: row.role_version ?? null,
+      title: row.title,
+      brief: row.brief,
+      goal: row.goal ?? null,
+      tasks: Array.isArray(tasks) ? tasks : [],
+      acceptance: acceptance ?? null,
+      fallback: row.fallback ?? null,
+      inputs: inputList,
+      ownerSession: row.owner_session ?? null,
+      status: row.status,
+      dependsOn: parseJson(row.depends_on, []),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      submittedAt: row.submitted_at ?? null,
+      runbookId,
+      runbookVersion,
+      chatSource,
+      chatIdem,
+      pmTaskId,
+    }
+  }
+
+  function taskLinkedToAssignment(row, taskId) {
+    const inputs = parseJson(row.inputs, [])
+    if (Array.isArray(inputs) && inputs.includes(`pm-task:${taskId}`)) return true
+    const tasks = parseJson(row.tasks, [])
+    if (!Array.isArray(tasks)) return false
+    return tasks.some((item) => (typeof item === 'string' ? item === taskId : (item && typeof item === 'object' && item.id === taskId)))
+  }
+
+  async function findTaskAssignments(db, taskId, { includeTaskLinks = false } = {}) {
+    const rows = await db.all('SELECT * FROM planning_assignments ORDER BY created_at, rowid LIMIT 1000')
+    return rows.filter((row) => {
+      if (includeTaskLinks) return taskLinkedToAssignment(row, taskId)
+      const inputs = parseJson(row.inputs, [])
+      return Array.isArray(inputs) && inputs.includes(`pm-task:${taskId}`)
+    })
+  }
+
+  async function findIntakeByIdem(db, idemKey) {
+    const rows = await db.all("SELECT * FROM planning_assignments WHERE inputs LIKE ? ESCAPE '\\' ORDER BY created_at, rowid LIMIT 50", [`%chat-idem:${escapeLike(idemKey)}%`])
+    for (const row of rows) {
+      const inputs = parseJson(row.inputs, [])
+      if (Array.isArray(inputs) && inputs.includes(`chat-idem:${idemKey}`)) return row
+    }
+    return null
+  }
+
+  async function intakeResponse(db, { projectId, goalRow, taskRow, assignment, runbookRow, runbookName, ownerKind, seatRow, created, chatRef }) {
+    return json(created ? 201 : 200, {
+      ok: true,
+      created,
+      projectId,
+      chatRef,
+      goal: { id: goalRow.id, title: goalRow.title, status: goalRow.status },
+      task: {
+        id: taskRow.id,
+        title: taskRow.title,
+        status: taskRow.status,
+        revision: Number(taskRow.revision),
+        ownerSession: taskRow.owner_session ?? null,
+        role: taskRow.role,
+        roleId: taskRow.role_id ?? null,
+        goalId: taskRow.goal_id ?? null,
+        dueAt: taskRow.due_at ?? null,
+      },
+      assignment: {
+        id: assignment.id,
+        role: assignment.role,
+        roleId: assignment.roleId ?? null,
+        runbookId: runbookRow.id,
+        runbookVersion: runbookRow.version,
+        runbookName: runbookName ?? runbookRow.name ?? null,
+        ownerSession: assignment.ownerSession ?? null,
+        status: assignment.status,
+      },
+      owner: { kind: ownerKind, sessionId: taskRow.owner_session ?? null, seat: seatRow ? seatApi(seatRow) : null },
+      runbook: { id: runbookRow.id, name: runbookRow.name, version: runbookRow.version },
+      next: [
+        'Report the goal, task, assignment and runbook IDs to the owner before starting work.',
+        `Start work: POST /api/pm/chat-update { taskId: "${taskRow.id}", sessionId: "${taskRow.owner_session ?? '<sessionId>'}", toStatus: "in_progress", expectedRevision: ${Number(taskRow.revision)} }`,
+        `Post a progress note or question: POST /api/pm/chat-update { taskId: "${taskRow.id}", sessionId, kind: "status"|"question", note }`,
+        'Finish for review: POST /api/pm/chat-update { taskId, sessionId, kind: "result", note, toStatus: "review" } (creates a chat-result evidence row); done requires ownerAccepted:true and existing evidence.',
+      ],
+    })
+  }
+
+  async function handleIntake(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['request'],
+      allowed: ['request', 'title', 'projectId', 'runbookId', 'goalId', 'goalTitle', 'acceptance', 'dueAt', 'assignTo', 'sessionId', 'source', 'idempotencyKey'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.request !== undefined && !multiLine(body.request, 4000)) errors.push('request must be a non-empty string of at most 4000 characters')
+    if (body.title !== undefined && !singleLine(body.title, 200)) errors.push('title must be a single-line string of at most 200 characters')
+    if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
+    if (body.runbookId !== undefined && !singleLine(body.runbookId, 80)) errors.push('runbookId must be a single-line string of at most 80 characters')
+    if (body.goalId !== undefined && body.goalId !== null && !singleLine(body.goalId, 64)) errors.push('goalId must be a non-empty string of at most 64 characters or null')
+    if (body.goalTitle !== undefined && !singleLine(body.goalTitle, 200)) errors.push('goalTitle must be a single-line string of at most 200 characters')
+    if (body.sessionId !== undefined && !singleLine(body.sessionId, 120)) errors.push('sessionId must be a single-line string of at most 120 characters')
+    if (body.idempotencyKey !== undefined && !singleLine(body.idempotencyKey, 200)) errors.push('idempotencyKey must be a single-line string of at most 200 characters')
+    const assignTo = body.assignTo ?? 'self'
+    if (!PM_INTAKE_ASSIGNS.includes(assignTo)) errors.push(`assignTo must be one of: ${PM_INTAKE_ASSIGNS.join(', ')}`)
+    const source = body.source ?? 'chat'
+    if (!PM_INTAKE_SOURCES.includes(source)) errors.push(`source must be one of: ${PM_INTAKE_SOURCES.join(', ')}`)
+    if (assignTo === 'self' && body.sessionId === undefined) errors.push('sessionId is required when assignTo is self')
+    let dueAt
+    if (body.dueAt !== undefined) dueAt = isoOrNull(body.dueAt, 'dueAt', errors)
+    let acceptance = null
+    if (body.acceptance !== undefined) {
+      if (!Array.isArray(body.acceptance) || body.acceptance.length === 0 || body.acceptance.length > 20) {
+        errors.push('acceptance must be a non-empty array of at most 20 criteria')
+      } else {
+        const out = []
+        let allOk = true
+        body.acceptance.forEach((item, index) => {
+          let itemOk = true
+          if (typeof item === 'string') {
+            if (!singleLine(item, 300)) { errors.push(`acceptance[${index}] must be a single-line string of at most 300 characters`); itemOk = false }
+            else out.push({ criterion: item.trim(), evidenceKind: 'chat-intake' })
+          } else if (isPlainObject(item)) {
+            for (const key of Object.keys(item)) {
+              if (!['criterion', 'evidenceKind', 'verifier'].includes(key)) { errors.push(`unknown field: acceptance[${index}].${key}`); itemOk = false }
+            }
+            if (!singleLine(item.criterion, 300)) { errors.push(`acceptance[${index}].criterion must be a single-line string of at most 300 characters`); itemOk = false }
+            if (!singleLine(item.evidenceKind, 60)) { errors.push(`acceptance[${index}].evidenceKind must be a single-line string of at most 60 characters`); itemOk = false }
+            if (item.verifier !== undefined && item.verifier !== null && !singleLine(item.verifier, 120)) { errors.push(`acceptance[${index}].verifier must be a single-line string of at most 120 characters`); itemOk = false }
+            if (itemOk) {
+              const entry = { criterion: item.criterion.trim(), evidenceKind: item.evidenceKind.trim() }
+              if (typeof item.verifier === 'string' && item.verifier.trim()) entry.verifier = item.verifier.trim()
+              out.push(entry)
+            }
+          } else {
+            errors.push(`acceptance[${index}] must be a string or a { criterion, evidenceKind, verifier? } object`)
+            itemOk = false
+          }
+          if (!itemOk) allOk = false
+        })
+        if (allOk) acceptance = out
+      }
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const idemKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim() ? body.idempotencyKey.trim() : null
+
+    // Idempotency first: a replay returns the existing goal/task/assignment and creates nothing.
+    if (idemKey) {
+      const existing = await findIntakeByIdem(db, idemKey)
+      if (existing) {
+        const meta = assignmentRawApi(existing)
+        if (!meta.pmTaskId) return fail(409, 'intake_idempotency_inconsistent', { idempotencyKey: idemKey, assignmentId: existing.id, reason: 'existing assignment has no pm-task input' })
+        const taskRow = await db.first('SELECT * FROM task WHERE id = ?', [meta.pmTaskId])
+        if (!taskRow) return fail(409, 'intake_idempotency_inconsistent', { idempotencyKey: idemKey, assignmentId: existing.id, taskId: meta.pmTaskId, reason: 'existing assignment task is missing' })
+        const goalRow = taskRow.goal_id ? await db.first('SELECT * FROM goal WHERE id = ?', [taskRow.goal_id]) : null
+        if (!goalRow) return fail(409, 'intake_idempotency_inconsistent', { idempotencyKey: idemKey, taskId: taskRow.id, reason: 'existing task goal is missing' })
+        let runbookRow = meta.runbookId ? await db.first('SELECT * FROM runbooks WHERE id = ?', [meta.runbookId]) : null
+        if (!runbookRow) runbookRow = { id: meta.runbookId ?? 'unknown', name: null, version: meta.runbookVersion ?? null }
+        const seatRow = taskRow.owner_session ? await db.first('SELECT * FROM agent_session WHERE session_id = ?', [taskRow.owner_session]) : null
+        const briefKindMatch = /assignment:\s*(self|role-seat)/.exec(taskRow.brief ?? '')
+        const ownerKind = briefKindMatch ? briefKindMatch[1] : 'self'
+        const existingSource = meta.chatSource ?? source
+        return intakeResponse(db, {
+          projectId: taskRow.project_id,
+          goalRow,
+          taskRow,
+          assignment: meta,
+          runbookRow,
+          runbookName: runbookRow.name ?? null,
+          ownerKind,
+          seatRow,
+          created: false,
+          chatRef: `chat:${existingSource}:${taskRow.id}`,
+        })
+      }
+    }
+
+    const requestText = body.request.trim()
+    const projectId = (typeof body.projectId === 'string' && body.projectId.trim()) || await defaultProjectId(db)
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const pilotError = await pilotOnlyError(db, projectId)
+    if (pilotError) return pilotError
+    const focusRow = await db.first('SELECT project_id FROM project_focus WHERE project_id = ?', [projectId])
+    if (!focusRow) return fail(409, 'focus_required', { projectId, hint: 'POST /api/pm/focus before creating pilot tasks' })
+
+    const runbookId = (typeof body.runbookId === 'string' && body.runbookId.trim()) || DEFAULT_INTAKE_RUNBOOK_ID
+    const runbook = await db.first('SELECT * FROM runbooks WHERE id = ?', [runbookId])
+    if (!runbook) return fail(404, 'runbook_not_found', { runbookId })
+    if (runbook.status !== 'active') return fail(409, 'runbook_inactive', { runbookId, status: runbook.status })
+    const planningRole = PM_INTAKE_RUNBOOK_ROLES[runbook.role_id]
+    if (!planningRole) {
+      return fail(409, 'runbook_not_allowed', { runbookId, roleId: runbook.role_id, allowedRoles: Object.values(PM_INTAKE_RUNBOOK_ROLES) })
+    }
+    const roleRow = await db.first('SELECT * FROM roles WHERE id = ?', [runbook.role_id])
+    if (!roleRow) return fail(409, 'runbook_not_allowed', { runbookId, roleId: runbook.role_id, reason: 'role is not registered' })
+    const roleVersion = runbook.role_version || roleRow.version
+    const requiredValueKeys = ['focus', 'project-time', 'fail-hard-fast', 'fallback']
+    const valueRows = await db.all("SELECT key FROM role_components WHERE role_id = ? AND role_version = ? AND component_type = 'value' AND active = 1", [runbook.role_id, roleVersion])
+    const valueKeys = new Set(valueRows.map((row) => row.key))
+    const missingValues = requiredValueKeys.filter((key) => !valueKeys.has(key))
+    if (missingValues.length > 0) {
+      return fail(409, 'runbook_not_allowed', { runbookId, roleId: runbook.role_id, roleVersion, reason: `role value components missing: ${missingValues.join(', ')}` })
+    }
+
+    // Resolve the goal before the owner so a goalId mismatch fails before any seat lookup.
+    let goalRow = null
+    if (body.goalId !== undefined && body.goalId !== null) {
+      const gid = body.goalId.trim()
+      goalRow = await db.first('SELECT * FROM goal WHERE id = ?', [gid])
+      if (!goalRow) return fail(404, 'goal_not_found', { goalId: gid })
+      if (goalRow.project_id !== projectId) return fail(409, 'goal_project_mismatch', { goalId: gid, projectId, goalProjectId: goalRow.project_id })
+    }
+    const derivedTitle = deriveIntakeTitle(requestText, 120) || 'Chat work request'
+    const goalTitle = goalRow
+      ? goalRow.title
+      : ((typeof body.goalTitle === 'string' && body.goalTitle.trim()) || (typeof body.title === 'string' && body.title.trim()) || derivedTitle)
+    const taskTitle = (typeof body.title === 'string' && body.title.trim())
+      || (typeof body.goalTitle === 'string' && body.goalTitle.trim())
+      || (goalRow ? goalRow.title : derivedTitle)
+
+    // Resolve the owner before creating rows: no_seat_for_role must not leave an orphan goal/task.
+    let ownerSession
+    let seatRow = null
+    if (assignTo === 'role-seat') {
+      const roleKeys = [...new Set([runbook.role_id, planningRole])]
+      const placeholders = roleKeys.map(() => '?').join(',')
+      seatRow = await db.first(
+        `SELECT * FROM agent_session
+         WHERE project_id = ? AND control_state = 'active' AND role_id IN (${placeholders})
+         ORDER BY CASE WHEN observed_status = 'idle' THEN 0 WHEN observed_status = 'running' THEN 1 ELSE 2 END,
+                  CASE WHEN last_seen_at IS NULL THEN 0 ELSE 1 END, last_seen_at ASC, session_id ASC
+         LIMIT 1`,
+        [projectId, ...roleKeys],
+      )
+      if (!seatRow) return fail(409, 'no_seat_for_role', { roleId: runbook.role_id, role: planningRole, projectId })
+      ownerSession = seatRow.session_id
+    } else {
+      ownerSession = body.sessionId.trim()
+      seatRow = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [ownerSession])
+    }
+    const ownerKind = assignTo
+
+    const acceptanceItems = acceptance ?? [{
+      criterion: deriveIntakeTitle(requestText, 300) || 'Chat request completed and reported on the board',
+      evidenceKind: 'chat-intake',
+    }]
+    const goalCriteria = acceptanceItems.map((item) => ({ criterion: item.criterion, evidenceKind: item.evidenceKind }))
+    const dueAtIso = dueAt ?? new Date(Date.parse(nowIso) + 8 * 60 * 60 * 1000).toISOString()
+
+    if (!goalRow) {
+      let gid = null
+      let inserted = false
+      for (let attempt = 0; attempt < 5 && !inserted; attempt += 1) {
+        gid = await nextId(db, 'goal', 'G')
+        try {
+          await db.run(
+            `INSERT INTO goal (id, project_id, parent_goal_id, title, description, status, revision, created_at, updated_at, target_at, started_at, completed_at, success_criteria_json)
+             VALUES (?,?,NULL,?,?,'active',1,?,?,?,?,NULL,?)`,
+            [gid, projectId, goalTitle, requestText, nowIso, nowIso, dueAtIso, nowIso, JSON.stringify(goalCriteria)],
+          )
+          inserted = true
+        } catch (error) {
+          if (!isConstraintError(error)) throw error
+        }
+      }
+      if (!inserted) return fail(409, 'goal_id_conflict', { projectId })
+      goalRow = await db.first('SELECT * FROM goal WHERE id = ?', [gid])
+    }
+
+    let taskId = null
+    let chatRef = null
+    let taskInserted = false
+    for (let attempt = 0; attempt < 5 && !taskInserted; attempt += 1) {
+      const candidate = await nextId(db, 'task', 'T')
+      const candidateRef = `chat:${source}:${candidate}`
+      const brief = `runbook: ${runbook.id}@${runbook.version} | source: ${source} | assignment: ${assignTo} | chatRef: ${candidateRef}`
+      try {
+        await db.run(
+          `INSERT INTO task (id, project_id, goal_id, parent_task_id, stage_id, title, brief, role, role_id, role_version, inputs_json, goal_text, tasks_json, acceptance, fallback, owner_session, status, dependencies_json, revision, created_at, updated_at, submitted_at, done_at, due_at, started_at, acceptance_json, knowledge_refs_json)
+           VALUES (?,?,?,NULL,NULL,?,?,?,?,?,'[]',?,'[]',NULL,NULL,?,'assigned','[]',1,?,?,NULL,NULL,?,NULL,?,?)`,
+          [candidate, projectId, goalRow.id, taskTitle, brief, roleRow.name, runbook.role_id, roleVersion, requestText, ownerSession, nowIso, nowIso, dueAtIso, JSON.stringify(acceptanceItems), '[]'],
+        )
+        taskId = candidate
+        chatRef = candidateRef
+        taskInserted = true
+      } catch (error) {
+        if (!isConstraintError(error)) throw error
+      }
+    }
+    if (!taskInserted) return fail(409, 'task_id_conflict', { projectId })
+    const taskRow = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
+
+    const assignmentInputs = [`pm-task:${taskId}`, `runbook:${runbook.id}@${runbook.version}`, `chat-source:${source}`]
+    if (idemKey) assignmentInputs.push(`chat-idem:${idemKey}`)
+    const assignmentResult = await createAssignment({ FINDINGS_DB: findingsBinding(env, db) }, {
+      role: planningRole,
+      roleId: runbook.role_id,
+      roleVersion,
+      title: taskTitle,
+      brief: requestText,
+      goal: goalTitle,
+      tasks: [taskId],
+      acceptance: JSON.stringify(acceptanceItems),
+      inputs: assignmentInputs,
+      ownerSession,
+      status: 'assigned',
+    })
+    if (!assignmentResult.ok) {
+      return fail(assignmentResult.status ?? 400, 'assignment_create_failed', {
+        errors: assignmentResult.errors ?? ['assignment creation failed'],
+        projectId,
+        goalId: goalRow.id,
+        taskId,
+        chatRef,
+      })
+    }
+    return intakeResponse(db, {
+      projectId,
+      goalRow,
+      taskRow,
+      assignment: assignmentResult.assignment,
+      runbookRow: runbook,
+      runbookName: runbook.name,
+      ownerKind,
+      seatRow,
+      created: true,
+      chatRef,
+    })
+  }
+
+  async function handleChatUpdate(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['taskId'],
+      allowed: ['taskId', 'sessionId', 'toStatus', 'expectedRevision', 'note', 'kind', 'assignmentId', 'ownerAccepted', 'idempotencyKey'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.taskId !== undefined && !singleLine(body.taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters')
+    if (body.sessionId !== undefined && !singleLine(body.sessionId, 120)) errors.push('sessionId must be a single-line string of at most 120 characters')
+    if (body.toStatus !== undefined && !PM_CHAT_UPDATE_STATUSES.includes(body.toStatus)) errors.push(`toStatus must be one of: ${PM_CHAT_UPDATE_STATUSES.join(', ')}`)
+    if (body.expectedRevision !== undefined && (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 1)) errors.push('expectedRevision must be a positive integer')
+    if (body.note !== undefined && !multiLine(body.note, 4000)) errors.push('note must be a non-empty string of at most 4000 characters')
+    if (body.kind !== undefined && !PM_CHAT_UPDATE_KINDS.includes(body.kind)) errors.push(`kind must be one of: ${PM_CHAT_UPDATE_KINDS.join(', ')}`)
+    if (body.assignmentId !== undefined && body.assignmentId !== null && !singleLine(body.assignmentId, 120)) errors.push('assignmentId must be a single-line string of at most 120 characters or null')
+    if (body.ownerAccepted !== undefined && typeof body.ownerAccepted !== 'boolean') errors.push('ownerAccepted must be a boolean')
+    if (body.idempotencyKey !== undefined && !singleLine(body.idempotencyKey, 200)) errors.push('idempotencyKey must be a single-line string of at most 200 characters')
+    const toStatus = typeof body.toStatus === 'string' && body.toStatus.trim() ? body.toStatus.trim() : null
+    const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null
+    const kind = body.kind ?? (toStatus ? 'status' : 'question')
+    if (!note && !toStatus) errors.push('note or toStatus is required')
+    if (kind === 'result' && !note) errors.push('note is required when kind is result')
+    if (kind === 'question' && !note) errors.push('note is required when kind is question')
+    if ((note || kind === 'result') && body.sessionId === undefined) errors.push('sessionId is required when note or kind=result is provided')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const taskId = body.taskId.trim()
+    const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null
+    const idemKey = typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim() ? body.idempotencyKey.trim() : null
+    const task = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
+    if (!task) return fail(404, 'task_not_found', { taskId })
+    const pilotError = await pilotOnlyError(db, task.project_id)
+    if (pilotError) return pilotError
+    if (toStatus === 'done' && body.ownerAccepted !== true) return fail(403, 'owner_acceptance_required', { taskId, required: 'ownerAccepted: true' })
+    const initialStatus = task.status
+
+    // A note/result must land on the task's intake assignment and respect its owner.
+    const needsArtifact = note !== null
+    let assignment = null
+    if (needsArtifact) {
+      const links = await findTaskAssignments(db, taskId)
+      if (body.assignmentId !== undefined && body.assignmentId !== null) {
+        const wanted = body.assignmentId.trim()
+        const linked = links.find((row) => row.id === wanted)
+        if (!linked) {
+          const any = await db.first('SELECT * FROM planning_assignments WHERE id = ?', [wanted])
+          if (!any) return fail(404, 'assignment_not_found', { assignmentId: wanted })
+          return fail(409, 'assignment_task_mismatch', { taskId, assignmentId: wanted })
+        }
+        assignment = linked
+      } else {
+        if (links.length === 0) return fail(404, 'assignment_not_found', { taskId })
+        assignment = links[0]
+      }
+      if (assignment.owner_session && assignment.owner_session !== sessionId) {
+        return fail(403, 'assignment_owner_mismatch', { assignmentId: assignment.id, ownerSession: assignment.owner_session, sessionId })
+      }
+    }
+
+    // Idempotent artifact replay: a repeated chat-update key reuses its lead_log artifact.
+    let artifactRow = null
+    if (idemKey && assignment) {
+      const rows = await db.all('SELECT * FROM planning_artifacts WHERE assignment_id = ? ORDER BY created_at, rowid', [assignment.id])
+      for (const row of rows) {
+        const structured = parseJson(row.structured, {})
+        if (structured && structured.chatUpdate === true && structured.chatIdem === idemKey) { artifactRow = row; break }
+      }
+    }
+    const artifactReused = Boolean(artifactRow)
+
+    const ensureArtifact = async () => {
+      if (!needsArtifact) return { ok: true, artifact: null }
+      if (artifactRow) return { ok: true, artifact: artifactApi(artifactRow) }
+      const structured = { chatUpdate: true, kind, taskId, fromStatus: initialStatus, toStatus: toStatus ?? null, sessionId, at: nowIso }
+      if (idemKey) structured.chatIdem = idemKey
+      const result = await submitArtifact({ FINDINGS_DB: findingsBinding(env, db) }, {
+        kind: 'lead_log',
+        assignmentId: assignment.id,
+        title: `Chat ${kind} update: ${task.title}`,
+        bodyMd: note,
+        structured,
+        authorSession: sessionId,
+        status: 'submitted',
+      })
+      if (!result.ok) return { ok: false, status: result.status ?? 400, errors: result.errors ?? ['artifact creation failed'] }
+      artifactRow = await db.first('SELECT * FROM planning_artifacts WHERE id = ?', [result.artifact.id])
+      return { ok: true, artifact: artifactApi(artifactRow) }
+    }
+
+    const ensureResultEvidence = async () => {
+      if (kind !== 'result') return { ok: true, evidence: null }
+      const path = artifactRow ? `planning-artifact:${artifactRow.id}` : null
+      if (path) {
+        const existing = await db.first('SELECT * FROM evidence WHERE task_id = ? AND path = ? ORDER BY created_at, rowid LIMIT 1', [taskId, path])
+        if (existing) return { ok: true, evidence: evidenceRowApi(existing) }
+      }
+      if (note === null || sessionId === null || !artifactRow) {
+        return { ok: false, status: 400, error: 'chat_evidence_requires_artifact', errors: ['result note requires an artifact before chat-result evidence can be recorded'] }
+      }
+      const digest = await sha256Hex(note)
+      const evidenceId = randomKey('ev')
+      await db.run(
+        `INSERT INTO evidence (id, task_id, goal_id, repo_binding_id, deliverable_id, kind, path, digest, produced_by, produced_at, verification, reviewer_ref, supersedes_id, created_at)
+         VALUES (?,?,?,NULL,NULL,'chat-result',?,?,?,?,'unverified',NULL,NULL,?)`,
+        [evidenceId, taskId, task.goal_id ?? null, path, digest, sessionId, nowIso, nowIso],
+      )
+      const row = await db.first('SELECT * FROM evidence WHERE id = ?', [evidenceId])
+      return { ok: true, evidence: evidenceRowApi(row) }
+    }
+
+    const runTransition = async () => {
+      if (!toStatus) return { ok: true, transitioned: false, data: null }
+      const expectedRevision = body.expectedRevision ?? Number(task.revision)
+      const idem = idemKey ? `chat-update:${taskId}:${idemKey}` : `chat-update:${taskId}:${toStatus}:${expectedRevision}:${initialStatus}`
+      const synth = new Request('https://pm.internal/api/pm/command', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-host-token': env?.HOST_TOKEN || '' },
+        body: JSON.stringify({ idempotencyKey: idem, taskId, toStatus, expectedRevision, fromStatus: initialStatus }),
+      })
+      const res = await handleCommand(synth, env, db, new URL('https://pm.internal/api/pm/command'), nowIso, actor || sessionId || 'pm-api')
+      let data = null
+      try { data = await res.json() } catch { data = { ok: false, error: 'invalid_transition_response' } }
+      if (res.status !== 200 || data?.ok !== true) return { ok: false, status: res.status, data: data ?? { ok: false, error: 'transition_refused' } }
+      return { ok: true, transitioned: true, data }
+    }
+
+    let artifact = null
+    let evidence = null
+    let transition = { ok: true, transitioned: false, data: null }
+
+    if (toStatus === 'done') {
+      // Done needs evidence to exist BEFORE the transition. A non-result note relies on existing evidence,
+      // so refuse before writing anything; a result note creates the chat-result evidence below first.
+      if (kind !== 'result') {
+        const existingEvidence = await db.first('SELECT COUNT(*) AS n FROM evidence WHERE task_id = ?', [taskId])
+        if (Number(existingEvidence?.n ?? 0) === 0) return fail(409, 'done_requires_evidence', { taskId })
+      }
+      const artifactResult = await ensureArtifact()
+      if (!artifactResult.ok) return fail(artifactResult.status, 'artifact_create_failed', { errors: artifactResult.errors })
+      artifact = artifactResult.artifact
+      const evidenceResult = await ensureResultEvidence()
+      if (!evidenceResult.ok) return fail(evidenceResult.status, evidenceResult.error ?? 'evidence_failed', { errors: evidenceResult.errors ?? ['evidence creation failed'] })
+      evidence = evidenceResult.evidence
+      const evidenceCountRow = await db.first('SELECT COUNT(*) AS n FROM evidence WHERE task_id = ?', [taskId])
+      if (Number(evidenceCountRow?.n ?? 0) === 0) {
+        return fail(409, 'done_requires_evidence', { taskId, ...(artifact ? { artifact } : {}), ...(evidence ? { evidence } : {}) })
+      }
+      transition = await runTransition()
+      if (!transition.ok) return json(transition.status, { ...transition.data, ...(artifact ? { artifact } : {}), ...(evidence ? { evidence } : {}) })
+    } else {
+      if (toStatus) {
+        transition = await runTransition()
+        if (!transition.ok) return json(transition.status, transition.data)
+      }
+      const artifactResult = await ensureArtifact()
+      if (!artifactResult.ok) return fail(artifactResult.status, 'artifact_create_failed', { errors: artifactResult.errors, ...(transition.transitioned ? { transitioned: true, taskId, toStatus } : {}) })
+      artifact = artifactResult.artifact
+      const evidenceResult = await ensureResultEvidence()
+      if (!evidenceResult.ok) return fail(evidenceResult.status, evidenceResult.error ?? 'evidence_failed', { errors: evidenceResult.errors ?? ['evidence creation failed'], ...(artifact ? { artifact } : {}) })
+      evidence = evidenceResult.evidence
+    }
+
+    const finalRow = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
+    const seatMap = await loadSeatMap(db, task.project_id)
+    const stats = await taskStatsFor(db, taskId)
+    const tData = transition.data
+    const fromStatusOut = tData?.from ?? initialStatus
+    const toStatusOut = tData?.to ?? finalRow.status
+    return json(200, {
+      ok: true,
+      taskId,
+      fromStatus: fromStatusOut,
+      toStatus: toStatusOut,
+      transitioned: Boolean(transition.transitioned && tData),
+      replayed: Boolean(artifactReused || tData?.replayed),
+      task: taskApi(finalRow, seatMap, stats),
+      artifact: artifact ?? null,
+      evidence: evidence ?? null,
+    })
+  }
+
+  async function handleTaskDetail(request, env, db, url, nowIso) {
+    const rawTaskId = url.searchParams.get('taskId')
+    if (rawTaskId === null || rawTaskId.trim() === '') return fail(400, 'validation_failed', { errors: ['taskId is required'] })
+    if (rawTaskId.length > 64) return fail(400, 'validation_failed', { errors: ['taskId must be at most 64 characters'] })
+    const taskId = rawTaskId.trim()
+    const taskRow = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
+    if (!taskRow) return fail(404, 'task_not_found', { taskId })
+    const projectId = taskRow.project_id
+    const seatMap = await loadSeatMap(db, projectId)
+    const stats = await taskStatsFor(db, taskId)
+    const task = taskApi(taskRow, seatMap, stats)
+    let goal = null
+    if (taskRow.goal_id) {
+      const goalRow = await db.first('SELECT * FROM goal WHERE id = ?', [taskRow.goal_id])
+      if (goalRow) {
+        const goalTaskRows = await db.all('SELECT status FROM task WHERE goal_id = ?', [goalRow.id])
+        const counts = { ...EMPTY_TASK_COUNTS }
+        for (const row of goalTaskRows) addTaskCount(counts, row.status)
+        goal = goalApi(goalRow, counts)
+      }
+    }
+    const rawAssignments = await findTaskAssignments(db, taskId, { includeTaskLinks: true })
+    const runbookCache = new Map()
+    const assignments = []
+    for (const row of rawAssignments) {
+      const normalized = assignmentRawApi(row)
+      let runbookName = null
+      if (normalized.runbookId) {
+        if (runbookCache.has(normalized.runbookId)) runbookName = runbookCache.get(normalized.runbookId)
+        else {
+          const rb = await db.first('SELECT name FROM runbooks WHERE id = ?', [normalized.runbookId])
+          runbookName = rb ? rb.name : null
+          runbookCache.set(normalized.runbookId, runbookName)
+        }
+      }
+      assignments.push({
+        ...normalized,
+        runbookName,
+        chatRef: normalized.chatSource ? `chat:${normalized.chatSource}:${taskId}` : null,
+      })
+    }
+    const assignmentIds = assignments.map((item) => item.id)
+    let artifacts = []
+    if (assignmentIds.length > 0) {
+      const artifactRows = await db.all(
+        `SELECT * FROM planning_artifacts WHERE assignment_id IN (${assignmentIds.map(() => '?').join(',')}) ORDER BY created_at, rowid`,
+        assignmentIds,
+      )
+      artifacts = artifactRows.map(artifactApi)
+    }
+    const evidenceRows = await db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at, rowid', [taskId])
+    const eventRows = await db.all("SELECT * FROM board_event WHERE entity_type = 'task' AND entity_id = ? ORDER BY seq DESC LIMIT 20", [taskId])
+    const events = eventRows.reverse().map(eventApi)
+    return json(200, {
+      ok: true,
+      taskId,
+      projectId,
+      task,
+      goal,
+      assignment: assignments[0] ?? null,
+      assignments,
+      artifacts,
+      evidence: evidenceRows.map(evidenceRowApi),
+      events,
+      asOf: nowIso,
+    })
+  }
+
   async function handleCommand(request, env, db, url, nowIso, actor) {
     if (typeof boardApi !== 'function') return fail(500, 'board_api_unavailable')
     const parsed = await parseBody(request)
@@ -2624,6 +3316,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/agent/commands': handleAgentCommandsGet,
     '/api/pm/knowledge': handleKnowledgeGet,
     '/api/pm/evidence': handleEvidenceGet,
+    '/api/pm/task-detail': handleTaskDetail,
   }
   const POST_ROUTES = {
     '/api/pm/focus': handleFocus,
@@ -2642,6 +3335,8 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/agent/command/receipt': handleAgentReceipt,
     '/api/pm/agent/sync': handleAgentSync,
     '/api/pm/command': handleCommand,
+    '/api/pm/intake': handleIntake,
+    '/api/pm/chat-update': handleChatUpdate,
   }
 
   return async function handle(request, env) {
@@ -2671,4 +3366,151 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       return json(500, { ok: false, error: 'internal_error', message })
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// MCP tools for chat / Project Board intake (T-678). Agent-callable, NOT
+// host-only: the MCP request is bearer-authenticated, and these tools call the
+// PM API internally with the Worker's HOST_TOKEN so validation, pilot gates and
+// the board transition path stay identical to the HTTP surface.
+// ---------------------------------------------------------------------------
+export const PM_TOOLS = [
+  {
+    name: 'project_intake',
+    description: 'Create/attach the Project Board record for a chat work request. Call this BEFORE any substantive work on a work, review, fix, build or research request, then report the returned goal, task, assignment and runbook IDs to the owner. Creates an active PM goal when goalId is absent, a structured task (acceptance criteria + dueAt), and a Project Lab runbook assignment (default rb/delivery-lap; assignTo "self" requires sessionId and need not be a roster seat; assignTo "role-seat" picks an idle active seat for the runbook role). Idempotent on idempotencyKey. Never do taskless work.',
+    inputSchema: {
+      type: 'object',
+      required: ['request'],
+      properties: {
+        request: { type: 'string', description: 'The chat work request in the owner/user words (1..4000 chars). Stored as goal description and task goal_text.' },
+        title: { type: 'string', description: 'Task title (single line, <=200 chars). Defaults to goalTitle or a slice of request.' },
+        projectId: { type: 'string', description: 'Pilot project id (default proj-race-team).' },
+        runbookId: { type: 'string', description: 'Active runbook id (default rb/delivery-lap); only runbooks whose role is rt/lead or rt/researcher are accepted for Project Lab intake.' },
+        goalId: { type: 'string', description: 'Attach to an existing PM goal instead of creating one.' },
+        goalTitle: { type: 'string', description: 'Title for a newly created goal (defaults to title or a slice of request).' },
+        acceptance: { type: 'array', items: { type: 'string' }, description: 'Acceptance criteria strings (<=20, each <=300 chars); mapped to structured {criterion, evidenceKind:"chat-intake"}.' },
+        dueAt: { type: 'string', description: 'ISO-8601 timestamp with timezone (default now+8h).' },
+        assignTo: { type: 'string', enum: ['self', 'role-seat'], description: 'Owner assignment: "self" (default; requires sessionId) or "role-seat" (picks an active idle seat for the runbook role).' },
+        sessionId: { type: 'string', description: 'Your DSH session id: "session-<uuid>". Required for assignTo:"self"; owner of task and runbook assignment.' },
+        source: { type: 'string', enum: ['chat', 'developer-lab', 'desktop-chat'], description: 'Originating chat surface (default "chat").' },
+        idempotencyKey: { type: 'string', description: 'Retry-safe key; a replay returns the existing goal/task/assignment with created:false.' },
+      },
+    },
+  },
+  {
+    name: 'project_task_get',
+    description: 'Read a Project Board task with its goal, Project Lab runbook assignments, chat artifacts (notes/questions/results), evidence rows and recent board events. Call before reporting status or resuming work; report the task id, status, assignment and runbook to the owner.',
+    inputSchema: {
+      type: 'object',
+      required: ['taskId'],
+      properties: { taskId: { type: 'string', description: 'Board task id (e.g. T-671).' } },
+    },
+  },
+  {
+    name: 'project_task_list',
+    description: 'List Project Board tasks filtered by project (default pilot), status and ownerSession. Use to find the task created for a chat request or to report the board state to the owner.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Project id (default pilot project).' },
+        status: { type: 'string', enum: ['assigned', 'in_progress', 'blocked', 'review', 'done', 'cancelled', 'archived'], description: 'Exact task status filter.' },
+        ownerSession: { type: 'string', description: 'Exact owner session filter.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum tasks returned (default 50, max 200).' },
+      },
+    },
+  },
+  {
+    name: 'project_task_update',
+    description: 'Update a Project Board task from chat: move status (in_progress, blocked, review, done, cancelled) and/or record a structured chat note/question/result on the task\'s Project Lab runbook assignment. For a note/result pass sessionId; the assignment owner must be null or equal sessionId. kind:"result" also records a chat-result evidence row (path planning-artifact:<id>, digest sha256(note)); toStatus:"done" requires ownerAccepted:true and existing evidence. Report the resulting status, artifact id and evidence id to the owner; leave done to owner acceptance.',
+    inputSchema: {
+      type: 'object',
+      required: ['taskId'],
+      properties: {
+        taskId: { type: 'string', description: 'Board task id.' },
+        sessionId: { type: 'string', description: 'Your DSH session id; required when note or kind:"result" is provided.' },
+        toStatus: { type: 'string', enum: ['in_progress', 'blocked', 'review', 'done', 'cancelled'], description: 'Target task status (board state machine + CAS + pilot WIP apply).' },
+        expectedRevision: { type: 'integer', minimum: 1, description: 'Task revision you expect; stale -> 409 cas_conflict. Defaults to the current revision.' },
+        note: { type: 'string', description: 'Structured chat note/question/result body (1..4000 chars); recorded as a lead_log planning artifact.' },
+        kind: { type: 'string', enum: ['status', 'question', 'result'], description: 'Update kind (default "status" with toStatus, else "question"). "result" requires note and adds chat-result evidence.' },
+        assignmentId: { type: 'string', description: 'Explicit Project Lab assignment id; defaults to the task\'s intake assignment.' },
+        ownerAccepted: { type: 'boolean', description: 'Must be true for toStatus:"done" (owner acceptance gate).' },
+        idempotencyKey: { type: 'string', description: 'Retry-safe key for the transition and the note/result artifact.' },
+      },
+    },
+  },
+]
+
+async function callPmInternal(pmApi, env, method, path, body) {
+  if (typeof pmApi !== 'function') return { status: 500, data: { ok: false, error: 'pm_api_unavailable', errors: ['PM API handler is not configured'] } }
+  const headers = { 'x-host-token': env?.HOST_TOKEN || '' }
+  if (body !== undefined) headers['content-type'] = 'application/json'
+  const request = new Request(`https://pm.internal${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const response = await pmApi(request, { ...env, DB: env.FINDINGS_DB })
+  let data = null
+  try { data = await response.json() } catch { data = null }
+  return { status: response.status, data }
+}
+
+function pmToolResult(outcome) {
+  const { status, data } = outcome
+  if (data && data.ok === true) return { ...data, status }
+  const errors = Array.isArray(data?.errors) && data.errors.length > 0
+    ? data.errors
+    : [data?.error ?? 'request failed']
+  return {
+    ...(data && typeof data === 'object' ? data : {}),
+    ok: false,
+    status,
+    error: data?.error ?? 'request_failed',
+    errors,
+  }
+}
+
+export async function handlePmTool({ env, pmApi, name, args = {} } = {}) {
+  if (!PM_TOOLS.some((tool) => tool.name === name)) return null
+  if (!env?.HOST_TOKEN) return { ok: false, status: 500, error: 'host_token_missing', errors: ['HOST_TOKEN is not configured on this Worker'] }
+  if (name === 'project_intake') {
+    return pmToolResult(await callPmInternal(pmApi, env, 'POST', '/api/pm/intake', isPlainObject(args) ? args : {}))
+  }
+  if (name === 'project_task_update') {
+    return pmToolResult(await callPmInternal(pmApi, env, 'POST', '/api/pm/chat-update', isPlainObject(args) ? args : {}))
+  }
+  if (name === 'project_task_get') {
+    if (!isPlainObject(args) || !singleLine(args.taskId, 64)) {
+      return { ok: false, status: 400, error: 'validation_failed', errors: ['taskId is required (single-line string <=64 chars)'] }
+    }
+    return pmToolResult(await callPmInternal(pmApi, env, 'GET', `/api/pm/task-detail?taskId=${encodeURIComponent(args.taskId.trim())}`))
+  }
+  if (name === 'project_task_list') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    if (args.projectId !== undefined && !singleLine(args.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
+    if (args.status !== undefined && !PM_TASK_STATUSES.includes(args.status)) return { ok: false, status: 400, error: 'validation_failed', errors: [`status must be one of: ${PM_TASK_STATUSES.join(', ')}`] }
+    if (args.ownerSession !== undefined && !singleLine(args.ownerSession, 120)) return { ok: false, status: 400, error: 'validation_failed', errors: ['ownerSession must be a single-line string of at most 120 characters'] }
+    if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 200)) return { ok: false, status: 400, error: 'validation_failed', errors: ['limit must be an integer between 1 and 200'] }
+    const limit = args.limit ?? 50
+    const query = args.projectId ? `?projectId=${encodeURIComponent(args.projectId.trim())}` : ''
+    const outcome = await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard${query}`)
+    if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
+    const dashboard = outcome.data
+    let tasks = Array.isArray(dashboard.tasks) ? dashboard.tasks : []
+    if (args.status !== undefined) tasks = tasks.filter((task) => task.status === args.status)
+    if (args.ownerSession !== undefined) tasks = tasks.filter((task) => task.ownerSession === args.ownerSession.trim())
+    const selected = tasks.slice(0, limit)
+    const counts = {}
+    for (const task of tasks) counts[task.status] = (counts[task.status] ?? 0) + 1
+    return {
+      ok: true,
+      status: 200,
+      projectId: dashboard.projectId,
+      count: selected.length,
+      total: tasks.length,
+      counts,
+      tasks: selected,
+    }
+  }
+  return null
 }

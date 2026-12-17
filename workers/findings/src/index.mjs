@@ -9,7 +9,7 @@ import { RUNBOOK_TOOLS, handleRunbookTool, handleRunbookApi } from './runbooks.m
 import { GOVERNANCE_TOOLS, handleGovernanceTool } from './governance.mjs';
 import { MEMORY_TOOLS, handleMemoryTool, handleMemoryApi, handleWatchdogApi } from './memory.mjs'
 import { createBoardApi } from './board-api.mjs'
-import { createPmApi } from './pm-api.mjs'
+import { createPmApi, PM_TOOLS, handlePmTool } from './pm-api.mjs'
 import { biApi } from './bi-ingest.mjs'
 import { biReadApi, BI_READ_TOOLS, handleBiReadTool } from './bi-read.mjs'
 import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRoutingTool } from './approval-routing.mjs'
@@ -310,7 +310,7 @@ async function callTool(env, name, args, actor = 'mcp') {
   }
 }
 
-async function handleMcp(request, env, hostAuthorized = false) {
+async function handleMcp(request, env, hostAuthorized = false, pmApi = null) {
   let body
   try { body = await request.json() } catch { return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }, 400) }
   if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') return json({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'invalid request' } }, 400)
@@ -322,7 +322,7 @@ async function handleMcp(request, env, hostAuthorized = false) {
     return ok({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: env.MCP_SERVER_NAME || 'race-team-findings', version: '1.0.0' } })
   }
   if (method === 'ping') return ok({})
-  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS, ...APPROVAL_ROUTING_TOOLS] })
+  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS, ...APPROVAL_ROUTING_TOOLS, ...PM_TOOLS] })
   if (method === 'tools/call') {
     const name = params?.name
     const args = params?.arguments || {}
@@ -342,7 +342,9 @@ async function handleMcp(request, env, hostAuthorized = false) {
                   ? await handleBiReadTool(env, name, args)
                   : APPROVAL_ROUTING_TOOLS.some((tool) => tool.name === name)
                     ? await handleApprovalRoutingTool(env, name, args, { hostAuthorized })
-                    : await callTool(env, name, args)
+                    : PM_TOOLS.some((tool) => tool.name === name)
+                      ? await handlePmTool({ env, pmApi, name, args })
+                      : await callTool(env, name, args)
     const text = JSON.stringify(result.ok ? result : { error: result.errors }, null, 2)
     return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: result, isError: !result.ok } })
   }
@@ -359,7 +361,7 @@ async function handleApi(request, env, url) {
   if (path === '/mcp') {
     if (request.method !== 'POST') return json({ error: 'MCP uses POST JSON-RPC (streamable HTTP)' }, 405)
     if (!tokenOk(request, env)) return unauthorized()
-    return handleMcp(request, env, hostTokenOk(request, env))
+    return handleMcp(request, env, hostTokenOk(request, env), pmApi)
   }
   const watchdogPaths = ['/watch_dog', '/watch_dog/project', '/check_status', '/health_check', '/request_log', '/turn_on', '/turn_off', '/set_mode_enforcement', '/set_mode_monitor', '/set_strictness_strict', '/set_strictness_moderate']
   if (watchdogPaths.includes(path)) {
