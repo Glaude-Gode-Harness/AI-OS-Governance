@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { createBoardApi, sqliteAdapter } from '../integrations/board-api/board-api.mjs'
@@ -112,12 +113,43 @@ test('transition: CAS + idempotency + invalid transition + pilot/disabled + evid
   assert.equal(db.prepare("SELECT revision FROM task WHERE id='t1'").get().revision, 2)
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM board_event WHERE entity_id='t1' AND event_type='status'").get().n, 1)
 
-  // done without evidence is refused; done with evidence is allowed (review -> done).
+  // done without evidence is refused; done with evidence ALSO requires a bound ownerDecision over the frozen evidence set.
   const doneNoEvidence = await transition({ call }, { taskId: 't-gate', toStatus: 'done', expectedRevision: 1 })
   assert.equal(doneNoEvidence.status, 409)
   assert.equal(doneNoEvidence.data.error, 'done_requires_evidence')
   db.prepare("INSERT INTO evidence (id, task_id, kind, digest, produced_by, produced_at, created_at) VALUES ('ev-gate','t-gate','test',?,'s','t','t')").run(HEX)
-  const done = await transition({ call }, { taskId: 't-gate', toStatus: 'done', expectedRevision: 1 })
+  // Boundary: done with evidence but no ownerDecision -> 403.
+  const doneUnbound = await transition({ call }, { taskId: 't-gate', toStatus: 'done', expectedRevision: 1 })
+  assert.equal(doneUnbound.status, 403)
+  assert.equal(doneUnbound.data.error, 'owner_decision_required')
+  assert.equal(db.prepare("SELECT status FROM task WHERE id='t-gate'").get().status, 'review')
+  // Owner approves the task-scope acceptance subject over the frozen evidence set.
+  const acceptanceDigest = createHash('sha256').update(JSON.stringify([
+    'race-team-acceptance@1', 't-gate', [['ev-gate', 'test', null, HEX]],
+  ]), 'utf8').digest('hex')
+  db.prepare("INSERT INTO approval_request (id, request_id, task_id, scope, subject_digest, requested_by, required_outcome, status, created_at) VALUES ('ar-gate','req-gate','t-gate','task',?,'lead','approve','pending','t')").run(acceptanceDigest)
+  db.prepare("INSERT INTO decision (id, task_id, outcome, subject_digest, decided_by, decided_by_kind, approval_ref, rationale, decided_at, created_at) VALUES ('dec-gate','t-gate','approve',?,'rt/owner','human','req-gate','owner accepts the frozen evidence set','t','t')").run(acceptanceDigest)
+  db.prepare("UPDATE approval_request SET status='approved', decision_id='dec-gate', decided_at='t' WHERE id='ar-gate'").run()
+  // Wrong supplied digest -> refused at the boundary.
+  const doneWrongDigest = await transition({ call }, { taskId: 't-gate', toStatus: 'done', expectedRevision: 1, ownerDecision: { decisionId: 'dec-gate', subjectDigest: 'b'.repeat(64) } })
+  assert.equal(doneWrongDigest.status, 403)
+  assert.equal(doneWrongDigest.data.error, 'owner_decision_digest_mismatch')
+  // Evidence added after the decision changes the frozen set -> refused (separate review task; evidence is append-only).
+  db.prepare("INSERT INTO task (id, project_id, title, status, owner_session, revision, created_at, updated_at) VALUES ('t-stale','p1','Stale acceptance','review','session-3',1,'t','t')").run()
+  db.prepare("INSERT INTO evidence (id, task_id, kind, digest, produced_by, produced_at, created_at) VALUES ('ev-stale','t-stale','test',?,'s','t','t')").run(HEX)
+  const staleDigest = createHash('sha256').update(JSON.stringify([
+    'race-team-acceptance@1', 't-stale', [['ev-stale', 'test', null, HEX]],
+  ]), 'utf8').digest('hex')
+  db.prepare("INSERT INTO approval_request (id, request_id, task_id, scope, subject_digest, requested_by, required_outcome, status, created_at) VALUES ('ar-stale','req-stale','t-stale','task',?,'lead','approve','pending','t')").run(staleDigest)
+  db.prepare("INSERT INTO decision (id, task_id, outcome, subject_digest, decided_by, decided_by_kind, approval_ref, rationale, decided_at, created_at) VALUES ('dec-stale','t-stale','approve',?,'rt/owner','human','req-stale','owner accepts the frozen evidence set','t','t')").run(staleDigest)
+  db.prepare("UPDATE approval_request SET status='approved', decision_id='dec-stale', decided_at='t' WHERE id='ar-stale'").run()
+  db.prepare("INSERT INTO evidence (id, task_id, kind, digest, produced_by, produced_at, created_at) VALUES ('ev-stale-2','t-stale','test',?,'s','t','t')").run(HEX)
+  const doneStaleSet = await transition({ call }, { taskId: 't-stale', toStatus: 'done', expectedRevision: 1, ownerDecision: { decisionId: 'dec-stale', subjectDigest: staleDigest } })
+  assert.equal(doneStaleSet.status, 403)
+  assert.equal(doneStaleSet.data.error, 'owner_decision_subject_mismatch')
+  assert.equal(db.prepare("SELECT status FROM task WHERE id='t-stale'").get().status, 'review')
+  // Bound ownerDecision over the frozen evidence set -> allowed (review -> done).
+  const done = await transition({ call }, { taskId: 't-gate', toStatus: 'done', expectedRevision: 1, ownerDecision: { decisionId: 'dec-gate', subjectDigest: acceptanceDigest } })
   assert.equal(done.status, 200)
   assert.equal(done.data.to, 'done')
 })

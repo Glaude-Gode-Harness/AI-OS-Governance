@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import worker from '../src/index.mjs'
@@ -633,7 +634,16 @@ test('evidence + reward-event: structured evidence insert, done gate, idempotent
   const review = expectOk(await post(env, '/api/pm/command', { idempotencyKey: `e-${taskId}-2`, taskId, toStatus: 'review', expectedRevision: 2 }))
   assert.equal(review.to, 'review')
   assert.equal(review.revision, 3)
-  const done = expectOk(await post(env, '/api/pm/command', { idempotencyKey: `e-${taskId}-3`, taskId, toStatus: 'done', expectedRevision: 3 }))
+  // done requires a bound owner decision over the task's frozen evidence set at the board boundary.
+  const evidenceRows = db.prepare('SELECT id, kind, path, digest FROM evidence WHERE task_id=? ORDER BY id').all(taskId)
+  const acceptanceDigest = createHash('sha256').update(JSON.stringify([
+    'race-team-acceptance@1', taskId, evidenceRows.map((row) => [row.id, row.kind, row.path ?? null, row.digest]),
+  ]), 'utf8').digest('hex')
+  expectOk(await post(env, '/api/board/approval-request', { id: 'ar-e', requestId: 'req-e', taskId, scope: 'task', subjectDigest: acceptanceDigest, requestedBy: 'lead', requiredOutcome: 'approve' }), 201)
+  expectOk(await post(env, '/api/board/approval-decision', { approvalRequestId: 'ar-e', decisionId: 'dec-e', outcome: 'approve', rationale: 'accept' }, { headers: OWNER }), 200)
+  // Unbound done is refused even through /api/pm/command.
+  expectError(await post(env, '/api/pm/command', { idempotencyKey: `e-${taskId}-unbound`, taskId, toStatus: 'done', expectedRevision: 3 }), 403, 'owner_decision_required')
+  const done = expectOk(await post(env, '/api/pm/command', { idempotencyKey: `e-${taskId}-3`, taskId, toStatus: 'done', expectedRevision: 3, ownerDecision: { decisionId: 'dec-e', subjectDigest: acceptanceDigest } }))
   assert.equal(done.to, 'done')
   assert.equal(done.revision, 4)
 

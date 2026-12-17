@@ -8,6 +8,8 @@
  * 0027; the transition UPDATE is atomic (CAS + WIP predicates in one statement).
  */
 
+import { validateOwnerDecision } from './acceptance.mjs'
+
 export const TASK_TRANSITIONS = Object.freeze({
   assigned: ['in_progress', 'blocked', 'cancelled'],
   in_progress: ['blocked', 'review', 'cancelled'],
@@ -195,8 +197,25 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
     }
 
     if (body.toStatus === 'done') {
+      // Authoritative transition boundary: a done transition requires evidence AND a
+      // bound owner decision over the task's FROZEN evidence set (the acceptance
+      // subject digest is recomputed here; timestamp/ordering cannot change it after
+      // the owner decision). pm-api performs the same early gate, but this is the
+      // boundary every transition passes (rf_348d3939e1c545eebabac3ed).
       const evidence = await db.first('SELECT COUNT(*) AS n FROM evidence WHERE task_id = ?', [task.id])
       if (!evidence || Number(evidence.n) === 0) return json(409, { ok: false, error: 'done_requires_evidence', taskId: task.id })
+      if (body.ownerDecision === undefined || body.ownerDecision === null) {
+        return json(403, { ok: false, error: 'owner_decision_required', taskId: task.id, required: 'ownerDecision: { decisionId, subjectDigest }' })
+      }
+      const od = body.ownerDecision
+      if (!od || typeof od !== 'object' || Array.isArray(od) || Object.keys(od).some((key) => !['decisionId', 'subjectDigest'].includes(key))
+        || typeof od.decisionId !== 'string' || od.decisionId.trim() === '' || od.decisionId.length > 120 || !isHex64(od.subjectDigest)) {
+        return json(400, { ok: false, error: 'invalid_owner_decision', taskId: task.id, required: ['decisionId', 'subjectDigest'] })
+      }
+      const decisionCheck = await validateOwnerDecision(db, task.id, od)
+      if (!decisionCheck.ok) {
+        return json(decisionCheck.status, { ok: false, error: decisionCheck.error, taskId: task.id, ...(decisionCheck.detail ?? {}) })
+      }
     }
 
     const inProgressLimit = Number(await readConfig(db, 'wip_in_progress_per_project', 5))

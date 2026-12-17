@@ -95,17 +95,25 @@ Added 2026-12-17 (owner-approved W4/W5 code; findings worker):
   `owner_decision_not_owner`, `owner_decision_unbound`,
   `owner_decision_digest_mismatch`, `owner_decision_subject_missing`,
   `owner_decision_subject_mismatch`, `owner_decision_approval_ref_not_found`,
-  `owner_decision_approval_ref_mismatch`.
-  - **Acceptance-subject rule:** `sha256` hex of the canonical JSON array
-    `['race-team-acceptance@1', taskId, evidenceId, kind, path, digest]` for the
-    task's final evidence row — the latest `chat-result` evidence row when one
-    exists, else the latest evidence row of any kind — evaluated on the task's D1
-    rows as they exist when the done request is validated, before any
-    artifact/evidence the done request itself creates. The Host opens a task-scope
-    `approval_request` (`POST /api/board/approval-request`) with this value as
+  `owner_decision_approval_ref_mismatch`, `done_evidence_frozen`,
+  `invalid_owner_decision`.
+  - **Acceptance-subject rule (frozen evidence set):** `sha256` hex of the canonical
+    JSON array `['race-team-acceptance@1', taskId, [[evidenceId, kind, path, digest], ...]]`
+    over ALL evidence rows of the task, ordered by id, evaluated at acceptance time.
+    The evidence set is frozen: a done request that would add result evidence
+    (`kind:"result"`) after the owner decision is refused with `done_evidence_frozen`
+    (409) — close with a status note or no note. Any evidence added after the owner
+    decision changes the digest and the done transition is refused with
+    `owner_decision_subject_mismatch`. The Host opens a task-scope
+    `approval_request` (`POST /api/board/approval-request`) with this digest as
     `subjectDigest`; the owner decision is recorded only through
-    `POST /api/board/approval-decision` (`x-owner-approval: rt/owner`). The four
-    pre-fix boolean-only acceptances (T-672/674/675/678) were not retrofitted.
+    `POST /api/board/approval-decision` (`x-owner-approval: rt/owner`).
+  - **Authoritative enforcement:** the board transition boundary
+    (`POST /api/board/command`, also reached via `POST /api/pm/command` and the
+    chat-update done path) requires `ownerDecision` and re-validates it against the
+    frozen evidence set (`workers/findings/src/acceptance.mjs`); the pm-api check is
+    an early refusal, not the only gate. The four pre-fix boolean-only acceptances
+    (T-672/674/675/678) were not retrofitted.
 - **Task activity** — `GET /api/pm/task-activity?taskId=...` returns `{ok, taskId,
   updatedAt, lastArtifactAt, lastEvidenceAt, lastEventAt, lastActivityAt,
   lastActivitySource, asOf}`: the latest timestamp across the task row, its

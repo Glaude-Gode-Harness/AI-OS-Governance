@@ -50,6 +50,7 @@
  */
 
 import { d1Adapter } from './board-api.mjs'
+import { acceptanceSubjectDigest, validateOwnerDecision } from './acceptance.mjs'
 import { createAssignment, submitArtifact } from './planning.mjs'
 
 export const PM_STAGES = Object.freeze(['idea', 'research', 'plan', 'build', 'review', 'publish', 'operate'])
@@ -3060,52 +3061,6 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     })
   }
 
-  /**
-   * Acceptance subject digest recomputed from D1 rows for the owner-acceptance binding.
-   *
-   * The subject is the task's final evidence: the latest `chat-result` evidence row
-   * (the reviewed result), else the latest evidence row of any kind. The digest is
-   * sha256 over the canonical JSON array
-   *   ['race-team-acceptance@1', taskId, evidenceId, kind, path, digest]
-   * evaluated on the task's rows as they exist when the done request is validated,
-   * BEFORE any artifact/evidence the done request itself creates. The Host creates the
-   * task-scope `approval_request` with this same value as `subjectDigest`.
-   */
-  async function acceptanceSubjectDigest(db, taskId) {
-    const row = await db.first(
-      "SELECT id, kind, path, digest FROM evidence WHERE task_id = ? ORDER BY CASE WHEN kind = 'chat-result' THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT 1",
-      [taskId],
-    )
-    if (!row) return null
-    return sha256Hex(JSON.stringify(['race-team-acceptance@1', taskId, row.id, row.kind, row.path ?? null, row.digest]))
-  }
-
-  /**
-   * Validate a bound owner-acceptance reference against the D1 decision record.
-   * Requires: decision exists, belongs to this task, outcome=approve, owner/human
-   * signer, approval_ref present, subject_digest == supplied subjectDigest == the
-   * recomputed acceptance-subject digest, and the referenced approval_request is an
-   * approved task-scope request for the same task/subject linked to this decision.
-   */
-  async function validateOwnerDecision(db, taskId, ref) {
-    const decision = await db.first('SELECT * FROM decision WHERE id = ?', [ref.decisionId])
-    if (!decision) return { ok: false, status: 403, error: 'owner_decision_not_found', detail: { decisionId: ref.decisionId } }
-    if (decision.task_id !== taskId) return { ok: false, status: 403, error: 'owner_decision_task_mismatch', detail: { decisionId: decision.id, decisionTaskId: decision.task_id ?? null } }
-    if (decision.outcome !== 'approve') return { ok: false, status: 403, error: 'owner_decision_not_approved', detail: { decisionId: decision.id, outcome: decision.outcome } }
-    if (decision.decided_by !== 'rt/owner' || decision.decided_by_kind !== 'human') return { ok: false, status: 403, error: 'owner_decision_not_owner', detail: { decisionId: decision.id, decidedBy: decision.decided_by, decidedByKind: decision.decided_by_kind } }
-    if (typeof decision.approval_ref !== 'string' || decision.approval_ref.trim() === '') return { ok: false, status: 403, error: 'owner_decision_unbound', detail: { decisionId: decision.id } }
-    if (decision.subject_digest !== ref.subjectDigest) return { ok: false, status: 403, error: 'owner_decision_digest_mismatch', detail: { decisionId: decision.id } }
-    const acceptanceDigest = await acceptanceSubjectDigest(db, taskId)
-    if (!acceptanceDigest) return { ok: false, status: 409, error: 'owner_decision_subject_missing', detail: { decisionId: decision.id } }
-    if (decision.subject_digest !== acceptanceDigest) return { ok: false, status: 403, error: 'owner_decision_subject_mismatch', detail: { decisionId: decision.id } }
-    const approval = await db.first('SELECT * FROM approval_request WHERE request_id = ?', [decision.approval_ref])
-    if (!approval) return { ok: false, status: 403, error: 'owner_decision_approval_ref_not_found', detail: { decisionId: decision.id, approvalRef: decision.approval_ref } }
-    if (approval.task_id !== taskId || approval.scope !== 'task' || approval.subject_digest !== decision.subject_digest || approval.status !== 'approved' || approval.decision_id !== decision.id) {
-      return { ok: false, status: 403, error: 'owner_decision_approval_ref_mismatch', detail: { decisionId: decision.id, approvalRef: decision.approval_ref } }
-    }
-    return { ok: true, decision, acceptanceDigest }
-  }
-
   async function handleChatUpdate(request, env, db, url, nowIso, actor) {
     const parsed = await parseBody(request)
     if (parsed.error) return parsed.error
@@ -3161,6 +3116,16 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       // (owner-acceptance-attribution-20261217). Refuse unbound acceptances before
       // anything is written.
       if (body.ownerDecision === undefined) return fail(403, 'owner_decision_required', { taskId, required: 'ownerDecision: { decisionId, subjectDigest }' })
+      // The acceptance subject is the task's FROZEN evidence set (all evidence rows,
+      // canonical order). A done request that would add result evidence after the
+      // owner decision is refused: the evidence the task closes with must be exactly
+      // the evidence the owner approved (rf_348d3939e1c545eebabac3ed).
+      if (kind === 'result' && note !== null) {
+        return fail(409, 'done_evidence_frozen', {
+          taskId,
+          detail: 'The acceptance evidence set is frozen at the owner decision; a done request must not add result evidence. Record the result first, let the owner approve the frozen evidence set, then close with a status note or no note.',
+        })
+      }
       const decisionCheck = await validateOwnerDecision(db, taskId, body.ownerDecision)
       if (!decisionCheck.ok) return fail(decisionCheck.status, decisionCheck.error, { taskId, ...decisionCheck.detail })
     }
@@ -3271,7 +3236,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       const synth = new Request('https://pm.internal/api/pm/command', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-host-token': env?.HOST_TOKEN || '' },
-        body: JSON.stringify({ idempotencyKey: idem, taskId, toStatus, expectedRevision, fromStatus: initialStatus }),
+        body: JSON.stringify({ idempotencyKey: idem, taskId, toStatus, expectedRevision, fromStatus: initialStatus, ...(toStatus === 'done' && body.ownerDecision ? { ownerDecision: body.ownerDecision } : {}) }),
       })
       const res = await handleCommand(synth, env, db, new URL('https://pm.internal/api/pm/command'), nowIso, actor || sessionId || 'pm-api')
       let data = null
@@ -3461,7 +3426,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const body = parsed.body
     const keyCheck = checkKeys(body, {
       required: ['idempotencyKey', 'taskId', 'toStatus', 'expectedRevision'],
-      allowed: ['idempotencyKey', 'taskId', 'toStatus', 'expectedRevision', 'fromStatus', 'kind'],
+      allowed: ['idempotencyKey', 'taskId', 'toStatus', 'expectedRevision', 'fromStatus', 'kind', 'ownerDecision'],
     })
     const errors = [...keyCheck.errors]
     if (body.idempotencyKey !== undefined && !singleLine(body.idempotencyKey, 200)) errors.push('idempotencyKey must be a single-line string of at most 200 characters')
@@ -3470,6 +3435,15 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     if (body.expectedRevision !== undefined && (!Number.isInteger(body.expectedRevision) || body.expectedRevision < 1)) errors.push('expectedRevision must be a positive integer')
     if (body.fromStatus !== undefined && !singleLine(body.fromStatus, 32)) errors.push('fromStatus must be a non-empty string of at most 32 characters')
     if (body.kind !== undefined && body.kind !== 'transition') errors.push('kind must be transition')
+    if (body.ownerDecision !== undefined) {
+      const od = body.ownerDecision
+      if (!od || typeof od !== 'object' || Array.isArray(od)) errors.push('ownerDecision must be an object with decisionId and subjectDigest')
+      else {
+        if (Object.keys(od).some((key) => !['decisionId', 'subjectDigest'].includes(key))) errors.push('ownerDecision accepts only decisionId and subjectDigest')
+        if (!singleLine(od.decisionId, 120)) errors.push('ownerDecision.decisionId must be a non-empty single-line string of at most 120 characters')
+        if (typeof od.subjectDigest !== 'string' || !/^[a-f0-9]{64}$/.test(od.subjectDigest)) errors.push('ownerDecision.subjectDigest must be a 64-character lowercase sha256 hex digest')
+      }
+    }
     if (errors.length > 0) return fail(400, 'validation_failed', { errors })
     const forward = {
       idempotencyKey: body.idempotencyKey.trim(),
@@ -3479,6 +3453,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     }
     if (body.fromStatus !== undefined) forward.fromStatus = body.fromStatus.trim()
     if (body.kind !== undefined) forward.kind = body.kind
+    if (body.ownerDecision !== undefined) forward.ownerDecision = body.ownerDecision
     const forwardRequest = new Request('https://pm.internal/api/board/command', {
       method: 'POST',
       headers: {
