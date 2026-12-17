@@ -11,7 +11,7 @@
 export const TASK_TRANSITIONS = Object.freeze({
   assigned: ['in_progress', 'blocked', 'cancelled'],
   in_progress: ['blocked', 'review', 'cancelled'],
-  blocked: ['in_progress', 'cancelled'],
+  blocked: ['in_progress', 'done', 'cancelled'],
   review: ['in_progress', 'blocked', 'cancelled', 'done'],
   done: ['archived'],
   cancelled: ['archived'],

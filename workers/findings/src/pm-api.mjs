@@ -249,6 +249,15 @@ function limitParam(url, fallback = 100, max = MAX_LIMIT) {
   return { value: n }
 }
 
+function offsetParam(url, fallback = 0) {
+  const raw = url.searchParams.get('offset')
+  if (raw === null || raw === '') return { value: fallback }
+  if (!/^\d+$/.test(raw)) return { error: 'offset must be an integer' }
+  const n = Number(raw)
+  if (n < 0) return { error: 'offset must be >= 0' }
+  return { value: n }
+}
+
 function windowParam(url) {
   const raw = url.searchParams.get('windowSeconds')
   if (raw === null || raw === '') return { value: DEFAULT_WINDOW_SECONDS }
@@ -1150,6 +1159,16 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const window = windowParam(url)
     if (window.error) return fail(400, 'validation_failed', { errors: [window.error] })
     const windowSeconds = window.value
+    const limit = limitParam(url, 100, MAX_LIMIT)
+    const offset = offsetParam(url)
+    if (limit.error || offset.error) return fail(400, 'validation_failed', { errors: [limit.error ?? offset.error] })
+    const listLimit = limit.value
+    const listOffset = offset.value
+    const page = (items) => {
+      const total = items.length
+      const slice = items.slice(listOffset, listOffset + listLimit)
+      return { items: slice, total, returned: slice.length, hasMore: listOffset + listLimit < total, offset: listOffset, limit: listLimit }
+    }
     const project = await loadProject(db, projectId)
     if (!project) return fail(404, 'project_not_found', { projectId })
     clockIso = nowIso
@@ -1196,6 +1215,13 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       return { id: task.id, title: task.title, dueAt: task.dueAt, status: task.status, ownerSession: task.ownerSession, overdue }
     })
 
+    const tasksPage = page(tasks)
+    const goalsPage = page(goals)
+    const claimsPage = page(claims)
+    const planningPage = page(planning.items)
+    const goalTimelinePage = page(goalTimeline)
+    const taskTimelinePage = page(taskTimeline)
+
     return json(200, {
       ok: true,
       asOf: nowIso,
@@ -1203,16 +1229,16 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       windowSeconds,
       project,
       focus,
-      goals,
+      goals: goalsPage.items,
       goalCounts,
-      tasks,
+      tasks: tasksPage.items,
       taskCounts: taskCounts(tasks),
       evidenceCounts: statMaps.evidenceCounts,
       team,
       teamCounts,
       velocity: { setting, observed },
       approvals,
-      claims,
+      claims: claimsPage.items,
       claimCounts,
       knowledge: {
         available: knowledgeRaw.available,
@@ -1228,12 +1254,18 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       timeline: {
         asOf: nowIso,
         overdue: { goals: overdueGoalIds.length, tasks: overdueTaskIds.length },
-        goals: goalTimeline,
-        tasks: taskTimeline,
+        goals: goalTimelinePage.items,
+        tasks: taskTimelinePage.items,
       },
       roles,
-      planningAssignments: planning.items,
+      planningAssignments: planningPage.items,
       openAssignmentCount: planning.openCount,
+      pagination: {
+        tasks: { total: tasksPage.total, returned: tasksPage.returned, hasMore: tasksPage.hasMore, offset: tasksPage.offset, limit: tasksPage.limit },
+        goals: { total: goalsPage.total, returned: goalsPage.returned, hasMore: goalsPage.hasMore, offset: goalsPage.offset, limit: goalsPage.limit },
+        claims: { total: claimsPage.total, returned: claimsPage.returned, hasMore: claimsPage.hasMore, offset: claimsPage.offset, limit: claimsPage.limit },
+        planningAssignments: { total: planningPage.total, returned: planningPage.returned, hasMore: planningPage.hasMore, offset: planningPage.offset, limit: planningPage.limit },
+      },
     })
   }
 
