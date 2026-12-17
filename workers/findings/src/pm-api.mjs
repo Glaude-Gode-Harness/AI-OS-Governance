@@ -44,6 +44,8 @@
  *   POST /api/pm/chat-update                    record chat status/question/result on a task + runbook artifact,
  *                                                optional board transition (done requires ownerAccepted + evidence)
  *   GET  /api/pm/task-detail?taskId=             task + goal + runbook assignments + artifacts + evidence + events
+ *   POST /api/pm/relay/send                      HOST-ONLY Watchdog relay send (T-694): watchdog-sourced row to an
+ *                                                agent id (idempotent by correlationId; sender is never client-supplied)
  * * Write routes validate a strict field allowlist (unknown fields, oversized prose-only
  * payloads, wrong types and non-ISO timestamps are rejected with 400 validation_failed);
  * no route writes freeform prose into a board record.
@@ -3060,6 +3062,88 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     })
   }
 
+  // -------------------------------------------------------------------------
+  // POST /api/pm/relay/send — HOST-ONLY host-mediated Watchdog relay delivery
+  // (T-694; rf_c467a7ca46574ec19e9efeec). The Host (not the Advisor) delivers an
+  // Advisor plan/blocker summary to the assigned owner session through the
+  // governance Watchdog relay. Sender identity is always the Watchdog
+  // ("watchdog"), never a client-supplied value; rows are idempotent by
+  // correlationId via (source='system', source_ref). The existing DSH relay
+  // poller delivers queued agent rows to a live agent or leaves them queued.
+  // -------------------------------------------------------------------------
+  async function handleRelaySend(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    for (const key of Object.keys(body)) {
+      if (/^sender/i.test(key) || key === 'from') {
+        return fail(400, 'validation_failed', { errors: [`sender identity is assigned by the host; field not accepted: ${key}`] })
+      }
+    }
+    const keyCheck = checkKeys(body, {
+      required: ['recipientAgentId', 'correlationId', 'body'],
+      allowed: ['recipientAgentId', 'correlationId', 'subject', 'body', 'originSession', 'originSurface', 'taskId', 'assignmentId', 'metadata'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.recipientAgentId !== undefined && !singleLine(body.recipientAgentId, 120)) errors.push('recipientAgentId must be a non-empty single-line string of at most 120 characters')
+    if (body.correlationId !== undefined && !singleLine(body.correlationId, 200)) errors.push('correlationId must be a non-empty single-line string of at most 200 characters')
+    if (body.subject !== undefined && body.subject !== null && !singleLine(body.subject, 200)) errors.push('subject must be a non-empty single-line string of at most 200 characters or null')
+    if (body.body !== undefined && !multiLine(body.body, 8000)) errors.push('body must be a non-empty string of at most 8000 characters')
+    if (body.originSession !== undefined && body.originSession !== null && !singleLine(body.originSession, 120)) errors.push('originSession must be a single-line string of at most 120 characters or null')
+    if (body.originSurface !== undefined && body.originSurface !== null && !singleLine(body.originSurface, 80)) errors.push('originSurface must be a single-line string of at most 80 characters or null')
+    if (body.taskId !== undefined && body.taskId !== null && !singleLine(body.taskId, 64)) errors.push('taskId must be a single-line string of at most 64 characters or null')
+    if (body.assignmentId !== undefined && body.assignmentId !== null && !singleLine(body.assignmentId, 120)) errors.push('assignmentId must be a single-line string of at most 120 characters or null')
+    if (body.metadata !== undefined && body.metadata !== null && !isPlainObject(body.metadata)) errors.push('metadata must be an object or null')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+    const recipientAgentId = body.recipientAgentId.trim()
+    const correlationId = body.correlationId.trim()
+    const relayBody = body.body.trim()
+    const subject = typeof body.subject === 'string' && body.subject.trim() ? body.subject.trim() : null
+    const metadata = isPlainObject(body.metadata) ? body.metadata : {}
+    const metadataJson = JSON.stringify({
+      ...metadata,
+      originSession: body.originSession ?? null,
+      originSurface: body.originSurface ?? null,
+      correlationId,
+      taskId: body.taskId ?? null,
+      assignmentId: body.assignmentId ?? null,
+      deliveredBy: 'host:desktop-pm-advisor',
+    })
+    if (metadataJson.length > 4000) return fail(400, 'validation_failed', { errors: ['metadata is too large (max 4000 bytes of JSON)'] })
+    const id = `relay_${crypto.randomUUID()}`
+    try {
+      await db.run(
+        `INSERT INTO watchdog_relay_messages
+           (id, thread_id, sender_kind, sender_agent_id, recipient_kind, recipient_agent_id, subject, body, source, source_ref, status, review_status, created_at, metadata_json)
+         VALUES (?, ?, 'watchdog', NULL, 'agent', ?, ?, ?, 'system', ?, 'queued', 'not_required', ?, ?)`,
+        [id, correlationId, recipientAgentId, subject, relayBody, correlationId, nowIso, metadataJson],
+      )
+    } catch (error) {
+      if (!isConstraintError(error)) return fail(500, 'relay_insert_failed', { errors: [String(error?.message ?? error)] })
+      const existing = await db.first("SELECT * FROM watchdog_relay_messages WHERE source = 'system' AND source_ref = ?", [correlationId])
+      if (!existing) return fail(500, 'relay_insert_failed', { errors: [String(error?.message ?? error)] })
+      const samePayload = existing.recipient_kind === 'agent'
+        && existing.recipient_agent_id === recipientAgentId
+        && (existing.subject ?? null) === subject
+        && existing.body === relayBody
+      if (!samePayload) {
+        return fail(409, 'relay_correlation_conflict', { correlationId, relayId: existing.id, reason: 'correlationId already exists with a different recipient, subject or body' })
+      }
+      return json(200, {
+        ok: true, relayId: existing.id, correlationId, recipientAgentId,
+        status: existing.status, reviewStatus: existing.review_status, replayed: true, audit: 'existing',
+      })
+    }
+    const row = await db.first('SELECT * FROM watchdog_relay_messages WHERE id = ?', [id])
+    const auditRow = await db.first('SELECT * FROM watchdog_relay_message_events WHERE message_id = ? ORDER BY id LIMIT 1', [id])
+    return json(201, {
+      ok: true, relayId: id, correlationId, recipientAgentId,
+      status: row?.status ?? 'queued', reviewStatus: row?.review_status ?? 'not_required',
+      replayed: false,
+      audit: auditRow ? { id: auditRow.id, event: auditRow.event, actor: auditRow.actor, at: auditRow.at } : null,
+    })
+  }
+
   async function handleChatUpdate(request, env, db, url, nowIso, actor) {
     const parsed = await parseBody(request)
     if (parsed.error) return parsed.error
@@ -3411,6 +3495,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/command': handleCommand,
     '/api/pm/intake': handleIntake,
     '/api/pm/chat-update': handleChatUpdate,
+    '/api/pm/relay/send': handleRelaySend,
   }
 
   return async function handle(request, env) {
