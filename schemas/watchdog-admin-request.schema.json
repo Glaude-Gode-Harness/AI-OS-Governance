@@ -81,7 +81,11 @@
         "create_governed_bi_lap",
         "bi.ingest",
         "sync_templates",
-        "deploy_worker"
+        "deploy_worker",
+        "publish_verify_branch",
+        "publish_open_pr",
+        "publish_inspect_pr",
+        "publish_merge_pr"
       ]
     },
     "target": {

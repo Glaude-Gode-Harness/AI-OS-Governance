@@ -1,7 +1,7 @@
 {
   "schema": "watchdog_operation_catalog@1",
   "version": 1,
-  "generatedAt": "2026-12-15T10:46:00Z",
+  "generatedAt": "2026-12-17T01:32:37Z",
   "requestSchema": "watchdog_admin_request@1",
   "receiptSchema": "watchdog_admin_receipt@1",
   "operations": [
@@ -555,12 +555,132 @@
         "secretsExposed=false"
       ],
       "runbook": "rb/watchdog-worker-deploy@2026-12"
+    },
+    {
+      "operation": "publish_verify_branch",
+      "capability": "cap.publishing",
+      "provider": "github",
+      "write": false,
+      "sensitive": false,
+      "allowedRequestFields": [
+        "payloadRef",
+        "repo",
+        "branch",
+        "expectedSha"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check"
+      ],
+      "gates": [
+        "payloadRef JSON bound to the request with Host-pinned payloadSha256; repo on the fixed allowlist",
+        "credential ref GITHUB_PUBLISH_TOKEN (fallback GITHUB_PAT) resolved only by the Host; never in request, payload, notes, receipt or logs",
+        "remote branch head read from GitHub; headSha returned and compared to expectedSha",
+        "mismatch or missing branch blocks with a typed unknown; read-only rollback; no provider mutation"
+      ],
+      "runbook": "rb/watchdog-github-publish@2026-12"
+    },
+    {
+      "operation": "publish_open_pr",
+      "capability": "cap.publishing",
+      "provider": "github",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": [
+        "payloadRef",
+        "repo",
+        "head",
+        "base",
+        "title",
+        "body",
+        "expectedHeadSha",
+        "draft"
+      ],
+      "evidence": [
+        "identity",
+        "resource_id",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference"
+      ],
+      "gates": [
+        "payloadRef JSON bound with Host-pinned payloadSha256; no credential material or force field; repo allowlisted; base in allowed base branches (default main)",
+        "credential ref GITHUB_PUBLISH_TOKEN (fallback GITHUB_PAT) resolved only by the Host; never in request, payload, notes, receipt or logs",
+        "remote head branch exists and its head SHA equals expectedHeadSha BEFORE any PR create/refresh",
+        "existing open PR for head/base is refreshed (PATCH); otherwise created (POST); no duplicate PR; draft only on create",
+        "receipt returns PR number/url/state/headSha/base/mergeable and observed checks; unavailable checks/reviews are typed unknowns",
+        "no force-push and no merge in this operation"
+      ],
+      "runbook": "rb/watchdog-github-publish@2026-12"
+    },
+    {
+      "operation": "publish_inspect_pr",
+      "capability": "cap.publishing",
+      "provider": "github",
+      "write": false,
+      "sensitive": false,
+      "allowedRequestFields": [
+        "payloadRef",
+        "repo",
+        "number",
+        "head",
+        "base"
+      ],
+      "evidence": [
+        "identity",
+        "before_digest",
+        "after_digest",
+        "health_check"
+      ],
+      "gates": [
+        "payloadRef JSON bound with Host-pinned payloadSha256; repo allowlisted",
+        "exactly one selector: PR number OR head (with optional base, default main)",
+        "PR state, checks, mergeability, reviews and merge commit read back; unavailable sections are typed unknowns, not silent omission",
+        "read-only; no provider mutation"
+      ],
+      "runbook": "rb/watchdog-github-publish@2026-12"
+    },
+    {
+      "operation": "publish_merge_pr",
+      "capability": "cap.publishing",
+      "provider": "github",
+      "write": true,
+      "sensitive": true,
+      "ownerRouted": true,
+      "allowedRequestFields": [
+        "payloadRef",
+        "repo",
+        "number",
+        "expectedHeadSha",
+        "method"
+      ],
+      "evidence": [
+        "identity",
+        "owner_receipt",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference"
+      ],
+      "gates": [
+        "owner-routed: Host-recorded owner approval required; execution coordinator passes authorization kind and the adapter refuses delegated_reviewer/monitor/missing authorization before any credential or network use",
+        "payloadRef JSON bound with Host-pinned payloadSha256; no force field; repo allowlisted",
+        "PR is open, not draft, mergeable, base in allowed base branches and base branch exists",
+        "PR head SHA equals expectedHeadSha before merge; merge call pins sha=expectedHeadSha and sends no force",
+        "merge_method in merge|squash|rebase; merged=true and merge commit read back (readback unavailable recorded as a typed unknown)",
+        "receipt secretsExposed=false; no force-push or history rewrite; rollback = revert via a new reviewed PR with owner approval"
+      ],
+      "runbook": "rb/watchdog-github-publish@2026-12"
     }
   ],
   "proposedSchemaAdditions": [
     "operation enum additions: credential_describe, credential_unset",
     "optional top-level capability field bound to the capability manifest",
     "optional valueIntake field fixed to host-secure (never carries a value)",
-    "receipt fields: idempotencyKey, requestDigest, checksDigest, artifactRefs"
+    "receipt fields: idempotencyKey, requestDigest, checksDigest, artifactRefs",
+    "publish_* operation parameters: carried in the payloadRef JSON bound by Host-pinned payloadSha256 (repo may be target.resourceRef); no new top-level request fields; merge is owner-routed (no policy change)"
   ]
 }

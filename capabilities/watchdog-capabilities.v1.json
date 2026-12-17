@@ -32,6 +32,7 @@
     "github": {
       "status": "selected",
       "credentialRefs": [
+        "GITHUB_PUBLISH_TOKEN",
         "GITHUB_PAT"
       ],
       "organizations": {
@@ -40,7 +41,18 @@
       },
       "capabilities": [
         "cap.system-administration",
-        "cap.repo-management"
+        "cap.repo-management",
+        "cap.publishing"
+      ],
+      "publishCredentialRefs": {
+        "primary": "GITHUB_PUBLISH_TOKEN",
+        "fallback": "GITHUB_PAT",
+        "note": "resolved only by the Host adapter; never returned or logged"
+      },
+      "allowlistedRepos": [
+        "Glaude-Gode-Harness/AI-OS-Governance",
+        "Glaude-Gode-Harness/AI-OS-SHELL",
+        "Glaude-Gode-Harness/AI-OS-Harness"
       ]
     }
   },
@@ -142,6 +154,50 @@
         "default branch and initial commit match the declared digest",
         "access list readback matches the request",
         "receipt is completed with secretsExposed=false"
+      ]
+    },
+    {
+      "id": "cap.publishing",
+      "name": "Publishing (GitHub publish)",
+      "includes": [
+        "remote branch head verification against an approved expected commit",
+        "pull request creation/refresh from a verified head to an allowed base branch",
+        "pull request inspection: state, checks, mergeability, reviews and merge commit",
+        "owner-routed merge with expected-head pinning and no force"
+      ],
+      "providers": [
+        "github"
+      ],
+      "operations": [
+        "publish_verify_branch",
+        "publish_open_pr",
+        "publish_inspect_pr",
+        "publish_merge_pr"
+      ],
+      "ownerRoutedOperations": [
+        "publish_merge_pr"
+      ],
+      "runbooks": [
+        "rb/watchdog-github-publish@2026-12"
+      ],
+      "skills": [
+        "watchdog-github-publishing"
+      ],
+      "gates": [
+        "operation parameters bound through payloadRef with Host-pinned payloadSha256; no credential material or force field in the payload",
+        "repo on the fixed allowlist: Glaude-Gode-Harness/AI-OS-Governance, AI-OS-SHELL, AI-OS-Harness",
+        "credential ref GITHUB_PUBLISH_TOKEN resolved by the Host (fallback GITHUB_PAT); token never in request, payload, notes, receipt or logs",
+        "publish_verify_branch/publish_open_pr/publish_merge_pr require the remote head to equal expectedSha/expectedHeadSha before any write",
+        "publish_open_pr base is an allowed base branch (default main) and exists; existing open PR is refreshed, not duplicated",
+        "publish_merge_pr is owner-routed: Host-recorded owner approval required; delegated/monitor authorization refused; PR open, not draft, mergeable, base allowed; no force",
+        "receipt secretsExposed=false with provider readback (checks/merge commit); unavailable sections recorded as typed unknowns"
+      ],
+      "done": [
+        "publish_verify_branch receipt completed with headSha=expectedSha and matches=true (or a typed blocked mismatch)",
+        "publish_open_pr receipt completed with PR number/url/state/headSha/base/mergeable/checks readback and no duplicate PR",
+        "publish_inspect_pr receipt completed with state, checks, mergeability, reviews and merge commit where merged",
+        "publish_merge_pr completed only after Host-recorded owner approval with merged=true, merge commit, merge_method and verified readback; no force flag ever sent",
+        "the PR/commit and receipt are recorded in the task result/evidence; a publish operation never marks a task done"
       ]
     },
     {
@@ -321,6 +377,30 @@
         "rollback target matches before evidence",
         "post-rollback verification"
       ]
+    },
+    {
+      "id": "rb/watchdog-github-publish@2026-12",
+      "status": "to-create",
+      "capability": "cap.publishing",
+      "purpose": "Publish a reviewed, pushed branch through Watchdog: verify the remote head, open/refresh the PR, inspect state/checks/mergeability/reviews, and merge only with owner approval and expected-head pinning; no force.",
+      "operations": [
+        "publish_verify_branch",
+        "publish_open_pr",
+        "publish_inspect_pr",
+        "publish_merge_pr"
+      ],
+      "ownerRoutedOperations": [
+        "publish_merge_pr"
+      ],
+      "gates": [
+        "provider implemented and adapter registered (github:true)",
+        "repo allowlisted; payloadRef digest bound; no secret/force fields",
+        "credential ref resolves (GITHUB_PUBLISH_TOKEN, fallback GITHUB_PAT)",
+        "head equals expectedSha/expectedHeadSha; base allowed and exists",
+        "PR open, not draft, mergeable; owner approval recorded for merge",
+        "receipt completed with secretsExposed=false and provider readback"
+      ],
+      "note": "Provider implemented in AI-OS-Harness/packages/watchdog-admin/lib/github-host-adapter.js; the DB runbook record remains to-create (runbook_create requires a roleId from the current allowlist, e.g. rt/lead, and at least one endpoint; see integrations/WATCHDOG-GITHUB-PUBLISHING.md \u00a78)."
     }
   ],
   "skills": [
@@ -365,6 +445,18 @@
         "health/verification check observed and recorded",
         "destructive or production changes are owner-attended"
       ]
+    },
+    {
+      "id": "watchdog-github-publishing",
+      "status": "to-create",
+      "needs": "install as a DSH skill (lead owns skill installation); content specified in integrations/WATCHDOG-GITHUB-PUBLISHING.md \u00a79; watchdog-system-administration and the team publishing skill already carry the Watchdog-routed contract",
+      "done": [
+        "agent pushes the committed branch with host git, then requests Watchdog publish_* operations; never runs gh and never holds/prints a token",
+        "request uses target.provider=github, payloadRef-bound parameters, approval/risk/evidence/rollback/expiry; no token in request/payload/note/artifact",
+        "verify/open/inspect receipts accepted only when completed with secretsExposed=false; PR number/URL/state/checks recorded in task evidence",
+        "merge is requested only after owner approval; agent never self-approves and never force-pushes",
+        "a real capability/credential/approval/checks gap is reported precisely; \"no gh/token in session\" is never a publishing blocker"
+      ]
     }
   ],
   "artifacts": {
@@ -389,7 +481,8 @@
     "planned host tools admin_execute/admin_refuse/admin_rollback/admin_receipt_record are not implemented",
     "capability manifest has no credential-management capability",
     "Cloudflare API token today cannot list user tokens (403) and lacks Access Apps read (403)",
-    "Cloudflare MCP server is not configured in the web profile"
+    "Cloudflare MCP server is not configured in the web profile",
+    "GitHub publish provider is implemented (packages/watchdog-admin/lib/github-host-adapter.js) but the DB runbook rb/watchdog-github-publish@2026-12 and skill watchdog-github-publishing are still to-create; approval routing policy unchanged (merge owner-routed)"
   ],
   "interfaces": {
     "plugin": {
@@ -482,7 +575,9 @@
       "scope/environment explicit",
       "no secrets in request",
       "rollback recorded when destructive",
-      "receipt secretsExposed=false"
+      "receipt secretsExposed=false",
+      "publish_* operations: payloadRef digest bound; repo allowlisted; credential resolved only in the Host adapter; no token in request/payload/receipt",
+      "publish_merge_pr: Host-recorded owner approval required (owner-routed); delegated/monitor authorization refused by the adapter; no force"
     ],
     "providerCredentials": {
       "cloudflare": {
@@ -494,9 +589,10 @@
       },
       "github": {
         "refs": [
+          "GITHUB_PUBLISH_TOKEN",
           "GITHUB_PAT"
         ],
-        "observed": "PAT initializes remote GitHub MCP (200); org-admin repo creation currently 403"
+        "observed": "GITHUB_PUBLISH_TOKEN provisioned by the owner 2026-12-17 (host git credential; admin on Glaude-Gode-Harness/AI-OS-Governance, AI-OS-SHELL and AI-OS-Harness); GITHUB_PAT/GITHUB_AIOS fine-grained token cannot access AI-OS-SHELL (404, 25 repos) and remains fallback only"
       }
     },
     "planes": {
@@ -549,9 +645,29 @@
     }
   },
   "publishing": {
-    "gate": "approved review bound to source digest; capability present; rollback present; provider receipt completed with health check",
-    "github": "Forge branch/PR/checks; repo/access changes via Watchdog create_project/grant_access/revoke_access; no force-push; no merge without gate",
+    "gate": "approved review bound to source digest; capability present (cap.publishing for GitHub publish operations); rollback present; provider receipt completed with readback/health check; publish_merge_pr additionally requires Host-recorded owner approval (owner-routed)",
+    "github": "Watchdog-routed: publish_verify_branch / publish_open_pr / publish_inspect_pr / publish_merge_pr through the watchdog-admin github provider (payloadRef-bound parameters, allowlisted repos: AI-OS-Governance, AI-OS-SHELL, AI-OS-Harness); branch push remains normal git with the host git credential; no force-push; no merge without owner approval and a passing gate; gh/Forge is legacy and not required",
     "cloudflare": "deploy_service/apply_migration/create_resource/activate_record via Watchdog with reviewed digest, environment, before/after, health, rollback",
-    "planes": "system/governance deploys to Glaude Gode account + governance org; user/app deploys to user account + user repos"
+    "planes": "system/governance deploys to Glaude Gode account + governance org; user/app deploys to user account + user repos",
+    "provider": "github publish adapter: AI-OS-Harness/packages/watchdog-admin/lib/github-host-adapter.js",
+    "operations": [
+      "publish_verify_branch",
+      "publish_open_pr",
+      "publish_inspect_pr",
+      "publish_merge_pr"
+    ],
+    "ownerRoutedOperations": [
+      "publish_merge_pr"
+    ],
+    "credentialRefs": {
+      "primary": "GITHUB_PUBLISH_TOKEN",
+      "fallback": "GITHUB_PAT"
+    },
+    "allowlistedRepos": [
+      "Glaude-Gode-Harness/AI-OS-Governance",
+      "Glaude-Gode-Harness/AI-OS-SHELL",
+      "Glaude-Gode-Harness/AI-OS-Harness"
+    ],
+    "approvalRoutingPolicyChanged": false
   }
 }
