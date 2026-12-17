@@ -11,7 +11,7 @@
 export const TASK_TRANSITIONS = Object.freeze({
   assigned: ['in_progress', 'blocked', 'cancelled'],
   in_progress: ['blocked', 'review', 'cancelled'],
-  blocked: ['in_progress', 'cancelled'],
+  blocked: ['in_progress', 'done', 'cancelled'],
   review: ['in_progress', 'blocked', 'cancelled', 'done'],
   done: ['archived'],
   cancelled: ['archived'],
@@ -28,6 +28,37 @@ export const APPROVAL_STATUS_BY_OUTCOME = Object.freeze({
 
 const HEX64 = /^[0-9a-f]{64}$/
 const MAX_LIMIT = 500
+// The new pilot board project is the only project subject to the 0033 structured
+// in_progress gate; legacy P-* projects keep their existing transition behaviour.
+export const STRUCTURED_IN_PROGRESS_PROJECT_ID = 'proj-race-team'
+// Acceptance criteria must be a non-empty JSON array. Each item is either a non-empty
+// string (legacy) or a structured { criterion, evidenceKind, verifier? } object written
+// by the PM API (0033).
+function isNonEmptyJsonStringArray(raw) {
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed.length === 0) return false
+    return parsed.every((item) => {
+      if (typeof item === 'string') return item.trim().length > 0
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+      if (typeof item.criterion !== 'string' || item.criterion.trim().length === 0) return false
+      if (typeof item.evidenceKind !== 'string' || item.evidenceKind.trim().length === 0) return false
+      if (item.verifier !== undefined && item.verifier !== null && (typeof item.verifier !== 'string' || item.verifier.trim().length === 0)) return false
+      return true
+    })
+  } catch {
+    return false
+  }
+}
+// 0033 adds columns to task; DBs without 0033 (older tests) must keep working.
+async function hasStructuredTaskSchema(db) {
+  try {
+    await db.all('SELECT due_at, started_at, acceptance_json, knowledge_refs_json FROM task LIMIT 0')
+    return true
+  } catch {
+    return false
+  }
+}
 
 const json = (status, body) => new Response(JSON.stringify(body), {
   status,
@@ -141,6 +172,28 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
     const pilot = await readConfig(db, 'pilot_project_id', null)
     if (pilot && task.project_id !== pilot) return json(409, { ok: false, error: 'pilot_project_only', pilotProjectId: pilot, projectId: task.project_id })
 
+    // Structured in_progress gate (0033, pilot project only): a task must carry a goal,
+    // a due date, an owner session and non-empty structured acceptance criteria.
+    const structuredPilot = task.project_id === STRUCTURED_IN_PROGRESS_PROJECT_ID
+    if (structuredPilot && body.toStatus === 'in_progress') {
+      const structured = await db.first('SELECT goal_id, due_at, owner_session, acceptance_json FROM task WHERE id = ?', [task.id])
+      const missing = []
+      if (!structured || !isNonEmptyString(structured.goal_id)) missing.push('goalId')
+      if (!structured || !isNonEmptyString(structured.due_at)) missing.push('dueAt')
+      if (!structured || !isNonEmptyString(structured.owner_session)) missing.push('ownerSession')
+      if (!structured || !isNonEmptyJsonStringArray(structured.acceptance_json)) missing.push('acceptance')
+      if (missing.length > 0) {
+        return json(409, {
+          ok: false,
+          error: 'structured_fields_required',
+          taskId: task.id,
+          projectId: task.project_id,
+          missing,
+          required: ['goalId', 'dueAt', 'ownerSession', 'acceptance'],
+        })
+      }
+    }
+
     if (body.toStatus === 'done') {
       const evidence = await db.first('SELECT COUNT(*) AS n FROM evidence WHERE task_id = ?', [task.id])
       if (!evidence || Number(evidence.n) === 0) return json(409, { ok: false, error: 'done_requires_evidence', taskId: task.id })
@@ -150,21 +203,29 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
     const openLimit = Number(await readConfig(db, 'wip_open_board', 25))
 
     // Atomic update: CAS revision + from-status + WIP predicates evaluated in one statement.
+    // For the pilot project the row also carries 0033 timeline columns; started_at is set
+    // on the first move to in_progress. Legacy projects keep the original statement.
+    const setStartedAt = structuredPilot ? ",\n          started_at = CASE WHEN ? = 'in_progress' THEN COALESCE(started_at, ?) ELSE started_at END" : ''
     const sql = `UPDATE task
       SET status = ?, revision = revision + 1, updated_at = ?,
           submitted_at = CASE WHEN ? = 'review' THEN COALESCE(submitted_at, ?) ELSE submitted_at END,
-          done_at = CASE WHEN ? = 'done' THEN COALESCE(done_at, ?) ELSE done_at END
+          done_at = CASE WHEN ? = 'done' THEN COALESCE(done_at, ?) ELSE done_at END${setStartedAt}
       WHERE id = ? AND revision = ? AND status = ?
         AND ( ? <> 'in_progress' OR (SELECT COUNT(*) FROM task t2 WHERE t2.project_id = ? AND t2.status = 'in_progress' AND t2.id <> ?) < ? )
         AND ( ? <> 'in_progress' OR (SELECT COUNT(*) FROM task t2 WHERE t2.project_id = ? AND t2.status IN ('assigned','in_progress','blocked','review') AND t2.id <> ?) < ? )`
     const params = [
       body.toStatus, nowIso, body.toStatus, nowIso, body.toStatus, nowIso,
+      ...(structuredPilot ? [body.toStatus, nowIso] : []),
       task.id, body.expectedRevision, task.status,
       body.toStatus, task.project_id, task.id, inProgressLimit,
       body.toStatus, task.project_id, task.id, openLimit,
     ]
     const updated = await db.run(sql, params)
-    if (updated.changes !== 1) {
+    // D1's meta.changes counts rows changed by triggers too (task status events insert
+    // two board_event rows), so a successful transition reports 3, not 1. A failed
+    // predicate changes nothing and reports 0. Treat any positive change count as the
+    // row update succeeding; the CAS and WIP predicates are in the UPDATE itself.
+    if (updated.changes < 1) {
       const current = await db.first('SELECT status, revision FROM task WHERE id = ?', [task.id])
       if (!current || current.revision !== body.expectedRevision || current.status !== task.status) {
         return json(409, { ok: false, error: 'cas_conflict', current })
@@ -182,10 +243,21 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
       return json(409, { ok: false, error: 'update_refused' })
     }
 
-    const after = await db.first('SELECT id, status, revision, owner_session, updated_at, submitted_at, done_at FROM task WHERE id = ?', [task.id])
+    const after = structuredPilot
+      ? await db.first('SELECT id, status, revision, owner_session, updated_at, submitted_at, done_at, goal_id, due_at, started_at, acceptance_json FROM task WHERE id = ?', [task.id])
+      : await db.first('SELECT id, status, revision, owner_session, updated_at, submitted_at, done_at FROM task WHERE id = ?', [task.id])
     const result = {
       ok: true, command: 'transition', idempotencyKey: body.idempotencyKey, taskId: task.id,
       from: task.status, to: body.toStatus, revision: after.revision, updatedAt: after.updated_at,
+    }
+    if (structuredPilot) {
+      let acceptanceCount = 0
+      try { const parsed = JSON.parse(after.acceptance_json ?? '[]'); if (Array.isArray(parsed)) acceptanceCount = parsed.length } catch { /* reported as 0 */ }
+      result.goalId = after.goal_id ?? null
+      result.dueAt = after.due_at ?? null
+      result.ownerSession = after.owner_session ?? null
+      result.acceptanceCount = acceptanceCount
+      result.startedAt = after.started_at ?? null
     }
     await db.run(
       `INSERT INTO board_command (idempotency_key, kind, task_id, request_json, result_json, created_at)
@@ -366,8 +438,14 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
         const status = url.searchParams.get('status')
         const limit = Math.min(MAX_LIMIT, Math.max(1, Number(url.searchParams.get('limit') ?? 200) || 200))
         const afterId = url.searchParams.get('afterId')
+        // Additive: created_at + role are always present; timeline/acceptance columns are
+        // included only when migration 0033 is applied so older DBs/tests keep working.
+        const structured = await hasStructuredTaskSchema(db)
+        const columns = structured
+          ? 'id, project_id, goal_id, stage_id, title, role, status, owner_session, revision, created_at, updated_at, submitted_at, done_at, brief, goal_text, due_at, started_at, acceptance_json, knowledge_refs_json'
+          : 'id, project_id, goal_id, stage_id, title, role, status, owner_session, revision, created_at, updated_at, submitted_at, done_at, brief, goal_text'
         const rows = await db.all(
-          `SELECT id, project_id, goal_id, stage_id, title, status, owner_session, revision, updated_at, submitted_at, done_at
+          `SELECT ${columns}
            FROM task WHERE (? IS NULL OR project_id = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR id > ?)
            ORDER BY id LIMIT ?`,
           [projectId, projectId, status, status, afterId, afterId, limit],

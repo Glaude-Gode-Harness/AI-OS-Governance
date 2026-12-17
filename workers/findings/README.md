@@ -8,6 +8,68 @@ A Cloudflare Worker + D1 database for structured research findings. It exposes:
   `import_findings`, `list_domains`.
 - Auth: `Authorization: Bearer <FINDINGS_TOKEN>`.
 
+## DB-governed Watchdog approval routing (migrations 0031–0032, modes and strictness)
+
+`src/approval-routing.mjs` implements the DB-owned approval routing contract for the
+Watchdog Host. It binds to existing 0025/0027 records (`approval_request`,
+`decision`, `gate_result`, `task`, `project`) and adds only the records that did
+not exist: `approval_routing_policy` (versioned rules + owner E2 approval),
+`approval_plan_envelope` (one owner-approved plan per lap), `approval_plan_step`
+(immutable per-step request/payload digest pins), `independent_decision_reference`
+(delegated rt/reviewer decision bound to the pinned digest, signer identity, policy
+and evidence refs) and `receipt_reference` (Host receipt readback). The additive
+migrations are `db/0031_approval_routing.sql` and
+`db/0032_approval_routing_plan_delegation.sql`. Migration 0032 retires the superseded
+`arp-2026-12-1` draft and seeds `arp-2026-12-2` (`2026-12.2`) as a draft with a pending
+E2 owner approval request `apr-policy-2026-12-2`, so no policy is active until the
+owner approves it.
+
+Host-only REST endpoints (bearer `FINDINGS_TOKEN` **and** `x-host-token`, same gate
+as `/api/board/*`):
+
+- `GET /api/approval-routing/policy` and `POST /api/approval-routing/policy`
+  (create a draft policy + E2 owner approval request; the owner decision activates it
+  and retires the prior active policy via DB triggers)
+- `POST /api/approval-routing/resolve` — operation-class routing; unknown and other
+  owner-reserved operations => `owner`. The plan-level rule routes `deploy_worker`,
+  `apply_migration` and `create_resource` (provider `cloudflare`) to
+  `delegated_reviewer` when strictness is `moderate`; the caller must supply an
+  owner-approved plan and a pinned independent reviewer decision. It also returns the
+  owner-set `mode` (`monitor`/`enforce`), `strictness` (`strict`/`moderate`) and
+  `watchdogEnabled` read from `memory_settings.watchdog`. Missing settings fail closed
+  to enforce + moderate.
+- `GET/POST /api/approval-routing/plan-envelopes` — create/read a plan envelope
+  with its immutable `approval_plan_step` rows; the plan digest is computed from the
+  stored `planning_artifacts` kind=`plan` row and the owner approval is an
+  `approval_request` scope `task`
+- `GET /api/approval-routing/steps/by-request?requestId=...` — Host runner proof
+  for one Watchdog request: pinned step, envelope, owner plan approval, latest
+  independent decision and receipt
+- `POST /api/approval-routing/independent-decisions` — record an agent decision
+  bound to the pinned step digest; refuses self-review, wrong role position, digest
+  mismatch, owner-reserved steps, stale policy, unapproved/expired plan and a second
+  approve
+- `POST /api/approval-routing/gate-results` — append-only gate result with
+  independent reviewer check and per-task attempt increment
+- `POST /api/approval-routing/receipts` — idempotent Host receipt reference pinned
+  to the step request and digest
+- `GET /api/approval-routing/readback` — policy + plan approval + step + independent
+  decision + gate + task/stage + receipt rows from the DB
+
+MCP `tools/list` adds `approval_routing_get`, `approval_plan_get`,
+`artifact_decision` and `gate_result_record`. The two write tools are Host-only
+(they require `x-host-token`); the DSH Host exposes `artifact_decision` /
+`gate_result_record` agent tools that derive the signer session from
+`exec.agent.id` and call these REST endpoints with the Host token. Owner plan/E2
+approvals still use `POST /api/board/approval-decision` with the owner-only
+`x-owner-approval: rt/owner` Host route; a delegated decision never transitions an
+`approval_request`. The owner controls mode and strictness through the Harness
+Supervisor watchdog settings (`memory_settings.watchdog`); mutations there are
+Host-token gated. `strict` keeps privileged provider mutations individually
+owner-approved; `moderate` allows the plan-level delegation; `monitor` is observe-only
+and does not block. Tests: `tests/approval-routing.test.mjs` (includes owner-set mode
+and strictness) and the DB trigger suite `scripts/test-approval-routing-sql.mjs`.
+
 ## BI ingestion (`bi.ingest` / `sync_templates`)
 
 Host-authorised BI W7 ingestion endpoints (BI-SCHEMA-DESIGN.md §4), added with the
