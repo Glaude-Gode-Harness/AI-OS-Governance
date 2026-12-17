@@ -70,6 +70,53 @@ owner-approved; `moderate` allows the plan-level delegation; `monitor` is observ
 and does not block. Tests: `tests/approval-routing.test.mjs` (includes owner-set mode
 and strictness) and the DB trigger suite `scripts/test-approval-routing-sql.mjs`.
 
+## Review types (planning.mjs validator; owner workflow improvement 2026-12-17)
+
+A review artifact binds its verdict to what was actually reviewed (author != reviewed
+artifact author; 64-hex digest bound to the stored parent row). `structured.reviewType`
+selects one of three types (omitted => `planning`, backward compatible):
+
+- **planning** — parent must be a `plan` artifact; `subjectDigest` = `planSubjectDigest(parent)`.
+- **implementation** — parent must be an implementation result artifact (`research` or `lead_log`);
+  `structured.implementation.commits` is a non-empty array of `{repo?, commit}` (7-64 hex,
+  order-independent); `subjectDigest` = sha256 of `['race-team-review@1','implementation',
+  artifactSubjectDigest(parent), commits]`.
+- **release** — parent must be an approved implementation review artifact (`kind:'review'`,
+  `reviewType:'implementation'`, `verdict:'approve'`); `structured.deployment.manifestSha256`
+  (64 hex) is required; `subjectDigest` = sha256 of `['race-team-review@1','release',
+  artifactSubjectDigest(parent), manifestSha256]`.
+
+`validateReviewArtifact` reports typed errors for wrong parent kind, unapproved release
+parent, missing commits/manifest, missing author/digest, digest mismatch, and self-review
+(`reviewer must not be the plan author` / `reviewed artifact author`).
+
+## Capacity model (board-api + pm-api; owner refinement 2026-12-17)
+
+Three independent controls (finding rf_58500239f9924362bcf0be4b):
+
+- **Open inventory** — outstanding work (assigned + in_progress + blocked + review). It is
+  reported in `GET /api/pm/agents|bootstrap|dashboard` under `automation.capacity.inventory`
+  and NEVER blocks already-admitted work from progressing. `blocksProgress: false`.
+- **Velocity (execution capacity)** — concurrent executing tasks, limited by the tenant
+  entitlement `velocity_setting.max_agents` for the project (fallback
+  `board_automation_config.wip_in_progress_per_project`). Only actively executing
+  (`in_progress`) tasks consume capacity: **blocked** and **awaiting-owner** (`review`) tasks
+  release execution capacity. The `toStatus:'in_progress'` transition carries the capacity
+  predicate inside the atomic UPDATE (CAS + count < limit), so simultaneous starts cannot
+  exceed capacity; refusal is 409 `wip_denied` `{scope:'in_progress', control:'velocity',
+  current, limit, source}`. Restoring a blocked task respects the same available velocity.
+- **Admission control** — gates NEW work only: `POST /api/pm/intake` and `POST /api/pm/task`
+  refuse a new task (409 `wip_denied` `{scope:'admission', control:'inventory', open, limit}`)
+  when open inventory >= `board_automation_config.wip_open_board` (when automation is
+  enabled). Idempotent replays and existing work are not gated. Task state table (also in
+  `automation.capacity.taskStates`): assigned open/exec no; in_progress open/exec yes; review
+  open/exec if actively executing; blocked open/exec no; awaiting owner open/exec no;
+  completed open/exec no.
+
+Idle classification (board-automation no-progress scan) requires verified inactivity: the
+activity record must be present and parseable; an activity lookup failure or a missing
+timestamp skips the task fail-safe (`task_activity_failed:<id>` / `task_activity_unverified:<id>`).
+
 ## W4/W5 governance gates (owner acceptance, task activity, memory projection)
 
 Added 2026-12-17 (owner-approved W4/W5 code; findings worker):

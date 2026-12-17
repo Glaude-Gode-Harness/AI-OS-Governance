@@ -463,6 +463,33 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     }
   }
 
+  /**
+   * Admission control (capacity model, owner refinement 2026-12-17T21:08Z,
+   * rf_58500239f9924362bcf0be4b): gate NEW work only. Open inventory (assigned +
+   * in_progress + blocked + review) is reported and may exceed its limit; existing
+   * work always advances (board-api transitions never check open inventory).
+   * Returns a failure response when at/above the admission limit, else null.
+   */
+  async function admissionGate(db, projectId) {
+    try {
+      const enabledRow = await db.first("SELECT value_json FROM board_automation_config WHERE key = 'enabled'")
+      const enabled = enabledRow ? parseJson(enabledRow.value_json, enabledRow.value_json) : 0
+      if (!(enabled === 1 || enabled === true || enabled === '1')) return null
+      const limitRow = await db.first("SELECT value_json FROM board_automation_config WHERE key = 'wip_open_board'")
+      const limit = limitRow ? Number(parseJson(limitRow.value_json, 25)) : 25
+      if (!Number.isFinite(limit) || limit <= 0) return null
+      const openRow = await db.first("SELECT COUNT(*) AS n FROM task WHERE project_id = ? AND status IN ('assigned','in_progress','blocked','review')", [projectId])
+      const open = Number(openRow?.n ?? 0)
+      if (open >= limit) {
+        return fail(409, 'wip_denied', {
+          scope: 'admission', control: 'inventory', open, limit,
+          detail: 'open inventory is at/above its admission limit; resolve existing work before admitting new work (already-admitted work can still advance)',
+        })
+      }
+      return null
+    } catch { return null }
+  }
+
   async function loadAutomation(db) {
     const rows = await db.all('SELECT key, value_json FROM board_automation_config ORDER BY key')
     const config = {}
@@ -477,6 +504,43 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const cursorRow = await db.first('SELECT consumer, last_event_seq, leased_until, updated_at FROM board_automation_cursor ORDER BY consumer LIMIT 1')
     const lastEventRow = await db.first('SELECT seq, entity_type, entity_id, event_type, at FROM board_event ORDER BY seq DESC LIMIT 1')
     const pendingRow = await db.first("SELECT COUNT(*) AS n FROM board_notification WHERE status = 'pending'")
+    // Capacity reporting (owner-refined model): inventory (reported, never blocks progress),
+    // execution/velocity (active in_progress vs tenant entitlement), task-state table.
+    let capacity = null
+    const capacityProject = pilotProjectId ?? null
+    if (capacityProject) {
+      const inventoryLimit = Number(config.wip_open_board ?? 25)
+      let executionLimit = null
+      let executionSource = 'board_automation_config.wip_in_progress_per_project'
+      try {
+        const v = await db.first('SELECT max_agents FROM velocity_setting WHERE project_id = ?', [capacityProject])
+        if (v && Number.isFinite(Number(v.max_agents)) && Number(v.max_agents) > 0) {
+          executionLimit = Number(v.max_agents)
+          executionSource = 'velocity_setting.max_agents'
+        }
+      } catch { /* velocity_setting absent */ }
+      if (!executionLimit) {
+        const fallback = Number(config.wip_in_progress_per_project ?? 5)
+        executionLimit = Number.isFinite(fallback) && fallback > 0 ? fallback : 5
+      }
+      const openRow = await db.first("SELECT COUNT(*) AS n FROM task WHERE project_id = ? AND status IN ('assigned','in_progress','blocked','review')", [capacityProject])
+      const activeRow = await db.first("SELECT COUNT(*) AS n FROM task WHERE project_id = ? AND status = 'in_progress'", [capacityProject])
+      const open = Number(openRow?.n ?? 0)
+      const active = Number(activeRow?.n ?? 0)
+      capacity = {
+        projectId: capacityProject,
+        inventory: { open, limit: Number.isFinite(inventoryLimit) ? inventoryLimit : 25, over: Number.isFinite(inventoryLimit) && open > inventoryLimit, blocksProgress: false },
+        execution: { active, limit: executionLimit, available: Math.max(0, executionLimit - active), source: executionSource },
+        taskStates: {
+          assigned: { open: true, exec: false },
+          in_progress: { open: true, exec: true },
+          review: { open: true, exec: 'if_actively_executing' },
+          blocked: { open: true, exec: false },
+          awaiting_owner: { open: true, exec: false },
+          completed: { open: false, exec: false },
+        },
+      }
+    }
     return {
       status: enabled ? 'enabled' : 'disabled',
       enabled,
@@ -485,6 +549,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       autoDispatchPlanningSince,
       sampleIntervalSeconds,
       config,
+      capacity,
       lastEventSeq: lastEventRow ? Number(lastEventRow.seq) : null,
       lastEvent: lastEventRow
         ? { seq: Number(lastEventRow.seq), entityType: lastEventRow.entity_type, entityId: lastEventRow.entity_id, eventType: lastEventRow.event_type, at: lastEventRow.at }
@@ -1599,6 +1664,14 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
        VALUES (?,?,?,NULL,?,?,?,?,?,NULL,'[]',?,'[]',NULL,NULL,?,'assigned','[]',1,?,?,NULL,NULL,?,NULL,?,?)`,
       [rowId, projectId, goal.id, stageId, body.title.trim(), typeof body.brief === 'string' ? body.brief.trim() : '', role, roleId, body.goalText.trim(), ownerSession, nowIso, nowIso, dueAt, JSON.stringify(acceptance), JSON.stringify(knowledgeRefs ?? [])],
     )
+    if (id) {
+      const taken = await db.first('SELECT id FROM task WHERE id = ?', [id])
+      if (taken) return fail(409, 'task_exists', { taskId: id })
+    }
+    // Admission control: new work enters only below the open-inventory limit. Existing
+    // work keeps advancing regardless of inventory (capacity model).
+    const admission = await admissionGate(db, projectId)
+    if (admission) return admission
     let taskId = id ?? await nextId(db, 'task', 'T')
     if (!id) {
       // Collision-safe auto id: recompute after a concurrent insert, retry on constraint.
@@ -1609,8 +1682,6 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       }
       if (!inserted) return fail(409, 'task_id_conflict', { projectId })
     } else {
-      const taken = await db.first('SELECT id FROM task WHERE id = ?', [taskId])
-      if (taken) return fail(409, 'task_exists', { taskId })
       await insertTaskRow(taskId)
     }
     const row = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
@@ -2119,6 +2190,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
         autoDispatchSince: automation.autoDispatchSince,
         autoDispatchPlanningSince: automation.autoDispatchPlanningSince,
         sampleIntervalSeconds: automation.sampleIntervalSeconds,
+        capacity: automation.capacity ?? null,
       },
     })
   }
@@ -2915,6 +2987,10 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     if (pilotError) return pilotError
     const focusRow = await db.first('SELECT project_id FROM project_focus WHERE project_id = ?', [projectId])
     if (!focusRow) return fail(409, 'focus_required', { projectId, hint: 'POST /api/pm/focus before creating pilot tasks' })
+    // Admission control: new work enters only below the open-inventory limit (idempotent
+    // replays above already returned the existing record).
+    const admission = await admissionGate(db, projectId)
+    if (admission) return admission
 
     const runbookId = (typeof body.runbookId === 'string' && body.runbookId.trim()) || DEFAULT_INTAKE_RUNBOOK_ID
     const runbook = await db.first('SELECT * FROM runbooks WHERE id = ?', [runbookId])

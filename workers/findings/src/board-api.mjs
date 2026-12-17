@@ -149,6 +149,22 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
     return out
   }
 
+  /**
+   * Execution (velocity) capacity for a project: the tenant/velocity entitlement in
+   * velocity_setting.max_agents when present, else the board config
+   * wip_in_progress_per_project fallback. Independent of open inventory.
+   */
+  async function executionCapacity(db, projectId) {
+    try {
+      const row = await db.first('SELECT max_agents FROM velocity_setting WHERE project_id = ?', [projectId])
+      if (row && Number.isFinite(Number(row.max_agents)) && Number(row.max_agents) > 0) {
+        return { limit: Number(row.max_agents), source: 'velocity_setting.max_agents' }
+      }
+    } catch { /* velocity_setting absent in legacy DBs */ }
+    const fallback = Number(await readConfig(db, 'wip_in_progress_per_project', 5))
+    return { limit: Number.isFinite(fallback) && fallback > 0 ? fallback : 5, source: 'board_automation_config.wip_in_progress_per_project' }
+  }
+
   async function handleCommand(db, body, nowIso) {
     if (!isNonEmptyString(body?.idempotencyKey) || !isNonEmptyString(body?.taskId)
       || !isNonEmptyString(body?.toStatus) || !Number.isInteger(body?.expectedRevision)) {
@@ -218,45 +234,46 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
       }
     }
 
-    const inProgressLimit = Number(await readConfig(db, 'wip_in_progress_per_project', 5))
-    const openLimit = Number(await readConfig(db, 'wip_open_board', 25))
+    // Capacity model (owner refinement 2026-12-17T21:08Z; rf_58500239f9924362bcf0be4b):
+    // three independent controls. Open inventory (outstanding work) is reported, never
+    // blocks already-admitted work from progressing. Velocity (tenant entitlement
+    // velocity_setting.max_agents, else config fallback) limits concurrent execution.
+    // Admission control gates NEW work (pm-api task creation/intake), not transitions.
+    const capacity = await executionCapacity(db, task.project_id)
+    const executionLimit = capacity.limit
 
-    // Atomic update: CAS revision + from-status + WIP predicates evaluated in one statement.
-    // For the pilot project the row also carries 0033 timeline columns; started_at is set
-    // on the first move to in_progress. Legacy projects keep the original statement.
+    // Atomic update: CAS revision + from-status + execution-capacity predicate evaluated
+    // in one statement (simultaneous claims cannot exceed capacity). Execution capacity
+    // counts actively executing tasks only (`in_progress`): blocked and awaiting-owner
+    // (`review`) tasks release execution capacity. For the pilot project the row also
+    // carries 0033 timeline columns; started_at is set on the first move to in_progress.
     const setStartedAt = structuredPilot ? ",\n          started_at = CASE WHEN ? = 'in_progress' THEN COALESCE(started_at, ?) ELSE started_at END" : ''
     const sql = `UPDATE task
       SET status = ?, revision = revision + 1, updated_at = ?,
           submitted_at = CASE WHEN ? = 'review' THEN COALESCE(submitted_at, ?) ELSE submitted_at END,
           done_at = CASE WHEN ? = 'done' THEN COALESCE(done_at, ?) ELSE done_at END${setStartedAt}
       WHERE id = ? AND revision = ? AND status = ?
-        AND ( ? <> 'in_progress' OR (SELECT COUNT(*) FROM task t2 WHERE t2.project_id = ? AND t2.status = 'in_progress' AND t2.id <> ?) < ? )
-        AND ( ? <> 'in_progress' OR (SELECT COUNT(*) FROM task t2 WHERE t2.project_id = ? AND t2.status IN ('assigned','in_progress','blocked','review') AND t2.id <> ?) < ? )`
+        AND ( ? <> 'in_progress' OR (SELECT COUNT(*) FROM task t2 WHERE t2.project_id = ? AND t2.status = 'in_progress' AND t2.id <> ?) < ? )`
     const params = [
       body.toStatus, nowIso, body.toStatus, nowIso, body.toStatus, nowIso,
       ...(structuredPilot ? [body.toStatus, nowIso] : []),
       task.id, body.expectedRevision, task.status,
-      body.toStatus, task.project_id, task.id, inProgressLimit,
-      body.toStatus, task.project_id, task.id, openLimit,
+      body.toStatus, task.project_id, task.id, executionLimit,
     ]
     const updated = await db.run(sql, params)
     // D1's meta.changes counts rows changed by triggers too (task status events insert
     // two board_event rows), so a successful transition reports 3, not 1. A failed
     // predicate changes nothing and reports 0. Treat any positive change count as the
-    // row update succeeding; the CAS and WIP predicates are in the UPDATE itself.
+    // row update succeeding; the CAS and execution-capacity predicates are in the UPDATE.
     if (updated.changes < 1) {
       const current = await db.first('SELECT status, revision FROM task WHERE id = ?', [task.id])
       if (!current || current.revision !== body.expectedRevision || current.status !== task.status) {
         return json(409, { ok: false, error: 'cas_conflict', current })
       }
       if (body.toStatus === 'in_progress') {
-        const inProgress = await db.first("SELECT COUNT(*) AS n FROM task WHERE project_id = ? AND status = 'in_progress' AND id <> ?", [task.project_id, task.id])
-        if (Number(inProgress.n) >= inProgressLimit) {
-          return json(409, { ok: false, error: 'wip_denied', scope: 'in_progress', current: Number(inProgress.n), limit: inProgressLimit })
-        }
-        const open = await db.first("SELECT COUNT(*) AS n FROM task WHERE project_id = ? AND status IN ('assigned','in_progress','blocked','review') AND id <> ?", [task.project_id, task.id])
-        if (Number(open.n) >= openLimit) {
-          return json(409, { ok: false, error: 'wip_denied', scope: 'open', current: Number(open.n), limit: openLimit })
+        const active = await db.first("SELECT COUNT(*) AS n FROM task WHERE project_id = ? AND status = 'in_progress' AND id <> ?", [task.project_id, task.id])
+        if (Number(active.n) >= executionLimit) {
+          return json(409, { ok: false, error: 'wip_denied', scope: 'in_progress', control: 'velocity', current: Number(active.n), limit: executionLimit, source: capacity.source })
         }
       }
       return json(409, { ok: false, error: 'update_refused' })

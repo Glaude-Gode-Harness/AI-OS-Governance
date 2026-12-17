@@ -53,6 +53,77 @@ export async function planSubjectDigest(row) {
   return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('')
 }
 
+// Generic artifact digest (same canonical row payload as planSubjectDigest). Used for
+// implementation-result parents and verified implementation-review parents.
+export async function artifactSubjectDigest(row) {
+  return planSubjectDigest(row)
+}
+
+async function sha256HexOf(text) {
+  const bytes = new TextEncoder().encode(text)
+  const hash = await crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+// Three review types (owner workflow improvement 2026-12-17T21:05Z,
+// rf_d45c1f1534b3497faeaa379f): a verdict binds to what was actually reviewed.
+//   planning        parent = plan artifact; subject = plan digest
+//   implementation  parent = implementation result artifact; subject = result digest + reviewed commit digests
+//   release         parent = approved implementation review; subject = verified implementation digest + deployment manifest digest
+export const REVIEW_TYPES = Object.freeze(['planning', 'implementation', 'release'])
+
+function asStructured(value) {
+  if (typeof value === 'string') {
+    try { const parsed = JSON.parse(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {} } catch { return {} }
+  }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+}
+
+function reviewTypeOf(structured) {
+  const s = asStructured(structured)
+  const raw = s.reviewType
+  if (raw === undefined || raw === null || raw === '') return 'planning'
+  return raw
+}
+
+function normalizeCommitList(value) {
+  if (!Array.isArray(value) || value.length === 0) return null
+  const out = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+    const commit = typeof entry.commit === 'string' ? entry.commit.trim().toLowerCase() : ''
+    if (!/^[0-9a-f]{7,64}$/.test(commit)) return null
+    const repo = typeof entry.repo === 'string' && entry.repo.trim() ? entry.repo.trim() : null
+    out.push({ repo, commit })
+  }
+  return out.sort((a, b) => `${a.repo ?? ''}:${a.commit}`.localeCompare(`${b.repo ?? ''}:${b.commit}`))
+}
+
+/**
+ * Deterministic subject digest bound by a review, by review type. Returns null when
+ * the type-specific subject fields are missing/invalid (validateReviewArtifact then
+ * reports the exact error). The expected digest is recomputed from the stored parent
+ * row, so a reviewer cannot invent a 64-hex string that matches nothing.
+ */
+export async function reviewSubjectDigest(parent, structured = {}) {
+  if (!parent) return null
+  const s = asStructured(structured)
+  const type = reviewTypeOf(s)
+  const artifactDigest = await artifactSubjectDigest(parent)
+  if (type === 'planning') return artifactDigest
+  if (type === 'implementation') {
+    const commits = normalizeCommitList(s?.implementation?.commits)
+    if (!commits) return null
+    return sha256HexOf(JSON.stringify(['race-team-review@1', 'implementation', artifactDigest, commits]))
+  }
+  if (type === 'release') {
+    const manifest = s?.deployment?.manifestSha256
+    if (typeof manifest !== 'string' || !/^[a-f0-9]{64}$/.test(manifest)) return null
+    return sha256HexOf(JSON.stringify(['race-team-review@1', 'release', artifactDigest, manifest]))
+  }
+  return null
+}
+
 export async function createAssignment(env, input = {}) {
   if (!ROLES.includes(input.role)) return { ok: false, status: 400, errors: ['role must be researcher|planner|reviewer'] }
   if (typeof input.title !== 'string' || !input.title.trim()) return { ok: false, status: 400, errors: ['title required'] }
@@ -144,10 +215,12 @@ export async function submitArtifact(env, input = {}) {
   if (input.parentId) {
     parent = await first(env, 'SELECT * FROM planning_artifacts WHERE id=?', input.parentId)
     if (!parent) return { ok: false, status: 400, errors: ['parentId not found'] }
-    if (input.kind === 'review' && parent.kind !== 'plan') return { ok: false, status: 400, errors: ['review must reference a plan parent'] }
   }
-  if (input.kind === 'review' && !parent) return { ok: false, status: 400, errors: ['review requires parentId (plan)'] }
-  const expectedDigest = input.kind === 'review' && parent ? await planSubjectDigest(parent) : null
+  const reviewType = input.kind === 'review' ? reviewTypeOf(input.structured) : null
+  if (input.kind === 'review' && !REVIEW_TYPES.includes(reviewType)) return { ok: false, status: 400, errors: ['review.structured.reviewType must be planning|implementation|release'] }
+  if (input.kind === 'review' && !parent) return { ok: false, status: 400, errors: [reviewType === 'planning' ? 'review requires parentId (plan)' : `review requires parentId (${reviewType} review)`] }
+  // Parent kind and type-specific fields are validated in validateReviewArtifact.
+  const expectedDigest = input.kind === 'review' && parent ? await reviewSubjectDigest(parent, input.structured) : null
   const review = validateReviewArtifact(input, parent, expectedDigest)
   if (!review.ok) return { ok: false, status: 400, errors: review.errors }
   if (input.kind === 'lead_log') {
@@ -168,23 +241,62 @@ export async function submitArtifact(env, input = {}) {
 }
 
 // A verdict in prose is void; a decision without a subject digest is void, and
-// the reviewer must not be the plan's author. Review artifacts carry a sha256
-// subjectDigest bound to the plan they judge; the authorSession must differ from
-// the plan artifact's author_session.
+// the reviewer must not be the author of what they review. Review artifacts carry a
+// sha256 subjectDigest bound to their review subject (three review types):
+//   planning       — parent must be a plan artifact; subject = the plan digest.
+//   implementation — parent must be an implementation result artifact (kind
+//                    research|lead_log); structured.implementation.commits is a
+//                    non-empty list of {repo?, commit} (7–64 hex) and the subject
+//                    digest covers the result artifact digest + the commit digests.
+//   release        — parent must be an approved implementation review artifact
+//                    (kind review, reviewType implementation, verdict approve);
+//                    structured.deployment.manifestSha256 (64 hex) is required and
+//                    the subject digest covers the verified implementation digest +
+//                    the deployment manifest digest.
+// Omitted reviewType defaults to planning (backward compatible with plan reviews).
 export function validateReviewArtifact(input = {}, parent = null, expectedDigest = null) {
   if (input.kind !== 'review') return { ok: true, errors: [] }
   const errors = []
-  if (!parent || parent.kind !== 'plan') errors.push('review must reference a plan parent')
+  const structured = asStructured(input.structured)
+  const reviewType = reviewTypeOf(structured)
+  if (!REVIEW_TYPES.includes(reviewType)) {
+    errors.push('review.structured.reviewType must be planning|implementation|release')
+    return { ok: false, errors }
+  }
+  if (!parent) {
+    errors.push(reviewType === 'planning' ? 'review must reference a plan parent' : `review requires parentId (${reviewType} review)`)
+  }
+  if (parent) {
+    if (reviewType === 'planning' && parent.kind !== 'plan') errors.push('review must reference a plan parent')
+    if (reviewType === 'implementation' && !['research', 'lead_log'].includes(parent.kind)) errors.push('implementation review must reference an implementation result artifact (research|lead_log)')
+    if (reviewType === 'release') {
+      const parentStructured = asStructured(parent.structured)
+      if (parent.kind !== 'review') errors.push('release review must reference a verified implementation review artifact')
+      else if (reviewTypeOf(parentStructured) !== 'implementation') errors.push('release review must reference an implementation review artifact')
+      else if (parentStructured.verdict !== 'approve') errors.push('release review requires an approved implementation review')
+    }
+  }
+  if (reviewType === 'implementation' && !normalizeCommitList(structured?.implementation?.commits)) {
+    errors.push('implementation review requires structured.implementation.commits (non-empty array of {repo?, commit: 7-64 hex})')
+  }
+  if (reviewType === 'release') {
+    const manifest = structured?.deployment?.manifestSha256
+    if (typeof manifest !== 'string' || !/^[a-f0-9]{64}$/.test(manifest)) errors.push('release review requires structured.deployment.manifestSha256 (64 hex)')
+  }
   const author = typeof input.authorSession === 'string' ? input.authorSession.trim() : ''
   if (!author) errors.push('review requires authorSession')
-  const planAuthor = parent ? (parent.author_session ?? parent.authorSession ?? '') : ''
-  if (author && planAuthor && author === planAuthor) errors.push('reviewer must not be the plan author')
-  const structured = input.structured
+  const parentAuthor = parent ? (parent.author_session ?? parent.authorSession ?? '') : ''
+  if (author && parentAuthor && author === parentAuthor) {
+    errors.push(reviewType === 'planning' ? 'reviewer must not be the plan author' : 'reviewer must not be the reviewed artifact author')
+  }
   const digest = structured && typeof structured.subjectDigest === 'string' ? structured.subjectDigest.trim() : ''
   if (!digest) errors.push('review requires structured.subjectDigest')
   else if (!/^[a-f0-9]{64}$/.test(digest)) errors.push('review.structured.subjectDigest must be a 64-character sha256 hex digest')
-  else if (expectedDigest && digest !== expectedDigest) errors.push('review.structured.subjectDigest does not match the plan digest')
-  else if (parent && !expectedDigest) errors.push('plan digest unavailable for the review subject')
+  else if (expectedDigest && digest !== expectedDigest) {
+    errors.push(reviewType === 'planning' ? 'review.structured.subjectDigest does not match the plan digest'
+      : reviewType === 'implementation' ? 'review.structured.subjectDigest does not match the implementation subject digest'
+        : 'review.structured.subjectDigest does not match the release subject digest')
+  } else if (parent && !expectedDigest) errors.push('review subject digest unavailable')
   return { ok: errors.length === 0, errors }
 }
 
@@ -226,7 +338,7 @@ export const PLANNING_TOOLS = [
   { name: 'planning_assignment_get', description: 'Read one assignment (brief, inputs, dependencies, status).', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
   { name: 'planning_assignment_claim', description: 'Claim an assignment for a session; refuses if a dependency is not complete.', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, sessionId: { type: 'string' } } } },
   { name: 'planning_assignment_complete', description: 'Mark an assignment complete with an optional note.', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, sessionId: { type: 'string' }, note: { type: 'string' } } } },
-  { name: 'planning_artifact_submit', description: 'Submit a handoff_review, research, plan, review or lead_log artifact (structured JSON + markdown). review requires a plan parent; handoff_review requires understood/ambiguities/missingResources/questions/ready.', inputSchema: { type: 'object', required: ['kind', 'assignmentId', 'title', 'bodyMd'], properties: { kind: { type: 'string', enum: KINDS }, assignmentId: { type: 'string' }, parentId: { type: 'string' }, authorSession: { type: 'string' }, title: { type: 'string' }, bodyMd: { type: 'string' }, structured: { type: 'object' }, status: { type: 'string', enum: ARTIFACT_STATUS } } } },
+  { name: 'planning_artifact_submit', description: 'Submit a handoff_review, research, plan, review or lead_log artifact (structured JSON + markdown). review has three types via structured.reviewType (default planning): planning = parent is a plan artifact, subjectDigest = plan digest; implementation = parent is an implementation result artifact (research|lead_log) with structured.implementation.commits [{repo?,commit}], subjectDigest = result digest + commit digests; release = parent is an approved implementation review with structured.deployment.manifestSha256, subjectDigest = verified implementation digest + manifest digest. Reviewer must not be the reviewed artifact author; omitted reviewType defaults to planning. handoff_review requires understood/ambiguities/missingResources/questions/ready.', inputSchema: { type: 'object', required: ['kind', 'assignmentId', 'title', 'bodyMd'], properties: { kind: { type: 'string', enum: KINDS }, assignmentId: { type: 'string' }, parentId: { type: 'string' }, authorSession: { type: 'string' }, title: { type: 'string' }, bodyMd: { type: 'string' }, structured: { type: 'object' }, status: { type: 'string', enum: ARTIFACT_STATUS } } } },
   { name: 'planning_artifact_list', description: 'Read artifacts by assignment, kind, parent or author.', inputSchema: { type: 'object', properties: { assignmentId: { type: 'string' }, kind: { type: 'string', enum: KINDS }, parentId: { type: 'string' }, authorSession: { type: 'string' } } } },
   { name: 'planning_artifact_get', description: 'Read one artifact with structured data and markdown body.', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
   { name: 'planning_assignment_update', description: 'Host-only: correct an assignment title, brief, inputs, owner, status or dependencies after Lap 0 feedback.', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, title: { type: 'string' }, brief: { type: 'string' }, inputs: { type: 'array', items: { type: 'string' } }, ownerSession: { type: 'string' }, status: { type: 'string', enum: ASSIGNMENT_STATUS }, dependsOn: { type: 'array', items: { type: 'string' } } } } },

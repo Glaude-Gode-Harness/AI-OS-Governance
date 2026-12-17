@@ -890,6 +890,55 @@ test('task-activity: latest real activity across task row, status notes (artifac
 })
 
 // ---------------------------------------------------------------------------
+// capacity model: open inventory (reported), velocity (execution), admission control
+// ---------------------------------------------------------------------------
+test('capacity model: admission gates new work only; existing work advances above the inventory limit; velocity entitlement caps execution; capacity reported', async () => {
+  const { env, db } = makeEnv()
+  // Board automation is enabled + pilot by 0029. Set a small inventory admission limit and
+  // a velocity entitlement of 1 concurrent executing agent.
+  db.prepare("UPDATE board_automation_config SET value_json='2' WHERE key='wip_open_board'").run()
+  db.prepare("UPDATE velocity_setting SET max_agents=1, target_average_agents=1, revision=revision+1 WHERE project_id='proj-race-team'").run()
+  const a = expectOk(await intake(env, { idempotencyKey: 'cap-a', title: 'Cap A' }), 201)
+  const b = expectOk(await intake(env, { idempotencyKey: 'cap-b', title: 'Cap B' }), 201)
+
+  // Open inventory = 2 = admission limit -> NEW work is refused; existing work is untouched.
+  const denied = expectError(await intake(env, { idempotencyKey: 'cap-c', title: 'Cap C' }), 409, 'wip_denied')
+  assert.equal(denied.scope, 'admission')
+  assert.equal(denied.control, 'inventory')
+  assert.equal(denied.open, 2)
+  assert.equal(denied.limit, 2)
+  // Idempotent replay of an admitted request still returns the existing record (not gated as new work).
+  const replay = expectOk(await intake(env, { idempotencyKey: 'cap-a', title: 'Cap A' }))
+  assert.equal(replay.created, false)
+
+  // (1) existing assignment advances above the inventory limit.
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: a.task.id, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'cap-a-start' }))
+  // Velocity entitlement 1 -> second start refused (execution capacity, not inventory).
+  const capped = expectError(await post(env, '/api/pm/chat-update', { taskId: b.task.id, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'cap-b-start' }), 409, 'wip_denied')
+  assert.equal(capped.scope, 'in_progress')
+  assert.equal(capped.control, 'velocity')
+  assert.equal(capped.limit, 1)
+  assert.equal(capped.source, 'velocity_setting.max_agents')
+
+  // (2) awaiting-owner (review) releases execution capacity -> b can start.
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: a.task.id, toStatus: 'review', expectedRevision: 2, idempotencyKey: 'cap-a-review' }))
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: b.task.id, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'cap-b-start2' }))
+
+  // Capacity reporting: inventory over its limit never blocks progress; execution is velocity-capped.
+  const agents = expectOk(await get(env, '/api/pm/agents?projectId=proj-race-team'))
+  assert.equal(agents.automation.capacity.inventory.open, 2)
+  assert.equal(agents.automation.capacity.inventory.limit, 2)
+  assert.equal(agents.automation.capacity.inventory.over, false)
+  assert.equal(agents.automation.capacity.inventory.blocksProgress, false)
+  assert.equal(agents.automation.capacity.execution.limit, 1)
+  assert.equal(agents.automation.capacity.execution.active, 1)
+  assert.equal(agents.automation.capacity.execution.available, 0)
+  assert.equal(agents.automation.capacity.execution.source, 'velocity_setting.max_agents')
+  assert.deepEqual(agents.automation.capacity.taskStates.blocked, { open: true, exec: false })
+  assert.deepEqual(agents.automation.capacity.taskStates.in_progress, { open: true, exec: true })
+})
+
+// ---------------------------------------------------------------------------
 // chat-update: idempotency, CAS, invalid transition
 // ---------------------------------------------------------------------------
 test('chat-update idempotency + CAS: replay does not duplicate transition/artifact/evidence; stale revision -> cas_conflict; invalid transition', async () => {

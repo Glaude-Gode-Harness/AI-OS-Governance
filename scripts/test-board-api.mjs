@@ -172,23 +172,67 @@ test('WIP: 5 in_progress per project and 25 open per pilot board enforced atomic
   assert.equal(sixth.data.scope, 'in_progress')
   assert.equal(db.prepare("SELECT status FROM task WHERE id='w6'").get().status, 'assigned')
 
-  // Open limit: a fresh DB with exactly 25 open tasks allows a claim, 26 refuses.
+  // OPEN INVENTORY is reported only and never blocks already-admitted work: a fresh DB
+  // with open inventory far above the inventory limit still advances an assignment.
   const db2 = makeDb()
   const now2 = { now: '2026-12-16T01:00:00.000Z' }
   const h2 = harness(db2, now2)
   await enable(h2)
   const ins2 = db2.prepare("INSERT INTO task (id, project_id, title, status, revision, created_at, updated_at) VALUES (?, 'p1', ?, 'assigned', 1, 't', 't')")
-  // db2 has 3 open tasks in p1 (t1,t2,t-gate) => add 22 => 25 open in p1.
-  for (let i = 1; i <= 22; i += 1) ins2.run(`o${i}`, `open ${i}`)
+  for (let i = 1; i <= 30; i += 1) ins2.run(`o${i}`, `open ${i}`)
+  db2.prepare("UPDATE board_automation_config SET value_json='5' WHERE key='wip_open_board'").run()
   const openCount = db2.prepare("SELECT COUNT(*) AS n FROM task WHERE project_id='p1' AND status IN ('assigned','in_progress','blocked','review')").get().n
-  assert.equal(openCount, 25)
-  const allowed = await transition(h2)
+  assert.ok(openCount > 5, 'open inventory exceeds the inventory limit')
+  const allowed = await transition(h2, { taskId: 't1', toStatus: 'in_progress', expectedRevision: 1 })
   assert.equal(allowed.status, 200, JSON.stringify(allowed.data))
-  ins2.run('o23', 'open 23')
-  const refused = await transition(h2, { taskId: 't2', expectedRevision: 1 })
-  assert.equal(refused.status, 409)
-  assert.equal(refused.data.error, 'wip_denied')
-  assert.equal(refused.data.scope, 'open')
+})
+
+test('capacity model (rf_58500239f9924362bcf0be4b): velocity entitlement caps execution; review/blocked release capacity; blocked restore respects velocity; simultaneous starts are atomic', async () => {
+  const db = makeDb()
+  db.exec('CREATE TABLE velocity_setting (project_id TEXT PRIMARY KEY, max_agents INTEGER NOT NULL)')
+  db.prepare("INSERT INTO velocity_setting (project_id, max_agents) VALUES ('p1', 2)").run()
+  const now = { now: '2026-12-16T01:00:00.000Z' }
+  const { call } = harness(db, now)
+  await enable({ call })
+  const ins = db.prepare("INSERT INTO task (id, project_id, title, status, revision, created_at, updated_at) VALUES (?, 'p1', ?, ?, 1, 't', 't')")
+  for (let i = 1; i <= 28; i += 1) ins.run(`o${i}`, `open ${i}`, 'assigned')
+  ins.run('b1', 'parked', 'blocked')
+  db.prepare("UPDATE board_automation_config SET value_json='5' WHERE key='wip_open_board'").run()
+  // (1) existing assignments advance although open inventory is far above the inventory limit.
+  const t1 = await transition({ call }, { taskId: 't1', toStatus: 'in_progress', expectedRevision: 1 })
+  assert.equal(t1.status, 200, JSON.stringify(t1.data))
+  const t2 = await transition({ call }, { taskId: 't2', toStatus: 'in_progress', expectedRevision: 1 })
+  assert.equal(t2.status, 200, JSON.stringify(t2.data))
+  // velocity entitlement (max_agents 2) reached: a third start is refused with velocity details.
+  const capped = await transition({ call }, { taskId: 'o1', toStatus: 'in_progress', expectedRevision: 1 })
+  assert.equal(capped.status, 409)
+  assert.equal(capped.data.error, 'wip_denied')
+  assert.equal(capped.data.scope, 'in_progress')
+  assert.equal(capped.data.control, 'velocity')
+  assert.equal(capped.data.limit, 2)
+  assert.equal(capped.data.source, 'velocity_setting.max_agents')
+  // (2) awaiting-owner (review) releases execution capacity.
+  const review = await transition({ call }, { taskId: 't1', toStatus: 'review', expectedRevision: 2 })
+  assert.equal(review.status, 200, JSON.stringify(review.data))
+  const o1 = await transition({ call }, { taskId: 'o1', toStatus: 'in_progress', expectedRevision: 1 })
+  assert.equal(o1.status, 200, JSON.stringify(o1.data))
+  // (2/3) blocked releases execution capacity; restoring a blocked task respects available velocity.
+  const block = await transition({ call }, { taskId: 'o1', toStatus: 'blocked', expectedRevision: 2 })
+  assert.equal(block.status, 200, JSON.stringify(block.data))
+  const restore = await transition({ call }, { taskId: 'b1', toStatus: 'in_progress', expectedRevision: 1 })
+  assert.equal(restore.status, 200, JSON.stringify(restore.data))
+  const overAfterRestore = await transition({ call }, { taskId: 'o2', toStatus: 'in_progress', expectedRevision: 1 })
+  assert.equal(overAfterRestore.status, 409)
+  assert.equal(overAfterRestore.data.error, 'wip_denied')
+  // (5) simultaneous starts cannot exceed capacity: free one slot, then two concurrent starts.
+  const blockT2 = await transition({ call }, { taskId: 't2', toStatus: 'blocked', expectedRevision: 2 })
+  assert.equal(blockT2.status, 200, JSON.stringify(blockT2.data))
+  const [a, b] = await Promise.all([
+    transition({ call }, { taskId: 'o3', toStatus: 'in_progress', expectedRevision: 1 }),
+    transition({ call }, { taskId: 'o4', toStatus: 'in_progress', expectedRevision: 1 }),
+  ])
+  assert.deepEqual([a.status, b.status].sort((x, y) => x - y), [200, 409])
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM task WHERE project_id='p1' AND status='in_progress'").get().n, 2, 'never exceeds velocity capacity')
 })
 
 test('notifications: idempotent create, pending list, delivered receipt final, lease + cursor + events', async () => {
