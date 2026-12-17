@@ -128,7 +128,15 @@ export async function submitArtifact(env, input = {}) {
   if (typeof input.assignmentId !== 'string') return { ok: false, status: 400, errors: ['assignmentId required'] }
   const assignment = await getAssignment(env, input.assignmentId)
   if (!assignment) return { ok: false, status: 404, errors: ['assignment not found'] }
-  if (input.authorSession && assignment.ownerSession && input.authorSession !== assignment.ownerSession) return { ok: false, status: 403, errors: ['authorSession does not own this assignment'] }
+  // A chat-update lead_log records an EXPLICIT actor, which may differ from the assignment
+  // owner (owner-acceptance-attribution-20261217): the artifact author is the acting session
+  // and structured.actor must equal it. Every other artifact kind stays owner-bound.
+  const chatUpdateExplicitActor = input.kind === 'lead_log'
+    && input.structured && typeof input.structured === 'object'
+    && input.structured.chatUpdate === true
+    && typeof input.structured.actor === 'string'
+    && input.structured.actor === input.authorSession
+  if (input.authorSession && assignment.ownerSession && input.authorSession !== assignment.ownerSession && !chatUpdateExplicitActor) return { ok: false, status: 403, errors: ['authorSession does not own this assignment'] }
   if (typeof input.title !== 'string' || !input.title.trim()) return { ok: false, status: 400, errors: ['title required'] }
   if (typeof input.bodyMd !== 'string' || !input.bodyMd.trim()) return { ok: false, status: 400, errors: ['bodyMd required'] }
   if (input.structured !== undefined && (typeof input.structured !== 'object' || Array.isArray(input.structured))) return { ok: false, status: 400, errors: ['structured must be an object'] }

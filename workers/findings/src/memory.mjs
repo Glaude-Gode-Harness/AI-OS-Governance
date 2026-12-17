@@ -88,6 +88,50 @@ export async function getMemoryHealth(env, { scope = 'project', projectId = 'rac
   return { ok: true, status: 200, checks: healthRows(rows), checkedAt: rows[0]?.checked_at ?? null }
 }
 
+/**
+ * Active document projection for the AGENTS.md digest gate. Reads the explicit
+ * active head (document_projection_heads) and its immutable document revision
+ * (document_projection_documents). Returns projection:null when no projection has
+ * been activated yet — the caller then falls back to the D1 memory_settings prompt.
+ * Read-only; bearer-authenticated like the other /api/memory reads.
+ */
+export async function getMemoryProjection(env, { targetPath = 'AGENTS.md', documentId = null } = {}) {
+  const conditions = []
+  const params = []
+  if (documentId) { conditions.push('d.document_id = ?'); params.push(documentId) }
+  if (targetPath) { conditions.push('d.target_path = ?'); params.push(targetPath) }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+  const row = await first(env,
+    `SELECT d.document_id, d.version, d.revision, d.target_path, d.format, d.source_type, d.content_sha256, d.content,
+            d.status, d.source_refs_json, d.updated_at, h.updated_at AS activated_at
+       FROM document_projection_heads h
+       JOIN document_projection_documents d
+         ON d.document_id = h.document_id AND d.version = h.active_version AND d.revision = h.active_revision
+       ${where}
+      ORDER BY h.updated_at DESC, d.document_id LIMIT 1`, ...params)
+  if (!row) return { status: 200, body: { ok: true, projection: null } }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      projection: {
+        documentId: row.document_id,
+        version: row.version,
+        revision: Number(row.revision),
+        targetPath: row.target_path,
+        format: row.format,
+        sourceType: row.source_type,
+        contentSha256: row.content_sha256,
+        content: row.content,
+        status: row.status,
+        sourceRefs: parse(row.source_refs_json, []),
+        updatedAt: row.updated_at,
+        activatedAt: row.activated_at,
+      },
+    },
+  }
+}
+
 
 async function createMemoryRequest(env, input = {}, actor = 'host') {
   if (typeof input.request !== 'string' || !input.request.trim()) return { ok: false, status: 400, errors: ['request required'] }
@@ -264,6 +308,12 @@ export async function handleMemoryApi(request, env, url, { hostAuthorized = fals
   if (path === '/api/memory/health' && request.method === 'GET') {
     const result = await getMemoryHealth(env, { scope: url.searchParams.get('scope') ?? 'project', projectId: url.searchParams.get('projectId') ?? 'race-team' })
     return { status: result.status, body: result }
+  }
+  if (path === '/api/memory/projection' && request.method === 'GET') {
+    return getMemoryProjection(env, {
+      targetPath: url.searchParams.get('targetPath') ?? 'AGENTS.md',
+      documentId: url.searchParams.get('documentId') || null,
+    })
   }
   if (path === '/api/memory/health' && request.method === 'POST') {
     if (!hostAuthorized) return { status: 403, body: { error: 'Host-only' } }

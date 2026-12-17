@@ -176,6 +176,31 @@ function sha256(text) {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
+/** Acceptance-subject digest recomputed from D1 rows (same rule as pm-api acceptanceSubjectDigest). */
+function acceptanceDigestFor(db, taskId) {
+  const ev = db.prepare("SELECT id, kind, path, digest FROM evidence WHERE task_id=? ORDER BY CASE WHEN kind='chat-result' THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT 1").get(taskId)
+  assert.ok(ev, `evidence required for acceptance subject (${taskId})`)
+  return sha256(JSON.stringify(['race-team-acceptance@1', taskId, ev.id, ev.kind, ev.path ?? null, ev.digest]))
+}
+
+/**
+ * Record a task-scope approval request bound to the task's acceptance-subject digest,
+ * then record the owner decision through the owner-only path. Returns the bound ref.
+ */
+async function ownerAcceptTask(env, db, taskId, { decisionId, requestId, approvalId, subjectDigest } = {}) {
+  const digest = subjectDigest ?? acceptanceDigestFor(db, taskId)
+  const reqId = requestId ?? `req-${taskId}`
+  const apprId = approvalId ?? `ar-${taskId}`
+  const decId = decisionId ?? `dec-${taskId}`
+  expectOk(await post(env, '/api/board/approval-request', {
+    id: apprId, requestId: reqId, taskId, scope: 'task', subjectDigest: digest, requestedBy: 'lead', requiredOutcome: 'approve',
+  }), 201)
+  expectOk(await post(env, '/api/board/approval-decision', {
+    approvalRequestId: apprId, decisionId: decId, outcome: 'approve', rationale: 'Owner accepts the task result.',
+  }, { headers: OWNER }), 200)
+  return { decisionId: decId, subjectDigest: digest, approvalRequestId: apprId, requestId: reqId }
+}
+
 // ---------------------------------------------------------------------------
 // Intake: create goal + task + assignment
 // ---------------------------------------------------------------------------
@@ -587,11 +612,15 @@ test('chat-update: status transition and status/question notes on the intake ass
   expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, note: 'x', body_md: 'y' }), 400, 'validation_failed')
   expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: 's'.repeat(121), note: 'x' }), 400, 'validation_failed')
 
-  // Ownership: another session may not write notes/results on this assignment.
-  const mismatch = expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: 'session-other', note: 'hijack note' }), 403, 'assignment_owner_mismatch')
-  assert.equal(mismatch.assignmentId, assignmentId)
-  assert.equal(mismatch.ownerSession, SELF)
-  assert.equal(mismatch.sessionId, 'session-other')
+  // Explicit actor: a session distinct from the assignment owner may record a note; the
+  // acting session is recorded as the author and never substituted with the owner session
+  // (owner-acceptance-attribution-20261217).
+  const foreignNote = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: 'session-other', kind: 'status', note: 'Progress note recorded by the lead session.', idempotencyKey: 'note-other' }))
+  assert.equal(foreignNote.artifact.authorSession, 'session-other')
+  assert.equal(foreignNote.artifact.structured.actor, 'session-other')
+  assert.equal(foreignNote.artifact.structured.sessionId, 'session-other')
+  assert.notEqual(foreignNote.artifact.authorSession, SELF)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id=?').get(assignmentId).n, 3)
   // Explicit unknown assignmentId -> 404; assignment of another task -> 409 mismatch.
   expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, note: 'x', assignmentId: 'asg-missing' }), 404, 'assignment_not_found')
   const other = expectOk(await intake(env, { idempotencyKey: 'other-1', title: 'Other task' }), 201)
@@ -602,7 +631,7 @@ test('chat-update: status transition and status/question notes on the intake ass
   const ownerless = expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: 'session-any', note: 'Ownerless note', idempotencyKey: 'note-3' }))
   assert.equal(ownerless.artifact.authorSession, 'session-any')
   assert.equal(ownerless.artifact.title, 'Chat question update: Chat→board intake verification')
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id=?').get(assignmentId).n, 3)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id=?').get(assignmentId).n, 4)
 })
 
 // ---------------------------------------------------------------------------
@@ -681,30 +710,59 @@ test('chat-update result: lead_log artifact + chat-result evidence (sha256/path/
 // ---------------------------------------------------------------------------
 // chat-update: done gates (owner acceptance + evidence)
 // ---------------------------------------------------------------------------
-test('chat-update done: owner acceptance + evidence gates; result evidence added before transition; prior non-chat evidence also satisfies done', async () => {
+test('chat-update done: bound owner decision + evidence gates; result evidence added before transition; prior non-chat evidence also satisfies done', async () => {
   const { env, db } = makeEnv()
   const created = expectOk(await intake(env), 201)
   const taskId = created.task.id
   expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'd-start' }))
-  expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'review', expectedRevision: 2, idempotencyKey: 'd-review' }))
+  // Review result: artifact + chat-result evidence the owner accepts.
+  expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, kind: 'result', note: 'Ready to close', toStatus: 'review', expectedRevision: 2, idempotencyKey: 'd-review' }))
+  const artifactsReviewed = db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts').get().n
+  const evidenceReviewed = db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id=?').get(taskId).n
+  assert.equal(evidenceReviewed, 1)
 
   // done without ownerAccepted -> 403 before anything is written.
   const noOwner = expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, kind: 'result', note: 'Ready to close', toStatus: 'done', expectedRevision: 3, idempotencyKey: 'd-done-1' }), 403, 'owner_acceptance_required')
   assert.equal(noOwner.taskId, taskId)
   assert.equal(db.prepare('SELECT status, revision FROM task WHERE id=?').get(taskId).status, 'review')
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id=?').get(taskId).n, 0)
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts').get().n, 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts').get().n, artifactsReviewed)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id=?').get(taskId).n, evidenceReviewed)
 
-  // ownerAccepted true but no evidence -> 409 done_requires_evidence; task stays review.
-  const noEvidence = expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'done', ownerAccepted: true, expectedRevision: 3, idempotencyKey: 'd-done-2' }), 409, 'done_requires_evidence')
-  assert.equal(noEvidence.taskId, taskId)
+  // ownerAccepted true WITHOUT a bound ownerDecision -> typed refusal, nothing written.
+  expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'done', ownerAccepted: true, expectedRevision: 3, idempotencyKey: 'd-done-unbound' }), 403, 'owner_decision_required')
   assert.equal(db.prepare('SELECT status, revision FROM task WHERE id=?').get(taskId).status, 'review')
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id=?').get(taskId).n, 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts').get().n, artifactsReviewed)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id=?').get(taskId).n, evidenceReviewed)
 
-  // Result note + ownerAccepted -> artifact + chat-result evidence created BEFORE the done transition, then done.
+  // Unknown decision id -> typed refusal.
+  expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: 'dec-missing', subjectDigest: HEX }, expectedRevision: 3, idempotencyKey: 'd-done-unknown' }), 403, 'owner_decision_not_found')
+
+  // The owner decision must be bound to the acceptance subject recomputed from D1 rows.
+  const accepted = await ownerAcceptTask(env, db, taskId, { decisionId: 'dec-accept-1' })
+  // Supplied digest differs from the decision's subject digest -> refused.
+  expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: 'dec-accept-1', subjectDigest: 'b'.repeat(64) }, expectedRevision: 3, idempotencyKey: 'd-done-baddigest' }), 403, 'owner_decision_digest_mismatch')
+  // A decision approved for a subject other than this task's recomputed acceptance subject -> refused.
+  const wrongSubject = await ownerAcceptTask(env, db, taskId, { decisionId: 'dec-wrong-subject', requestId: 'req-wrong-subject', approvalId: 'ar-wrong-subject', subjectDigest: 'c'.repeat(64) })
+  expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: wrongSubject.decisionId, subjectDigest: wrongSubject.subjectDigest }, expectedRevision: 3, idempotencyKey: 'd-done-wrongsubject' }), 403, 'owner_decision_subject_mismatch')
+  // A non-approve decision for the right subject -> refused.
+  expectOk(await post(env, '/api/board/approval-request', { id: 'ar-return', requestId: 'req-return', taskId, scope: 'task', subjectDigest: accepted.subjectDigest, requestedBy: 'lead', requiredOutcome: 'return' }), 201)
+  expectOk(await post(env, '/api/board/approval-decision', { approvalRequestId: 'ar-return', decisionId: 'dec-return', outcome: 'return', rationale: 'Returned for rework.' }, { headers: OWNER }), 200)
+  expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: 'dec-return', subjectDigest: accepted.subjectDigest }, expectedRevision: 3, idempotencyKey: 'd-done-returned' }), 403, 'owner_decision_not_approved')
+  // A non-owner / non-human decision row (direct insert) -> refused even with a bound digest.
+  db.prepare(`INSERT INTO decision (id, task_id, outcome, subject_digest, decided_by, decided_by_kind, approval_ref, rationale, decided_at, created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).run('dec-agent', taskId, 'approve', accepted.subjectDigest, 'rt/owner', 'agent', accepted.requestId, 'agent decision', AT, AT)
+  expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: 'dec-agent', subjectDigest: accepted.subjectDigest }, expectedRevision: 3, idempotencyKey: 'd-done-agent' }), 403, 'owner_decision_not_owner')
+  // A decision belonging to another task -> refused.
+  const otherTask = expectOk(await intake(env, { idempotencyKey: 'd-other', title: 'Other acceptance target' }), 201)
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: otherTask.task.id, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'd-other-start' }))
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: otherTask.task.id, sessionId: SELF, kind: 'result', note: 'Other result', toStatus: 'review', expectedRevision: 2, idempotencyKey: 'd-other-review' }))
+  const otherAcceptance = await ownerAcceptTask(env, db, otherTask.task.id, { decisionId: 'dec-other', requestId: 'req-other', approvalId: 'ar-other' })
+  expectError(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: otherAcceptance.decisionId, subjectDigest: otherAcceptance.subjectDigest }, expectedRevision: 3, idempotencyKey: 'd-done-othertask' }), 403, 'owner_decision_task_mismatch')
+
+  // Result note + ownerAccepted + bound ownerDecision -> artifact + chat-result evidence created BEFORE the done transition, then done.
   const note = 'Owner accepted; verification result attached.'
   const done = expectOk(await post(env, '/api/pm/chat-update', {
-    taskId, sessionId: SELF, kind: 'result', note, toStatus: 'done', ownerAccepted: true, expectedRevision: 3, idempotencyKey: 'd-done-3',
+    taskId, sessionId: SELF, kind: 'result', note, toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: accepted.decisionId, subjectDigest: accepted.subjectDigest }, expectedRevision: 3, idempotencyKey: 'd-done-3',
   }))
   assert.equal(done.transitioned, true)
   assert.equal(done.fromStatus, 'review')
@@ -721,19 +779,21 @@ test('chat-update done: owner acceptance + evidence gates; result evidence added
   assert.ok(taskRow.done_at)
   const evidenceRow = db.prepare('SELECT * FROM evidence WHERE id=?').get(done.evidence.id)
   assert.ok(evidenceRow.created_at <= taskRow.done_at, 'chat-result evidence existed before the done transition')
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id=?').get(taskId).n, 1)
+  // Two chat-result evidence rows: the reviewed result the owner accepted + the closing result note.
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id=?').get(taskId).n, 2)
   // Done still means evidence-any, not validated (no gate approve + verified evidence).
   const detail = expectOk(await get(env, `/api/pm/task-detail?taskId=${taskId}`))
   assert.equal(detail.task.status, 'done')
   assert.equal(detail.task.validated, false)
-  assert.equal(detail.task.evidenceCount, 1)
+  assert.equal(detail.task.evidenceCount, 2)
 
   // A prior non-chat evidence row also satisfies done (no note required).
   const second = expectOk(await intake(env, { idempotencyKey: 'd2', title: 'Evidence-first task' }), 201)
   expectOk(await post(env, '/api/pm/chat-update', { taskId: second.task.id, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'd2-start' }))
   expectOk(await post(env, '/api/pm/chat-update', { taskId: second.task.id, toStatus: 'review', expectedRevision: 2, idempotencyKey: 'd2-review' }))
   expectOk(await post(env, '/api/pm/evidence', { taskId: second.task.id, kind: 'manual-evidence', digest: HEX, producedBy: 'session-checker' }), 201)
-  const doneWithPrior = expectOk(await post(env, '/api/pm/chat-update', { taskId: second.task.id, toStatus: 'done', ownerAccepted: true, expectedRevision: 3, idempotencyKey: 'd2-done' }))
+  const secondAcceptance = await ownerAcceptTask(env, db, second.task.id, { decisionId: 'dec-d2', requestId: 'req-d2', approvalId: 'ar-d2' })
+  const doneWithPrior = expectOk(await post(env, '/api/pm/chat-update', { taskId: second.task.id, toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: secondAcceptance.decisionId, subjectDigest: secondAcceptance.subjectDigest }, expectedRevision: 3, idempotencyKey: 'd2-done' }))
   assert.equal(doneWithPrior.task.status, 'done')
   assert.equal(doneWithPrior.artifact, null)
   assert.equal(doneWithPrior.evidence, null)
@@ -742,8 +802,10 @@ test('chat-update done: owner acceptance + evidence gates; result evidence added
   // Invalid done transition (in_progress -> done): result artifact/evidence are created first, then the board refuses.
   const third = expectOk(await intake(env, { idempotencyKey: 'd3', title: 'Wrong-state done' }), 201)
   expectOk(await post(env, '/api/pm/chat-update', { taskId: third.task.id, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'd3-start' }))
+  expectOk(await post(env, '/api/pm/evidence', { taskId: third.task.id, kind: 'manual-evidence', digest: HEX, producedBy: 'session-checker' }), 201)
+  const thirdAcceptance = await ownerAcceptTask(env, db, third.task.id, { decisionId: 'dec-d3', requestId: 'req-d3', approvalId: 'ar-d3' })
   const invalidDone = await post(env, '/api/pm/chat-update', {
-    taskId: third.task.id, sessionId: SELF, kind: 'result', note: 'Trying done from in_progress', toStatus: 'done', ownerAccepted: true, expectedRevision: 2, idempotencyKey: 'd3-done',
+    taskId: third.task.id, sessionId: SELF, kind: 'result', note: 'Trying done from in_progress', toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: thirdAcceptance.decisionId, subjectDigest: thirdAcceptance.subjectDigest }, expectedRevision: 2, idempotencyKey: 'd3-done',
   })
   expectError(invalidDone, 409, 'invalid_transition')
   assert.equal(invalidDone.data.from, 'in_progress')
@@ -751,6 +813,39 @@ test('chat-update done: owner acceptance + evidence gates; result evidence added
   assert.ok(invalidDone.data.artifact)
   assert.ok(invalidDone.data.evidence)
   assert.equal(db.prepare('SELECT status FROM task WHERE id=?').get(third.task.id).status, 'in_progress')
+})
+
+// ---------------------------------------------------------------------------
+// task-activity: latest real activity for the board idle rule
+// ---------------------------------------------------------------------------
+test('task-activity: latest real activity across task row, status notes (artifacts), evidence and board events', async () => {
+  const { env, db } = makeEnv()
+  const created = expectOk(await intake(env), 201)
+  const taskId = created.task.id
+
+  const base = expectOk(await get(env, `/api/pm/task-activity?taskId=${taskId}`))
+  assert.equal(base.taskId, taskId)
+  assert.equal(base.lastActivityAt, base.updatedAt)
+
+  expectOk(await post(env, '/api/pm/chat-update', { taskId, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 'ta-start' }))
+  // A status note does not rewrite task.updated_at, but it IS activity and must reset the idle clock.
+  expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, kind: 'status', note: 'Working on it', idempotencyKey: 'ta-note' }))
+  const updatedAt = db.prepare('SELECT updated_at FROM task WHERE id=?').get(taskId).updated_at
+  const afterNote = expectOk(await get(env, `/api/pm/task-activity?taskId=${taskId}`))
+  assert.equal(afterNote.updatedAt, updatedAt)
+  assert.ok(afterNote.lastArtifactAt)
+  assert.equal(afterNote.lastActivityAt, afterNote.lastArtifactAt)
+  assert.ok(afterNote.lastActivityAt > afterNote.updatedAt, 'status note is newer than the stale task row')
+  assert.equal(afterNote.lastActivitySource, 'artifact')
+
+  // Evidence is activity too (result note -> chat-result evidence).
+  expectOk(await post(env, '/api/pm/chat-update', { taskId, sessionId: SELF, kind: 'result', note: 'Result posted', idempotencyKey: 'ta-result' }))
+  const afterResult = expectOk(await get(env, `/api/pm/task-activity?taskId=${taskId}`))
+  assert.ok(afterResult.lastEvidenceAt)
+  assert.ok(Date.parse(afterResult.lastActivityAt) >= Date.parse(afterResult.lastEvidenceAt))
+
+  expectError(await get(env, '/api/pm/task-activity'), 400, 'validation_failed')
+  expectError(await get(env, '/api/pm/task-activity?taskId=T-missing'), 404, 'task_not_found')
 })
 
 // ---------------------------------------------------------------------------
@@ -966,6 +1061,11 @@ test('MCP: project_* tools listed with intake-first guidance; full roundtrip wor
   assert.equal(doneNoOwner.structured.ok, false)
   assert.equal(doneNoOwner.structured.error, 'owner_acceptance_required')
   assert.ok(Array.isArray(doneNoOwner.structured.errors))
+  // ownerAccepted:true without a bound ownerDecision is refused through MCP too.
+  const doneUnbound = await mcpTool(env, 'project_task_update', { taskId, sessionId: 'session-mcp-1', toStatus: 'done', ownerAccepted: true, expectedRevision: 3, idempotencyKey: 'mcp-done-2' }, { host: null })
+  assert.equal(doneUnbound.isError, true)
+  assert.equal(doneUnbound.structured.error, 'owner_decision_required')
+  assert.match(byName.get('project_task_update').description, /ownerDecision/i)
 
   // project_task_get reflects artifacts/evidence/events.
   got = await mcpTool(env, 'project_task_get', { taskId }, { host: null })
@@ -1298,8 +1398,9 @@ test('chat-update same-status: in_progress/review/blocked/done notes are no-op t
   const third = expectOk(await intake(env, { idempotencyKey: 's-third', title: 'Done same-status task' }), 201)
   const task3 = third.task.id
   expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, toStatus: 'in_progress', expectedRevision: 1, idempotencyKey: 's3-start' }))
-  expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, toStatus: 'review', expectedRevision: 2, idempotencyKey: 's3-review' }))
-  const done = expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, sessionId: SELF, kind: 'result', note: 'Done evidence for same-status test.', toStatus: 'done', ownerAccepted: true, expectedRevision: 3, idempotencyKey: 's3-done' }))
+  expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, sessionId: SELF, kind: 'result', note: 'Review result for same-status test.', toStatus: 'review', expectedRevision: 2, idempotencyKey: 's3-review' }))
+  const t3Acceptance = await ownerAcceptTask(env, db, task3, { decisionId: 'dec-s3', requestId: 'req-s3', approvalId: 'ar-s3' })
+  const done = expectOk(await post(env, '/api/pm/chat-update', { taskId: task3, sessionId: SELF, kind: 'result', note: 'Done evidence for same-status test.', toStatus: 'done', ownerAccepted: true, ownerDecision: { decisionId: t3Acceptance.decisionId, subjectDigest: t3Acceptance.subjectDigest }, expectedRevision: 3, idempotencyKey: 's3-done' }))
   assert.equal(done.transitioned, true)
   assert.equal(done.task.status, 'done')
   assert.equal(done.task.revision, 4)
@@ -1339,8 +1440,10 @@ test('chat-update same-status: in_progress/review/blocked/done notes are no-op t
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM planning_artifacts WHERE assignment_id = ?').get(fourth.assignment.id).n, 0)
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM evidence WHERE task_id = ?').get(task4).n, 0)
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM board_command WHERE task_id = ?').get(task4).n, 0)
-  // assigned -> done with ownerAccepted: the done evidence-first rule creates artifact+evidence, then the board refuses; task stays assigned.
-  const badDone = await post(env, '/api/pm/chat-update', { taskId: task4, sessionId: SELF, toStatus: 'done', kind: 'result', note: 'must not transition', ownerAccepted: true, expectedRevision: 1, idempotencyKey: 's4-bad-done' })
+  // assigned -> done with ownerAccepted + bound ownerDecision: the done evidence-first rule creates artifact+evidence, then the board refuses; task stays assigned.
+  expectOk(await post(env, '/api/pm/evidence', { taskId: task4, kind: 'manual-evidence', digest: HEX, producedBy: 'session-checker' }), 201)
+  const t4Acceptance = await ownerAcceptTask(env, db, task4, { decisionId: 'dec-s4', requestId: 'req-s4', approvalId: 'ar-s4' })
+  const badDone = await post(env, '/api/pm/chat-update', { taskId: task4, sessionId: SELF, toStatus: 'done', kind: 'result', note: 'must not transition', ownerAccepted: true, ownerDecision: { decisionId: t4Acceptance.decisionId, subjectDigest: t4Acceptance.subjectDigest }, expectedRevision: 1, idempotencyKey: 's4-bad-done' })
   expectError(badDone, 409, 'invalid_transition')
   assert.equal(badDone.data.from, 'assigned')
   assert.equal(badDone.data.to, 'done')

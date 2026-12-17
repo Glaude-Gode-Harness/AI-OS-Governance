@@ -42,7 +42,7 @@
  *   POST /api/pm/intake                         chat work request -> PM goal + structured task + runbook assignment
  *                                                (idempotent on idempotencyKey; default runbook rb/delivery-lap)
  *   POST /api/pm/chat-update                    record chat status/question/result on a task + runbook artifact,
- *                                                optional board transition (done requires ownerAccepted + evidence)
+ *                                                optional board transition (done requires ownerAccepted + bound ownerDecision + evidence)
  *   GET  /api/pm/task-detail?taskId=             task + goal + runbook assignments + artifacts + evidence + events
  * * Write routes validate a strict field allowlist (unknown fields, oversized prose-only
  * payloads, wrong types and non-ISO timestamps are rejected with 400 validation_failed);
@@ -2807,7 +2807,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
         'Report the goal, task, assignment and runbook IDs to the owner before starting work.',
         `Start work: POST /api/pm/chat-update { taskId: "${taskRow.id}", sessionId: "${taskRow.owner_session ?? '<sessionId>'}", toStatus: "in_progress", expectedRevision: ${Number(taskRow.revision)} }`,
         `Post a progress note or question: POST /api/pm/chat-update { taskId: "${taskRow.id}", sessionId, kind: "status"|"question", note }`,
-        'Finish for review: POST /api/pm/chat-update { taskId, sessionId, kind: "result", note, toStatus: "review" } (creates a chat-result evidence row); done requires ownerAccepted:true and existing evidence.',
+        'Finish for review: POST /api/pm/chat-update { taskId, sessionId, kind: "result", note, toStatus: "review" } (creates a chat-result evidence row); done requires ownerAccepted:true, ownerDecision {decisionId, subjectDigest} bound to this task/acceptance subject, and existing evidence.',
       ],
     })
   }
@@ -3060,13 +3060,59 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     })
   }
 
+  /**
+   * Acceptance subject digest recomputed from D1 rows for the owner-acceptance binding.
+   *
+   * The subject is the task's final evidence: the latest `chat-result` evidence row
+   * (the reviewed result), else the latest evidence row of any kind. The digest is
+   * sha256 over the canonical JSON array
+   *   ['race-team-acceptance@1', taskId, evidenceId, kind, path, digest]
+   * evaluated on the task's rows as they exist when the done request is validated,
+   * BEFORE any artifact/evidence the done request itself creates. The Host creates the
+   * task-scope `approval_request` with this same value as `subjectDigest`.
+   */
+  async function acceptanceSubjectDigest(db, taskId) {
+    const row = await db.first(
+      "SELECT id, kind, path, digest FROM evidence WHERE task_id = ? ORDER BY CASE WHEN kind = 'chat-result' THEN 0 ELSE 1 END, created_at DESC, rowid DESC LIMIT 1",
+      [taskId],
+    )
+    if (!row) return null
+    return sha256Hex(JSON.stringify(['race-team-acceptance@1', taskId, row.id, row.kind, row.path ?? null, row.digest]))
+  }
+
+  /**
+   * Validate a bound owner-acceptance reference against the D1 decision record.
+   * Requires: decision exists, belongs to this task, outcome=approve, owner/human
+   * signer, approval_ref present, subject_digest == supplied subjectDigest == the
+   * recomputed acceptance-subject digest, and the referenced approval_request is an
+   * approved task-scope request for the same task/subject linked to this decision.
+   */
+  async function validateOwnerDecision(db, taskId, ref) {
+    const decision = await db.first('SELECT * FROM decision WHERE id = ?', [ref.decisionId])
+    if (!decision) return { ok: false, status: 403, error: 'owner_decision_not_found', detail: { decisionId: ref.decisionId } }
+    if (decision.task_id !== taskId) return { ok: false, status: 403, error: 'owner_decision_task_mismatch', detail: { decisionId: decision.id, decisionTaskId: decision.task_id ?? null } }
+    if (decision.outcome !== 'approve') return { ok: false, status: 403, error: 'owner_decision_not_approved', detail: { decisionId: decision.id, outcome: decision.outcome } }
+    if (decision.decided_by !== 'rt/owner' || decision.decided_by_kind !== 'human') return { ok: false, status: 403, error: 'owner_decision_not_owner', detail: { decisionId: decision.id, decidedBy: decision.decided_by, decidedByKind: decision.decided_by_kind } }
+    if (typeof decision.approval_ref !== 'string' || decision.approval_ref.trim() === '') return { ok: false, status: 403, error: 'owner_decision_unbound', detail: { decisionId: decision.id } }
+    if (decision.subject_digest !== ref.subjectDigest) return { ok: false, status: 403, error: 'owner_decision_digest_mismatch', detail: { decisionId: decision.id } }
+    const acceptanceDigest = await acceptanceSubjectDigest(db, taskId)
+    if (!acceptanceDigest) return { ok: false, status: 409, error: 'owner_decision_subject_missing', detail: { decisionId: decision.id } }
+    if (decision.subject_digest !== acceptanceDigest) return { ok: false, status: 403, error: 'owner_decision_subject_mismatch', detail: { decisionId: decision.id } }
+    const approval = await db.first('SELECT * FROM approval_request WHERE request_id = ?', [decision.approval_ref])
+    if (!approval) return { ok: false, status: 403, error: 'owner_decision_approval_ref_not_found', detail: { decisionId: decision.id, approvalRef: decision.approval_ref } }
+    if (approval.task_id !== taskId || approval.scope !== 'task' || approval.subject_digest !== decision.subject_digest || approval.status !== 'approved' || approval.decision_id !== decision.id) {
+      return { ok: false, status: 403, error: 'owner_decision_approval_ref_mismatch', detail: { decisionId: decision.id, approvalRef: decision.approval_ref } }
+    }
+    return { ok: true, decision, acceptanceDigest }
+  }
+
   async function handleChatUpdate(request, env, db, url, nowIso, actor) {
     const parsed = await parseBody(request)
     if (parsed.error) return parsed.error
     const body = normalizeOptionalStrings(parsed.body, ['sessionId', 'toStatus', 'note', 'kind', 'assignmentId', 'idempotencyKey'])
     const keyCheck = checkKeys(body, {
       required: ['taskId'],
-      allowed: ['taskId', 'sessionId', 'toStatus', 'expectedRevision', 'note', 'kind', 'assignmentId', 'ownerAccepted', 'idempotencyKey'],
+      allowed: ['taskId', 'sessionId', 'toStatus', 'expectedRevision', 'note', 'kind', 'assignmentId', 'ownerAccepted', 'ownerDecision', 'idempotencyKey'],
     })
     const errors = [...keyCheck.errors]
     if (body.taskId !== undefined && !singleLine(body.taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters')
@@ -3077,6 +3123,16 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     if (body.kind !== undefined && !PM_CHAT_UPDATE_KINDS.includes(body.kind)) errors.push(`kind must be one of: ${PM_CHAT_UPDATE_KINDS.join(', ')}`)
     if (body.assignmentId !== undefined && body.assignmentId !== null && !singleLine(body.assignmentId, 120)) errors.push('assignmentId must be a single-line string of at most 120 characters or null')
     if (body.ownerAccepted !== undefined && typeof body.ownerAccepted !== 'boolean') errors.push('ownerAccepted must be a boolean')
+    if (body.ownerDecision !== undefined) {
+      const od = body.ownerDecision
+      if (!od || typeof od !== 'object' || Array.isArray(od)) {
+        errors.push('ownerDecision must be an object with decisionId and subjectDigest')
+      } else {
+        if (Object.keys(od).some((key) => !['decisionId', 'subjectDigest'].includes(key))) errors.push('ownerDecision accepts only decisionId and subjectDigest')
+        if (!singleLine(od.decisionId, 120)) errors.push('ownerDecision.decisionId must be a non-empty single-line string of at most 120 characters')
+        if (typeof od.subjectDigest !== 'string' || !/^[a-f0-9]{64}$/.test(od.subjectDigest)) errors.push('ownerDecision.subjectDigest must be a 64-character lowercase sha256 hex digest')
+      }
+    }
     if (body.idempotencyKey !== undefined && !singleLine(body.idempotencyKey, 200)) errors.push('idempotencyKey must be a single-line string of at most 200 characters')
     const toStatus = typeof body.toStatus === 'string' && body.toStatus.trim() ? body.toStatus.trim() : null
     const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null
@@ -3097,8 +3153,17 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const initialStatus = task.status
     const sameStatus = toStatus !== null && toStatus === initialStatus
     // done -> done is an idempotent no-op: the task is already accepted/closed, so do not demand
-    // ownerAccepted again; it does not need the done evidence gate either (it is already done).
-    if (toStatus === 'done' && !sameStatus && body.ownerAccepted !== true) return fail(403, 'owner_acceptance_required', { taskId, required: 'ownerAccepted: true' })
+    // ownerAccepted/ownerDecision again; it does not need the done evidence gate either (it is already done).
+    if (toStatus === 'done' && !sameStatus) {
+      if (body.ownerAccepted !== true) return fail(403, 'owner_acceptance_required', { taskId, required: 'ownerAccepted: true' })
+      // A bare boolean is not an acceptance: the owner decision must be a recorded
+      // decision row bound to this task and to the acceptance subject digest
+      // (owner-acceptance-attribution-20261217). Refuse unbound acceptances before
+      // anything is written.
+      if (body.ownerDecision === undefined) return fail(403, 'owner_decision_required', { taskId, required: 'ownerDecision: { decisionId, subjectDigest }' })
+      const decisionCheck = await validateOwnerDecision(db, taskId, body.ownerDecision)
+      if (!decisionCheck.ok) return fail(decisionCheck.status, decisionCheck.error, { taskId, ...decisionCheck.detail })
+    }
 
     // A note/result must land on the task's intake assignment and respect its owner.
     const needsArtifact = note !== null
@@ -3118,9 +3183,12 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
         if (links.length === 0) return fail(404, 'assignment_not_found', { taskId })
         assignment = links[0]
       }
-      if (assignment.owner_session && assignment.owner_session !== sessionId) {
-        return fail(403, 'assignment_owner_mismatch', { assignmentId: assignment.id, ownerSession: assignment.owner_session, sessionId })
-      }
+      // `sessionId` is the EXPLICIT actor identity for the note/result. It may differ from
+      // the assignment owner (e.g. the Lead recording a progress note on a seat's task):
+      // the acting session is recorded as the author (artifact authorSession, evidence
+      // producedBy, structured.actor) instead of being rejected or misattributed to the
+      // owner (owner-acceptance-attribution-20261217). Record the true actor; never
+      // substitute the assignment owner for it.
     }
 
     // Idempotent artifact replay: a repeated chat-update key reuses its lead_log artifact.
@@ -3141,7 +3209,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const ensureArtifact = async () => {
       if (!needsArtifact) return { ok: true, artifact: null }
       if (artifactRow) return { ok: true, artifact: artifactApi(artifactRow) }
-      const structured = { chatUpdate: true, kind, taskId, fromStatus: initialStatus, toStatus: toStatus ?? null, sessionId, at: nowIso }
+      const structured = { chatUpdate: true, kind, taskId, fromStatus: initialStatus, toStatus: toStatus ?? null, sessionId, actor: sessionId, at: nowIso }
       if (idemKey) structured.chatIdem = idemKey
       const result = await submitArtifact({ FINDINGS_DB: findingsBinding(env, db) }, {
         kind: 'lead_log',
@@ -3335,6 +3403,57 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     })
   }
 
+  /**
+   * GET /api/pm/task-activity?taskId=...
+   * Latest real activity time for one task. A status note, result artifact, evidence
+   * row or board event can be newer than task.updated_at, which a note never rewrites
+   * (board-idle-blocks-active-task-20261217). The board-automation idle rule reads this
+   * so recent work resets the idle clock instead of a live task being auto-blocked.
+   */
+  async function handleTaskActivity(request, env, db, url, nowIso) {
+    const rawTaskId = url.searchParams.get('taskId')
+    if (rawTaskId === null || rawTaskId.trim() === '') return fail(400, 'validation_failed', { errors: ['taskId is required'] })
+    if (rawTaskId.length > 64) return fail(400, 'validation_failed', { errors: ['taskId must be at most 64 characters'] })
+    const taskId = rawTaskId.trim()
+    const task = await db.first('SELECT * FROM task WHERE id = ?', [taskId])
+    if (!task) return fail(404, 'task_not_found', { taskId })
+    const assignments = await findTaskAssignments(db, taskId, { includeTaskLinks: true })
+    const assignmentIds = assignments.map((row) => row.id)
+    let lastArtifactAt = null
+    if (assignmentIds.length > 0) {
+      const artifact = await db.first(
+        `SELECT MAX(created_at) AS at FROM planning_artifacts WHERE assignment_id IN (${assignmentIds.map(() => '?').join(',')})`,
+        assignmentIds,
+      )
+      lastArtifactAt = artifact?.at ?? null
+    }
+    const evidence = await db.first('SELECT MAX(created_at) AS at FROM evidence WHERE task_id = ?', [taskId])
+    const event = await db.first("SELECT MAX(at) AS at FROM board_event WHERE entity_type = 'task' AND entity_id = ?", [taskId])
+    const candidates = [
+      { source: 'task', at: task.updated_at ?? null },
+      { source: 'artifact', at: lastArtifactAt },
+      { source: 'evidence', at: evidence?.at ?? null },
+      { source: 'board_event', at: event?.at ?? null },
+    ]
+    let latest = null
+    for (const item of candidates) {
+      const ms = Date.parse(item.at ?? '')
+      if (!Number.isFinite(ms)) continue
+      if (!latest || ms > latest.ms) latest = { ...item, ms }
+    }
+    return json(200, {
+      ok: true,
+      taskId,
+      updatedAt: task.updated_at ?? null,
+      lastArtifactAt,
+      lastEvidenceAt: evidence?.at ?? null,
+      lastEventAt: event?.at ?? null,
+      lastActivityAt: latest?.at ?? null,
+      lastActivitySource: latest?.source ?? null,
+      asOf: nowIso,
+    })
+  }
+
   async function handleCommand(request, env, db, url, nowIso, actor) {
     if (typeof boardApi !== 'function') return fail(500, 'board_api_unavailable')
     const parsed = await parseBody(request)
@@ -3391,6 +3510,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/knowledge': handleKnowledgeGet,
     '/api/pm/evidence': handleEvidenceGet,
     '/api/pm/task-detail': handleTaskDetail,
+    '/api/pm/task-activity': handleTaskActivity,
   }
   const POST_ROUTES = {
     '/api/pm/focus': handleFocus,
@@ -3495,7 +3615,7 @@ export const PM_TOOLS = [
   },
   {
     name: 'project_task_update',
-    description: 'Update a Project Board task from chat: move status (in_progress, blocked, review, done, cancelled) and/or record a structured chat note/question/result on the task\'s Project Lab runbook assignment. For a note/result pass sessionId; the assignment owner must be null or equal sessionId. kind:"result" also records a chat-result evidence row (path planning-artifact:<id>, digest sha256(note)); toStatus:"done" requires ownerAccepted:true and existing evidence. Report the resulting status, artifact id and evidence id to the owner; leave done to owner acceptance.',
+    description: 'Update a Project Board task from chat: move status (in_progress, blocked, review, done, cancelled) and/or record a structured chat note/question/result on the task\'s Project Lab runbook assignment. For a note/result pass sessionId — it is the explicit acting session (actor) and may differ from the assignment owner; it is recorded as the author, never substituted with the owner session. kind:"result" also records a chat-result evidence row (path planning-artifact:<id>, digest sha256(note)); toStatus:"done" requires ownerAccepted:true, a bound ownerDecision {decisionId, subjectDigest} (owner approve decision via the owner-only approval path, subject = the task acceptance-subject digest recomputed from D1), and existing evidence. Report the resulting status, artifact id and evidence id to the owner; leave done to owner acceptance.',
     inputSchema: {
       type: 'object',
       required: ['taskId'],
@@ -3507,7 +3627,16 @@ export const PM_TOOLS = [
         note: { type: 'string', description: 'Structured chat note/question/result body (1..4000 chars); recorded as a lead_log planning artifact.' },
         kind: { type: 'string', enum: ['status', 'question', 'result'], description: 'Update kind (default "status" with toStatus, else "question"). "result" requires note and adds chat-result evidence.' },
         assignmentId: { type: 'string', description: 'Explicit Project Lab assignment id; defaults to the task\'s intake assignment.' },
-        ownerAccepted: { type: 'boolean', description: 'Must be true for toStatus:"done" (owner acceptance gate).' },
+        ownerAccepted: { type: 'boolean', description: 'Must be true for toStatus:"done" (owner acceptance gate); alone it is not enough — a bound ownerDecision is required.' },
+        ownerDecision: {
+          type: 'object',
+          description: 'Bound owner-decision reference required for toStatus:"done": {decisionId, subjectDigest} naming a decision row for this task that outcome=approve, decided_by=rt/owner, decided_by_kind=human, with approval_ref present and subject_digest equal to the supplied digest and to the task acceptance-subject digest recomputed from D1 rows (sha256 of the canonical [\'race-team-acceptance@1\', taskId, evidenceId, kind, path, digest] of the task\'s final evidence row, latest chat-result preferred). Unbound or mismatched acceptances are refused.',
+          required: ['decisionId', 'subjectDigest'],
+          properties: {
+            decisionId: { type: 'string', description: 'Decision row id bound to the acceptance.' },
+            subjectDigest: { type: 'string', description: '64-character lowercase sha256 hex of the acceptance subject.' },
+          },
+        },
         idempotencyKey: { type: 'string', description: 'Retry-safe key for the transition and the note/result artifact.' },
       },
     },

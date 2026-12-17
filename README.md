@@ -65,7 +65,8 @@ The comparison, including gaps and dispositions, is in
 | `scripts/board-work-record.mjs` | P1 reuse mapping and backfill plan (`task.id` = `planning_assignments.id`) | active |
 | `scripts/backfill-work-record.mjs` | dry-run backfill from a snapshot; `--emit-sql` for a host executor; never writes to a live DB | active |
 | `scripts/seed-app-builders.mjs` | seeds the app-builders template catalog into governance D1 | active |
-| `scripts/test-*.mjs` | tests for archive, import, legacy status and work record (`node scripts/test-<name>.mjs`) | active |
+| `scripts/deployment-ledger.mjs`, `scripts/check-deployment-ledger.mjs` + `scripts/test-deployment-ledger.mjs` | deployment ledger: compares an exported Cloudflare Worker versions listing (source `api`/`wrangler`) with Watchdog `deploy_worker` receipts, flags un-receipted versions (CLI exits 1) and emits proposed incidents; no incident-create endpoint exists, and the scan has no Host timer yet (owner/Host scheduling follow-up) | active |
+| `scripts/test-*.mjs` | tests for archive, import, legacy status, work record and deployment ledger (`node scripts/test-<name>.mjs`) | active |
 | `printed/` | governance documents printed from the DB (`AGENTS.md`, `aios-AGENTS.md`, `aios-DESIGN.md`, `governance-all.md`), generated 2026-12-15 | generated; DB wins on drift |
 | `scripts/print-governance.mjs` | prints governance documents (AGENTS.md, DESIGN.md, ...) from the DB with numbered rules, classification and why | active |
 | `integrations/CLOUDFLARE-MCP-CONNECTION.md` | Cloudflare API MCP connection: OAuth, scopes, verified D1 read/write, governance boundary | active (agent-facing; receipt seam pending) |

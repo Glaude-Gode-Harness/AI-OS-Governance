@@ -70,6 +70,59 @@ owner-approved; `moderate` allows the plan-level delegation; `monitor` is observ
 and does not block. Tests: `tests/approval-routing.test.mjs` (includes owner-set mode
 and strictness) and the DB trigger suite `scripts/test-approval-routing-sql.mjs`.
 
+## W4/W5 governance gates (owner acceptance, task activity, memory projection)
+
+Added 2026-12-17 (owner-approved W4/W5 code; findings worker):
+
+- **Explicit actor on chat updates** — `POST /api/pm/chat-update` and MCP
+  `project_task_update`: `sessionId` is the explicit acting session (actor). It
+  may differ from the assignment owner and is recorded as the author
+  (`planning_artifacts.author_session`, `structured.actor`, `evidence.produced_by`)
+  — the API never substitutes the assignment owner for it. `assignment_owner_mismatch`
+  is no longer returned for notes/results. A chat-update `lead_log`
+  (`structured.chatUpdate: true`, `structured.actor === authorSession`) is the only
+  artifact kind that may be authored by a non-owner session; research/plan/review
+  submissions stay owner-bound.
+- **Bound owner acceptance** — `toStatus:"done"` requires `ownerAccepted:true` AND
+  `ownerDecision:{decisionId, subjectDigest}`. The `decision` row must be for this
+  task, `outcome:'approve'`, `decided_by:'rt/owner'`, `decided_by_kind:'human'`,
+  `approval_ref` present, and `subject_digest` equal to BOTH the supplied
+  `subjectDigest` and the acceptance-subject digest recomputed from D1 rows; the
+  referenced `approval_request` must be an approved task-scope request for the
+  same task/subject and linked to that decision (`decision_id`). Typed refusals:
+  `owner_acceptance_required`, `owner_decision_required`, `owner_decision_not_found`,
+  `owner_decision_task_mismatch`, `owner_decision_not_approved`,
+  `owner_decision_not_owner`, `owner_decision_unbound`,
+  `owner_decision_digest_mismatch`, `owner_decision_subject_missing`,
+  `owner_decision_subject_mismatch`, `owner_decision_approval_ref_not_found`,
+  `owner_decision_approval_ref_mismatch`.
+  - **Acceptance-subject rule:** `sha256` hex of the canonical JSON array
+    `['race-team-acceptance@1', taskId, evidenceId, kind, path, digest]` for the
+    task's final evidence row — the latest `chat-result` evidence row when one
+    exists, else the latest evidence row of any kind — evaluated on the task's D1
+    rows as they exist when the done request is validated, before any
+    artifact/evidence the done request itself creates. The Host opens a task-scope
+    `approval_request` (`POST /api/board/approval-request`) with this value as
+    `subjectDigest`; the owner decision is recorded only through
+    `POST /api/board/approval-decision` (`x-owner-approval: rt/owner`). The four
+    pre-fix boolean-only acceptances (T-672/674/675/678) were not retrofitted.
+- **Task activity** — `GET /api/pm/task-activity?taskId=...` returns `{ok, taskId,
+  updatedAt, lastArtifactAt, lastEvidenceAt, lastEventAt, lastActivityAt,
+  lastActivitySource, asOf}`: the latest timestamp across the task row, its
+  assignment artifacts (status notes/results), its evidence rows and its board
+  events. The Host board-automation idle rule reads it so a recent note/artifact
+  resets the idle clock even when `task.updated_at` did not move
+  (`board-idle-blocks-active-task-20261217`).
+- **Memory projection read** — `GET /api/memory/projection?targetPath=AGENTS.md[&documentId=...]`
+  (bearer) returns the active `document_projection_heads` document
+  (`{documentId, version, revision, targetPath, format, sourceType, contentSha256,
+  content, status, sourceRefs, updatedAt, activatedAt}`) or `projection:null` when
+  no projection is active. The `@local/race-team-memory` health digest gate uses it
+  first, then the project-scope `memory_settings` prompt (`agents-md-full` or
+  `agents-md-basic` by `contractProfile`), then the global-scope prompt; it alarms
+  in `memory_health` (checks `agents-md-project-digest` / `agents-md-global-digest`)
+  on digest mismatch or missing D1 source.
+
 ## BI ingestion (`bi.ingest` / `sync_templates`)
 
 Host-authorised BI W7 ingestion endpoints (BI-SCHEMA-DESIGN.md §4), added with the
