@@ -23,3 +23,11 @@ migrations_dir = "migrations"
 binding = "BI_DB"
 database_name = "platform-economics-bi"
 database_id = "fe7ea3c5-6723-4be8-892a-3842ba508422"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+head_sampling_rate = 1
