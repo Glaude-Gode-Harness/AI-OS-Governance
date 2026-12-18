@@ -229,6 +229,37 @@ values are preserved where a column exists:
 | `claims[]` `evidence_ids` | `claim_citations` rows (claim_id, evidence_id, citation_role: claim→supports, explanation→context, example→example, proof→proof) | source URL/locator/quote/quote_sha256/evidence_status resolve through `evidence` | citations must be queryable by read API |
 | `claims[]` other extra fields (`original_kind`, `extraction_metadata`) | not in `claims` columns | carried by the graph (claim node `node_id`, `supported_by` edges, node version `properties_json` with `original_kind`) | `claims` table is the core projection; graph keeps provenance |
 
+## Host-mediated Advisor plan delivery — `POST /api/pm/relay/send` (T-694)
+
+Host-only route with the same auth as every `/api/pm/*` route (`Authorization: Bearer
+<FINDINGS_TOKEN>` plus `x-host-token: <HOST_TOKEN>`); it is NOT in the Shell browser
+proxy allowlist and has no agent/MCP tool. It is the missing host-mediated Watchdog
+relay send for the Desktop PM Advisor: the Host (not the Advisor) delivers the plan/
+blocker summary to the assigned owner session.
+
+Request body (strict allowlist; any `sender*` or `from` field is rejected — sender
+identity is always the Watchdog):
+`{ recipientAgentId (required; relay agent id = DSH session id), correlationId (required; idempotency key), body (required, <=8000 chars), subject?, originSession?, originSurface?, taskId?, assignmentId?, metadata? }`
+
+Insert into `watchdog_relay_messages` per `integrations/WATCHDOG-RELAY.md` §2.5:
+`id` relay_<uuid>, `thread_id`=correlationId, `sender_kind='watchdog'`
+(`sender_agent_id` NULL per CHECK), `recipient_kind='agent'`,
+`recipient_agent_id`=recipientAgentId, `source='system'`, `source_ref`=correlationId,
+`status='queued'`, `review_status='not_required'`, `metadata_json` =
+`{originSession, originSurface, correlationId, taskId, assignmentId, ...}`. The
+AFTER INSERT trigger `trg_wrm_event_insert` writes the
+`watchdog_relay_message_events` `created` audit row. The existing DSH relay poller
+(`idx_wrm_poll`, queued agent rows) delivers to a live agent or leaves the row queued
+while the agent is offline.
+
+Idempotency: `uq_wrm_source_ref(source, source_ref)`. A replay with the identical
+payload returns 200 `{replayed:true, relayId, ...}` without a duplicate row/event; the
+same correlationId with a different recipient/subject/body returns 409
+`relay_correlation_conflict`. First insert returns 201
+`{ok, relayId, correlationId, recipientAgentId, status:'queued', reviewStatus:'not_required', replayed:false, audit:{id,event,actor,at}}`.
+Errors: 401 `unauthorized`, 403 `host_token_required`, 400 `validation_failed`, 409
+`relay_correlation_conflict`, 500 `relay_insert_failed`.
+
 ## Data model
 
 Every finding is one documented rule/value with: `title`, `rule` (claim),
