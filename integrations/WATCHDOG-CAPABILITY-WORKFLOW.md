@@ -95,6 +95,7 @@ with an independent rt/reviewer decision and Host receipt per step.
 | `rb/watchdog-repo-provision@2026-12` | Repo Management | `create_project`, `grant_access`, `revoke_access`, `inventory` | repo exists at owner/name/visibility; access readback matches; initial content digest matches |
 | `rb/watchdog-cloudflare-provision@2026-12` | Hostmaster | `create_resource`, `activate_record`, `inventory`, `rollback` | ownership verified; change previewed; post-change check passes; rollback recorded |
 | `rb/watchdog-rollback@2026-12` | System Administration | `rollback` | original request/receipt bound; before state restored; post-rollback verification |
+| `rb/watchdog-github-publish@2026-12` | Publishing | `publish_verify_branch`, `publish_open_pr`, `publish_inspect_pr`, `publish_merge_pr` | remote head equals expected commit; PR created/refreshed and inspected with checks/mergeability/reviews; merge only with Host-recorded owner approval (owner-routed), expected-head `sha` pinned, no force, merge commit read back; receipt `secretsExposed=false` |
 
 All runbooks are **DB records in the `race_team_findings` governance database**; this
 table is the staging shape. Each step names its question, required capability, endpoint,
@@ -110,6 +111,7 @@ gate and `onBlock` action.
 | `watchdog-credential-management` | to create | host-owned secure intake, ref naming, describe/verify/rotate/unset without exposing values |
 | `watchdog-repo-management` | to create | repo creation request shape, org/plane/visibility, initial content digest, access verification |
 | `watchdog-hostmaster` | to create | DNS/zone, Worker/Pages, D1, R2 request shapes; environment gates; verification and rollback |
+| `watchdog-github-publishing` | to create (provider implemented 2026-12-17) | Watchdog-routed GitHub publish: push branch with host git; request `publish_verify_branch`/`publish_open_pr`/`publish_inspect_pr`/`publish_merge_pr` with `target.provider:github` and `payloadRef`-bound parameters; no `gh`, no token in session; merge owner-routed; report receipt + PR evidence |
 
 ---
 
@@ -128,6 +130,13 @@ gate and `onBlock` action.
 - **watchdog-hostmaster:** account/zone ownership verified by inventory; every change has
   resource id, before/after evidence and rollback reference; health/verification observed;
   destructive or production changes are owner-attended.
+- **watchdog-github-publishing:** the committed branch is pushed with host git at the
+  verified head; the Watchdog request names `provider: github` and one `publish_*`
+  operation with parameters in the digest-bound `payloadRef` (repo, head/branch,
+  base, expected head SHA, title/body, PR number, merge method); no token or `gh` is
+  used or needed; verify/open/inspect receipts are `completed` with
+  `secretsExposed:false`; merge is requested only after owner approval and reads back
+  the merge commit; a typed capability/credential/approval/checks gap blocks the lap.
 
 ---
 
@@ -142,7 +151,7 @@ Schema: [`watchdog-admin-request.schema.json`](../schemas/watchdog-admin-request
 | `requestId` | unique id (`war_…`) |
 | `requestedAt`, `expiresAt` | UTC instants; TTL enforced |
 | `requester` | `{agentId, sessionId, goalId, boardId, synchronyId}` |
-| `capability` *(proposed)* | one of `cap.system-administration`, `cap.repo-management`, `cap.hostmaster` |
+| `capability` *(proposed)* | one of `cap.system-administration`, `cap.repo-management`, `cap.publishing`, `cap.hostmaster` |
 | `operation` | from the operation catalog (current schema enum + `credential_describe`, `credential_unset`) |
 | `target` | `{provider, resourceType, resourceRef, organizationRef?, projectRef?}` — the exact account/org/resource |
 | `scope` | `{permissions[], environment, allowedActions[], deniedActions[]}`; environment is `read-only \| local \| staging \| production \| attended-production` |
@@ -150,7 +159,7 @@ Schema: [`watchdog-admin-request.schema.json`](../schemas/watchdog-admin-request
 | `risk` | `{level, sensitive, destructive, rationale}` |
 | `evidenceRequirements` | list from the schema enum (identity, digests, resource_id, migration_result, deployment_id, health_check, rollback_reference, …) |
 | `rollback` | `{required, strategy, stopConditions[]}` |
-| `payload` *(proposed explicit field)* | references and parameters only — **never secret values** |
+| `payloadRef` | Host-readable JSON file with operation parameters; the Host snapshots it at request creation and binds `payloadSha256` (used by `deploy_worker`, the BI lap operations and all `publish_*` operations: repo/branch/head/base/title/body/expectedSha/expectedHeadSha/PR number/method). Only references and parameters — **never secret values**; no `force` field for merge. |
 | `notes` | optional non-secret context |
 
 **Hard rule:** no token, password, client secret or raw credential value in any request
@@ -285,31 +294,55 @@ Schema: [`watchdog-admin-receipt.schema.json`](../schemas/watchdog-admin-receipt
 
 ## 18. How the integrations affect publishing
 
-Publishing is the final gate: `rt/publishing` publishes approved work through **Forge**
-(branch/worktree → PR → diffs/checks → owner approval; no force-push; no merge without a
-passing gate). The integrations define where and how a publish lands:
+Publishing is the final gate and it is **Watchdog-routed**. `rt/publishing` (or any
+Lead/Worker reaching the gate) does **not** run `gh`/Forge and does not hold a GitHub
+token: it pushes the reviewed branch with the normal host git credential, then requests
+the Watchdog GitHub publish operations (`provider: github`, `cap.publishing`). The
+Watchdog Host holds `GITHUB_PUBLISH_TOKEN` (fallback `GITHUB_PAT`), executes against the
+GitHub REST API and returns a redacted receipt. A missing `gh` or GitHub token in a
+session is **not** a publishing blocker.
 
-- **GitHub / Repo Management:** the publish target must be a repository in the correct
-  plane and organization — governance docs to `Glaude-Gode-Harness/AI-OS-Governance`,
-  system implementation to its child repos, user apps to user repos. Repository creation
-  and access changes are Watchdog requests (`create_project`, `grant_access`,
-  `revoke_access`) with receipts; publishing itself goes through Forge branch/PR and the
-  review gate. Access/protection state is confirmed by inventory.
+- **GitHub publish operations (cap.publishing, provider `github`):**
+  - `publish_verify_branch` — read-only: confirm the remote branch head equals
+    `expectedSha`;
+  - `publish_open_pr` — verify the head equals `expectedHeadSha`, then create or refresh
+    the PR from `head` to base `main` (returns PR number/URL/state/headSha/base/mergeable
+    and observed checks; no force; no merge);
+  - `publish_inspect_pr` — read-only: PR state, checks, mergeability, reviews and merge
+    commit by PR `number` or `head`/`base`;
+  - `publish_merge_pr` — **owner-routed**: only after a Host-recorded owner approval
+    (the execution coordinator passes the authorization kind; delegated reviewer and
+    monitor authorizations are refused), with the PR open/not draft/mergeable, head
+    equal to `expectedHeadSha`, base in the allowed branches, `sha` pinned and no
+    `force`; the merge commit is read back. Rollback is a revert via a new reviewed PR.
+- **Request shape:** operation parameters live in a JSON file bound through `payloadRef`
+  (Host-pinned `payloadSha256`); `repo` may be `target.resourceRef`. Allowlisted repos
+  only: `Glaude-Gode-Harness/AI-OS-Governance`, `Glaude-Gode-Harness/AI-OS-SHELL`,
+  `Glaude-Gode-Harness/AI-OS-Harness`. No
+  token/secret material or `force` in the payload; no new top-level request fields.
+- **Approval routing is unchanged.** The DB approval routing policy (owner-approved
+  `2026-12.2`) still governs routes; this capability adds no policy rule. Merge is
+  owner-routed in the adapter as well as the normal coordinator flow, so a delegated or
+  monitor authorization can never merge. The team `publishing` skill and
+  `watchdog-system-administration` skill carry the same contract; the dedicated
+  `watchdog-github-publishing` skill and `rb/watchdog-github-publish@2026-12` DB runbook
+  remain `to-create`.
 - **Cloudflare / Hostmaster:** publishing a hosting change (Worker/Pages), DNS change,
   or DB migration is a Watchdog operation (`deploy_service`, `apply_migration`,
   `create_resource`, `activate_record`) with: reviewed source digest, environment
   (`staging` or `attended-production`), before/after version, health check, rollback
   reference. The publish gate requires an approved review bound to the same digest.
 - **Receipts are publication evidence.** A release is not done until the provider
-  receipt is `completed` with observed health (Worker health URL, DNS readback,
-  verification query) and a rollback reference; a blocked/refused/partial receipt stops
-  the publish.
-- **Plane/account routing:** system/governance deploys go to the Glaude Gode account and
-  the governance org; user/app deploys go to the user account and user repos. No shared
-  tokens; no secret values in repository files or artifacts.
-- **Done:** merged change (per policy) + completed deploy/migration receipt with health
-  check + recorded rollback + updated status record. Published digest must equal the
-  reviewed digest.
+  receipt is `completed` with observed readback/health and a rollback reference; a
+  blocked/refused/partial receipt stops the publish and the typing gap is reported.
+- **Plane/account routing:** system/governance publishes go to the Glaude-Gode-Harness
+  org (Governance/Shell/Harness repos) and the Glaude Gode account; user/app deploys go
+  to the user account and user repos. No shared tokens; no secret values in repository
+  files, requests, payloads, notes or artifacts.
+- **Done:** merged change (owner-routed) with merge-commit readback + completed
+  deploy/migration receipt with health check + recorded rollback + updated status record.
+  Published digest must equal the reviewed digest; a publish operation never marks a
+  task done by itself.
 
 ## 19. Are they connected to an MCP server?
 
@@ -455,6 +488,13 @@ First slice (in order):
    typed partial unknowns; inventory currently reaches Cloudflare but Access apps is 403
    and user token listing is 403 for the current token.
 4. **GitHub adapter** — `inventory`, `create_project`, `grant_access`, `revoke_access`.
+   **Publish subset implemented 2026-12-17:** provider `github` with
+   `publish_verify_branch`, `publish_open_pr`, `publish_inspect_pr` and owner-routed
+   `publish_merge_pr` in `packages/watchdog-admin/lib/github-host-adapter.js`,
+   registered in `index.js` (activation `github:true`), tests 115/115; see
+   [`WATCHDOG-GITHUB-PUBLISHING.md`](WATCHDOG-GITHUB-PUBLISHING.md). DB runbook
+   `rb/watchdog-github-publish@2026-12` and skill `watchdog-github-publishing`
+   remain to-create; approval routing policy unchanged.
 5. **Skills + runbooks + capability records** — extend `watchdog-system-administration`;
    create `watchdog-credential-management`, `watchdog-repo-management`,
    `watchdog-hostmaster`; load the runbooks and these capability records into the
