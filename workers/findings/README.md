@@ -242,12 +242,19 @@ speed/transparency/control), `productDomain`, `valueCategories`, `evidence[]`
 
 ```sh
 # from cloudflare/findings
+# Migrations 0001-0034 are complete in this directory; 0025-0034 are mirrored
+# byte-for-byte from db/ so a fresh database gets the governance schema too.
 npx wrangler d1 migrations apply race-team-findings --remote
 printf '%s' "$FINDINGS_TOKEN" | npx wrangler secret put FINDINGS_TOKEN
 npx wrangler deploy
 ```
 
 The D1 binding is `FINDINGS_DB`; the database name is `race-team-findings`.
+Migration `0034_d1_read_indexes.sql` records the three D1 read-path indexes created
+during the 2026-12-17 row-limit incident (`memory_events`, `velocity_sample`, `task`);
+the live ledger is at 34. `scripts/test-d1-read-indexes-sql.mjs` checks that the
+Worker migration directory applies from an empty database and that the `db/` copies
+remain identical.
 Never store live credentials in this repository. The host reads
 `~/.config/race-team/findings.env` (outside the repo) and the DSH credential store;
 a git-ignored `.dev.vars` may be created only for local `wrangler dev`.

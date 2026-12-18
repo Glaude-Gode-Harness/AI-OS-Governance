@@ -8,6 +8,8 @@
  * 0027; the transition UPDATE is atomic (CAS + WIP predicates in one statement).
  */
 
+import { createTtlCache } from './read-cache.mjs'
+
 export const TASK_TRANSITIONS = Object.freeze({
   assigned: ['in_progress', 'blocked', 'cancelled'],
   in_progress: ['blocked', 'review', 'cancelled'],
@@ -28,6 +30,38 @@ export const APPROVAL_STATUS_BY_OUTCOME = Object.freeze({
 
 const HEX64 = /^[0-9a-f]{64}$/
 const MAX_LIMIT = 500
+// Low-churn metadata only: board automation config and the task schema capability
+// probe. Queues and task/status data are never cached here.
+const CONFIG_CACHE_TTL_MS = 10_000
+const SCHEMA_CACHE_TTL_MS = 5 * 60_000
+const configCachesByDb = new WeakMap()
+const schemaCachesByDb = new WeakMap()
+
+function cacheIdentity(db) {
+  // d1Adapter/sqliteAdapter expose the underlying binding as cacheKey so a fresh
+  // adapter object per request still shares the per-isolate cache for its DB.
+  return db?.cacheKey ?? db
+}
+
+function configCacheFor(db) {
+  const key = cacheIdentity(db)
+  let cache = configCachesByDb.get(key)
+  if (!cache) {
+    cache = createTtlCache({ ttlMs: CONFIG_CACHE_TTL_MS, maxEntries: 32 })
+    configCachesByDb.set(key, cache)
+  }
+  return cache
+}
+
+function schemaCacheFor(db) {
+  const key = cacheIdentity(db)
+  let cache = schemaCachesByDb.get(key)
+  if (!cache) {
+    cache = createTtlCache({ ttlMs: SCHEMA_CACHE_TTL_MS, maxEntries: 4 })
+    schemaCachesByDb.set(key, cache)
+  }
+  return cache
+}
 // The new pilot board project is the only project subject to the 0033 structured
 // in_progress gate; legacy P-* projects keep their existing transition behaviour.
 export const STRUCTURED_IN_PROGRESS_PROJECT_ID = 'proj-race-team'
@@ -51,13 +85,17 @@ function isNonEmptyJsonStringArray(raw) {
   }
 }
 // 0033 adds columns to task; DBs without 0033 (older tests) must keep working.
+// The probe result is a schema capability, not mutable data, so one per-isolate
+// cache entry is sufficient and coalesces the initial check.
 async function hasStructuredTaskSchema(db) {
-  try {
-    await db.all('SELECT due_at, started_at, acceptance_json, knowledge_refs_json FROM task LIMIT 0')
-    return true
-  } catch {
-    return false
-  }
+  return schemaCacheFor(db).get('task-structured-v1', async () => {
+    try {
+      await db.all('SELECT due_at, started_at, acceptance_json, knowledge_refs_json FROM task LIMIT 0')
+      return true
+    } catch {
+      return false
+    }
+  })
 }
 
 const json = (status, body) => new Response(JSON.stringify(body), {
@@ -76,6 +114,8 @@ function isHex64(value) {
 /** Wrap the Cloudflare D1 binding in the small async adapter the handler uses. */
 export function d1Adapter(DB) {
   return {
+    // Instance-local cache identity shared by every adapter for the same binding.
+    cacheKey: DB,
     async all(sql, params = []) {
       const result = await DB.prepare(sql).bind(...params).all()
       return result?.results ?? []
@@ -98,6 +138,7 @@ export function d1Adapter(DB) {
 /** Adapter over node:sqlite DatabaseSync for tests; same contract as d1Adapter. */
 export function sqliteAdapter(db) {
   return {
+    cacheKey: db,
     async all(sql, params = []) { return db.prepare(sql).all(...params) },
     async first(sql, params = []) { return db.prepare(sql).get(...params) ?? null },
     async run(sql, params = []) { const r = db.prepare(sql).run(...params); return { changes: Number(r.changes ?? 0) } },
@@ -133,18 +174,22 @@ function parseRow(row, jsonColumns = []) {
  */
 export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
   async function readConfig(db, key, fallback) {
-    const row = await db.first('SELECT value_json FROM board_automation_config WHERE key = ?', [key])
-    if (!row) return fallback
-    try { return JSON.parse(row.value_json) } catch { return fallback }
+    return configCacheFor(db).get(`config:${key}`, async () => {
+      const row = await db.first('SELECT value_json FROM board_automation_config WHERE key = ?', [key])
+      if (!row) return fallback
+      try { return JSON.parse(row.value_json) } catch { return fallback }
+    })
   }
 
   async function allConfig(db) {
-    const rows = await db.all('SELECT key, value_json FROM board_automation_config ORDER BY key')
-    const out = {}
-    for (const row of rows) {
-      try { out[row.key] = JSON.parse(row.value_json) } catch { out[row.key] = row.value_json }
-    }
-    return out
+    return configCacheFor(db).get('config:all', async () => {
+      const rows = await db.all('SELECT key, value_json FROM board_automation_config ORDER BY key')
+      const out = {}
+      for (const row of rows) {
+        try { out[row.key] = JSON.parse(row.value_json) } catch { out[row.key] = row.value_json }
+      }
+      return out
+    })
   }
 
   async function handleCommand(db, body, nowIso) {
@@ -444,11 +489,22 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
         const columns = structured
           ? 'id, project_id, goal_id, stage_id, title, role, status, owner_session, revision, created_at, updated_at, submitted_at, done_at, brief, goal_text, due_at, started_at, acceptance_json, knowledge_refs_json'
           : 'id, project_id, goal_id, stage_id, title, role, status, owner_session, revision, created_at, updated_at, submitted_at, done_at, brief, goal_text'
+        // Pick only the predicates the request actually supplies. The old
+        // `(? IS NULL OR col = ?)` guards made SQLite treat every call as an
+        // unfiltered scan; concrete clauses let it use idx_task_project_id
+        // (project_id, id) and stop at LIMIT. Absent params are null from
+        // searchParams; an explicit empty value keeps filtering as before.
+        const where = []
+        const params = []
+        if (projectId !== null) { where.push('project_id = ?'); params.push(projectId) }
+        if (status !== null) { where.push('status = ?'); params.push(status) }
+        if (afterId !== null) { where.push('id > ?'); params.push(afterId) }
+        const clause = where.length ? `WHERE ${where.join(' AND ')}` : ''
         const rows = await db.all(
           `SELECT ${columns}
-           FROM task WHERE (? IS NULL OR project_id = ?) AND (? IS NULL OR status = ?) AND (? IS NULL OR id > ?)
+           FROM task ${clause}
            ORDER BY id LIMIT ?`,
-          [projectId, projectId, status, status, afterId, afterId, limit],
+          [...params, limit],
         )
         return json(200, { ok: true, tasks: rows, nextAfterId: rows.length === limit ? rows[rows.length - 1].id : null })
       }
@@ -493,6 +549,8 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
           [body.key, JSON.stringify(body.value), nowIso],
         )
+        // Invalidate both the per-key and all-config entries in this isolate.
+        configCacheFor(db).clear()
         return json(200, { ok: true, key: body.key, value: body.value })
       }
       return json(404, { ok: false, error: 'not_found' })
