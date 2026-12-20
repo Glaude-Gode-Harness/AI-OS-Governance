@@ -3,7 +3,7 @@
 
 import { now, newId } from './lib.mjs'
 
-const ROLES = ['lead', 'researcher', 'planner', 'reviewer']
+const ROLES = ['lead', 'researcher', 'planner', 'reviewer', 'worker']
 const KINDS = ['handoff_review', 'research', 'plan', 'review', 'lead_log']
 const ASSIGNMENT_STATUS = ['assigned', 'in_progress', 'blocked', 'submitted', 'completed']
 const ARTIFACT_STATUS = ['draft', 'submitted', 'approved', 'rejected']
@@ -54,7 +54,7 @@ export async function planSubjectDigest(row) {
 }
 
 export async function createAssignment(env, input = {}) {
-  if (!ROLES.includes(input.role)) return { ok: false, status: 400, errors: ['role must be researcher|planner|reviewer'] }
+  if (!ROLES.includes(input.role)) return { ok: false, status: 400, errors: ['role must be lead|researcher|planner|reviewer|worker'] }
   if (typeof input.title !== 'string' || !input.title.trim()) return { ok: false, status: 400, errors: ['title required'] }
   if (typeof input.brief !== 'string' || !input.brief.trim()) return { ok: false, status: 400, errors: ['brief required'] }
   if (!Array.isArray(input.inputs ?? [])) return { ok: false, status: 400, errors: ['inputs must be an array'] }
