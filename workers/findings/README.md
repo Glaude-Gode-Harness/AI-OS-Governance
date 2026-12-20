@@ -122,6 +122,27 @@ placeholder `owner_statement` source row for `rule_sources` owner-directive refe
 Worker deploy that activates them is an owner-approved Host request and was not applied
 by this change. Without `BI_DB` the endpoints return 503.
 
+## Roles, runbooks and planning allowlist (S1 capability-repair)
+
+`rt/worker` is now an accepted role across the findings Worker's role-scoped allowlists,
+mirroring the existing `rt/lead`, `rt/researcher`, `rt/planner` and `rt/reviewer` entries:
+
+- `src/runbooks.mjs` `ROLES` (long form) accepts `rt/worker`, so a runbook can target the
+  worker role (`roleId: rt/worker`).
+- `src/planning.mjs` `ROLES` (short form) accepts `worker`, so an assignment can be created
+  with `role: worker`.
+
+The Watchdog Host findings adapter (`@local/dsh-watchdog-admin`) gains three Host-only
+operations that forward a staged payload to these existing Worker Host routes with bearer
++ `x-host-token`, then read back and return a redacted receipt:
+
+- `role_create` → `POST /api/roles`
+- `role_component_add` → `POST /api/roles/:id/components`
+- `agent_seat_bind` → `POST /api/pm/agent/register` (binds an agent to an `agent_session`; payload `{agentId, sessionId, roleId, roleVersion, status, projectId}` → forwarded `{sessionId, roleId, projectId, agentId}`; validates the existing agent and role@version, enforces one seat per session, surfaces the project conflict as blocked, and reads back the `agent_session` row)
+
+Each requires both tokens (an agent token alone gets 403) and fails closed on missing or
+duplicate targets.
+
 ### Governed deployment path (owner-approved `deploy_worker`)
 
 The findings Worker is redeployed only through the Watchdog Host `cloudflare`

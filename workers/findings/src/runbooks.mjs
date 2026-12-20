@@ -5,7 +5,7 @@
 
 import { now, newId } from './lib.mjs'
 
-const ROLES = ['rt/lead', 'rt/researcher', 'rt/planner', 'rt/reviewer', 'rt/memory-agent', 'rt/health-warden', 'rt/design-layout']
+const ROLES = ['rt/lead', 'rt/researcher', 'rt/planner', 'rt/reviewer', 'rt/worker', 'rt/memory-agent', 'rt/health-warden', 'rt/design-layout']
 const STATUSES = ['active', 'retired']
 
 async function all(env, sql, ...params) {
