@@ -141,6 +141,37 @@ test('released port is reusable after retire', async () => {
   assert.equal(res.data.profile.activePort.port, 8080)
 })
 
+test('update port releases the prior active port and frees the old (host,port)', async () => {
+  const env = makeEnv()
+  const created = await post(env, '/api/profile/harness', PROFILE({ port: 8080 }))
+  const id = created.data.profile.id
+
+  const res = await post(env, '/api/profile/harness', { id, expectedRevision: 1, port: 9090 })
+  assert.equal(res.status, 200, res.text)
+  assert.equal(res.data.profile.revision, 2)
+  assert.equal(res.data.profile.activePort.port, 9090)
+  assert.equal(res.data.profile.activePort.state, 'reserved')
+
+  const detail = await get(env, `/api/profile/harness/${id}`)
+  const old = detail.data.ports.find((p) => p.port === 8080)
+  const next = detail.data.ports.find((p) => p.port === 9090)
+  assert.ok(old, 'old port row remains')
+  assert.equal(old.state, 'released')
+  assert.match(old.releasedAt, ISO_UTC_RE)
+  assert.ok(next, 'new port row present')
+  assert.equal(next.state, 'reserved')
+
+  // Only one active port row remains for the profile.
+  const active = detail.data.ports.filter((p) => p.state === 'reserved' || p.state === 'running')
+  assert.equal(active.length, 1)
+  assert.equal(active[0].port, 9090)
+
+  // The released old (host,port) is now reusable by another profile.
+  const reuse = await post(env, '/api/profile/harness', PROFILE({ user_id: 'u2', name: 'beta', port: 8080 }))
+  assert.equal(reuse.status, 201, reuse.text)
+  assert.equal(reuse.data.profile.activePort.port, 8080)
+})
+
 test('superseded_by sets lifecycle superseded and records the promotion edge', async () => {
   const env = makeEnv()
   const oldProfile = await post(env, '/api/profile/harness', PROFILE({ port: 8080 }))

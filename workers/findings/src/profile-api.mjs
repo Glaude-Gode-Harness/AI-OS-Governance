@@ -465,6 +465,9 @@ async function updateProfile(db, body, at) {
   if (lifecycle !== 'active') {
     statements.push(releaseActivePortStmt(existing.id, at))
   } else if (body.port !== undefined && body.port !== null) {
+    // Releasing before inserting keeps the (host, port) slot consistent and avoids a
+    // profile accumulating multiple active port rows when its port changes on update.
+    statements.push(releaseActivePortStmt(existing.id, at))
     statements.push(insertPortStmt({
       id: ulid(), profile_id: existing.id, host: next.host, port: body.port, state: 'reserved',
       reserved_at: at, released_at: null, updated_at: at,
