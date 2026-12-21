@@ -13,7 +13,7 @@ import { createPmApi, PM_TOOLS, handlePmTool } from './pm-api.mjs'
 import { biApi } from './bi-ingest.mjs'
 import { biReadApi, BI_READ_TOOLS, handleBiReadTool } from './bi-read.mjs'
 import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRoutingTool } from './approval-routing.mjs'
-import { createProfileApi } from './profile-api.mjs'
+import { createProfileApi, PROFILE_TOOLS, handleProfileTool } from './profile-api.mjs'
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -326,7 +326,7 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null) {
     return ok({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: env.MCP_SERVER_NAME || 'race-team-findings', version: '1.0.0' } })
   }
   if (method === 'ping') return ok({})
-  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS, ...APPROVAL_ROUTING_TOOLS, ...PM_TOOLS] })
+  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS, ...APPROVAL_ROUTING_TOOLS, ...PM_TOOLS, ...PROFILE_TOOLS] })
   if (method === 'tools/call') {
     const name = params?.name
     const args = params?.arguments || {}
@@ -348,7 +348,9 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null) {
                     ? await handleApprovalRoutingTool(env, name, args, { hostAuthorized })
                     : PM_TOOLS.some((tool) => tool.name === name)
                       ? await handlePmTool({ env, pmApi, name, args })
-                      : await callTool(env, name, args)
+                      : PROFILE_TOOLS.some((tool) => tool.name === name)
+                        ? await handleProfileTool(env, name, args)
+                        : await callTool(env, name, args)
     const text = JSON.stringify(result.ok ? result : { error: result.errors }, null, 2)
     return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: result, isError: !result.ok } })
   }

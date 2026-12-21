@@ -261,6 +261,32 @@ async function listProfiles(db, { userId, host, lifecycle, limit, offset }) {
   return { rows, count: Number(total?.n ?? rows.length) }
 }
 
+/** One profile's list projection: profile row + current active port + latest run. */
+async function hydrateProfile(db, row) {
+  const activePort = await db.first(
+    `SELECT * FROM harness_profile_port WHERE profile_id = ? AND state IN ('reserved','running') ORDER BY reserved_at DESC, updated_at DESC LIMIT 1`,
+    [row.id],
+  )
+  const latestRun = await db.first(
+    'SELECT * FROM harness_profile_run WHERE profile_id = ? ORDER BY created_at DESC, id DESC LIMIT 1',
+    [row.id],
+  )
+  return { ...rowToProfile(row), activePort: rowToPort(activePort), latestRun: rowToRun(latestRun) }
+}
+
+/** One profile's detail projection: profile row + port rows + recent runs. */
+async function profileDetail(db, row) {
+  const ports = await db.all(
+    'SELECT * FROM harness_profile_port WHERE profile_id = ? ORDER BY reserved_at DESC, id DESC',
+    [row.id],
+  )
+  const runs = await db.all(
+    'SELECT * FROM harness_profile_run WHERE profile_id = ? ORDER BY created_at DESC, id DESC LIMIT 50',
+    [row.id],
+  )
+  return { profile: rowToProfile(row), ports: ports.map(rowToPort), runs: runs.map(rowToRun) }
+}
+
 export function createProfileApi() {
   return async function handle(request, env) {
     try {
@@ -283,17 +309,7 @@ export function createProfileApi() {
           offset,
         })
         const profiles = []
-        for (const row of rows) {
-          const activePort = await db.first(
-            `SELECT * FROM harness_profile_port WHERE profile_id = ? AND state IN ('reserved','running') ORDER BY reserved_at DESC, updated_at DESC LIMIT 1`,
-            [row.id],
-          )
-          const latestRun = await db.first(
-            'SELECT * FROM harness_profile_run WHERE profile_id = ? ORDER BY created_at DESC, id DESC LIMIT 1',
-            [row.id],
-          )
-          profiles.push({ ...rowToProfile(row), activePort: rowToPort(activePort), latestRun: rowToRun(latestRun) })
-        }
+        for (const row of rows) profiles.push(await hydrateProfile(db, row))
         return json(200, { ok: true, profiles, count, limit, offset })
       }
 
@@ -302,9 +318,8 @@ export function createProfileApi() {
         if (!id) return fail(400, 'validation_failed', { errors: ['id is required'] })
         const row = await getProfile(db, id)
         if (!row) return fail(404, 'not_found')
-        const ports = await db.all('SELECT * FROM harness_profile_port WHERE profile_id = ? ORDER BY reserved_at DESC, id DESC', [id])
-        const runs = await db.all('SELECT * FROM harness_profile_run WHERE profile_id = ? ORDER BY created_at DESC, id DESC LIMIT 50', [id])
-        return json(200, { ok: true, profile: rowToProfile(row), ports: ports.map(rowToPort), runs: runs.map(rowToRun) })
+        const detail = await profileDetail(db, row)
+        return json(200, { ok: true, ...detail })
       }
 
       if (request.method === 'POST' && path === '/api/profile/harness') {
@@ -488,4 +503,78 @@ async function updateProfile(db, body, at) {
     [existing.id],
   )
   return json(200, { ok: true, profile: { ...rowToProfile(updated), activePort: rowToPort(activePort) } })
+}
+
+/**
+ * Read-only MCP tools over the harness-profile registry. These mirror the HTTP
+ * GET handlers' field names (list: `profiles` with `activePort`/`latestRun`;
+ * get: `profile` + `ports` + `runs`) but never require `x-host-token`: the
+ * outer `/mcp` bearer gate is the only auth, and these tools never write.
+ */
+export const PROFILE_TOOLS = [
+  {
+    name: 'harness_profile_list',
+    description: 'Read-only live-D1 read of the governed Harness-profile registry: list harness_profile rows with each profile\'s current active (reserved|running) port row and its latest run. Filters by user_id (owner, not created_by), host and lifecycle; slices to limit (default 50, max 200) and offset (default 0). Returns {profiles, total, limit, offset}. Read-only (bearer gate only, no x-host-token); no writes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        user_id: { type: 'string', description: 'Exact owner user_id filter (NOT created_by).' },
+        host: { type: 'string', enum: [...HOSTS], description: 'Exact host filter (wsl|windows|macos).' },
+        lifecycle: { type: 'string', enum: [...LIFECYCLES], description: 'Exact lifecycle filter (active|retired|superseded).' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum profiles returned (default 50, max 200).' },
+        offset: { type: 'integer', minimum: 0, description: 'Zero-based page offset (default 0).' },
+      },
+    },
+  },
+  {
+    name: 'harness_profile_get',
+    description: 'Read-only live-D1 read of the governed Harness-profile registry: get one harness_profile row with its port rows and recent runs (latest 50). Returns {profile, ports, runs}. Read-only (bearer gate only, no x-host-token); no writes.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: { type: 'string', description: 'Profile id (ULID).' },
+      },
+    },
+  },
+]
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+export async function handleProfileTool(env, name, args = {}, { db } = {}) {
+  const adapter = db ?? d1Adapter(env.FINDINGS_DB)
+
+  if (name === 'harness_profile_list') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    if (args.user_id !== undefined && args.user_id !== null && args.user_id !== '' && !isNonEmptyString(args.user_id, 128)) return { ok: false, status: 400, error: 'validation_failed', errors: ['user_id must be a non-empty string'] }
+    if (args.host !== undefined && args.host !== null && args.host !== '' && !HOSTS.includes(args.host)) return { ok: false, status: 400, error: 'validation_failed', errors: [`host must be one of ${HOSTS.join('|')}`] }
+    if (args.lifecycle !== undefined && args.lifecycle !== null && args.lifecycle !== '' && !LIFECYCLES.includes(args.lifecycle)) return { ok: false, status: 400, error: 'validation_failed', errors: [`lifecycle must be one of ${LIFECYCLES.join('|')}`] }
+    if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > MAX_LIMIT)) return { ok: false, status: 400, error: 'validation_failed', errors: [`limit must be an integer between 1 and ${MAX_LIMIT}`] }
+    if (args.offset !== undefined && (!Number.isInteger(args.offset) || args.offset < 0)) return { ok: false, status: 400, error: 'validation_failed', errors: ['offset must be an integer >= 0'] }
+
+    const limit = args.limit ?? DEFAULT_LIMIT
+    const offset = args.offset ?? 0
+    const { rows, count } = await listProfiles(adapter, {
+      userId: args.user_id ? String(args.user_id).trim() : undefined,
+      host: args.host || undefined,
+      lifecycle: args.lifecycle || undefined,
+      limit,
+      offset,
+    })
+    const profiles = []
+    for (const row of rows) profiles.push(await hydrateProfile(adapter, row))
+    return { ok: true, status: 200, profiles, total: count, limit, offset }
+  }
+
+  if (name === 'harness_profile_get') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    if (!isNonEmptyString(args.id, 128)) return { ok: false, status: 400, error: 'validation_failed', errors: ['id is required (non-empty string)'] }
+    const id = String(args.id).trim()
+    const row = await getProfile(adapter, id)
+    if (!row) return { ok: false, status: 404, error: 'not_found' }
+    const detail = await profileDetail(adapter, row)
+    return { ok: true, status: 200, ...detail }
+  }
+
+  return { ok: false, status: 404, errors: [`unknown tool ${name}`] }
 }
