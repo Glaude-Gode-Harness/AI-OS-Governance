@@ -570,3 +570,86 @@ test('PM read tools via MCP: project_goals_list reports true totals and filters 
   await mcpTool(env, 'project_goals_list', { projectId: PILOT, status: 'done', limit: 200 })
   assert.deepEqual(tableCounts(db), before, 'paged goal reads must not write any row')
 })
+
+// ---------------------------------------------------------------------------
+// Tasks window against live D1: >500 tasks, true total, last page reaches the
+// newest tasks and project_task_list sees tasks past the old 500 cap
+// ---------------------------------------------------------------------------
+test('PM read tools via MCP: dashboard and project_task_list see every task past the old 500 cap', async () => {
+  const { env, db } = makeEnv()
+  const insertTask = db.prepare("INSERT INTO task (id, project_id, goal_id, title, role, status, owner_session, revision, created_at, updated_at) VALUES (?, ?, 'G-1', ?, 'rt/lead', ?, ?, 1, ?, ?)")
+  const base = Date.parse(AT)
+  for (let i = 2; i <= 512; i += 1) {
+    const id = `T-${String(i).padStart(3, '0')}`
+    const at = new Date(base + i * 1000).toISOString()
+    insertTask.run(id, PILOT, `Task ${i}`, i === 512 ? 'blocked' : 'assigned', i === 512 ? 'session-newest' : null, at, at)
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM task WHERE project_id = ?').get(PILOT).n, 512)
+
+  // Dashboard pages over the true task set: the last 60 of 512 (T-453..T-512).
+  const last = await request(env, `/api/pm/dashboard?projectId=${PILOT}&limit=60&offset=452`)
+  assert.equal(last.status, 200, last.text)
+  const dash = last.data
+  assert.equal(dash.ok, true)
+  assert.equal(dash.pagination.tasks.total, 512)
+  assert.equal(dash.pagination.tasks.returned, 60)
+  assert.equal(dash.pagination.tasks.hasMore, false)
+  assert.equal(dash.pagination.tasks.offset, 452)
+  assert.equal(dash.tasks.length, 60)
+  assert.equal(dash.tasks[0].id, 'T-453')
+  assert.equal(dash.tasks[59].id, 'T-512')
+  assert.equal(dash.taskCounts.total, 512)
+  assert.equal(dash.taskCounts.assigned, 511)
+  assert.equal(dash.taskCounts.blocked, 1)
+
+  const beforeReads = tableCounts(db)
+
+  // project_task_list default: oldest 50 returned, but total/counts cover all 512.
+  const defaults = await mcpTool(env, 'project_task_list', { projectId: PILOT })
+  assert.equal(defaults.isError, false, JSON.stringify(defaults.structured))
+  assert.equal(defaults.structured.count, 50)
+  assert.equal(defaults.structured.tasks.length, 50)
+  assert.equal(defaults.structured.tasks[0].id, 'T-1')
+  assert.equal(defaults.structured.total, 512)
+  assert.deepEqual(defaults.structured.counts, { assigned: 511, blocked: 1 })
+
+  // limit 200 still reports the true total across all pages.
+  const wide = await mcpTool(env, 'project_task_list', { projectId: PILOT, limit: 200 })
+  assert.equal(wide.isError, false, JSON.stringify(wide.structured))
+  assert.equal(wide.structured.count, 200)
+  assert.equal(wide.structured.total, 512)
+
+  // Status and owner filters reach T-512, created last, past the old 500 boundary.
+  const blocked = await mcpTool(env, 'project_task_list', { projectId: PILOT, status: 'blocked' })
+  assert.equal(blocked.isError, false, JSON.stringify(blocked.structured))
+  assert.equal(blocked.structured.total, 1)
+  assert.equal(blocked.structured.count, 1)
+  assert.deepEqual(blocked.structured.tasks.map((task) => task.id), ['T-512'])
+  assert.deepEqual(blocked.structured.counts, { blocked: 1 })
+
+  const byOwner = await mcpTool(env, 'project_task_list', { projectId: PILOT, ownerSession: 'session-newest' })
+  assert.equal(byOwner.isError, false, JSON.stringify(byOwner.structured))
+  assert.equal(byOwner.structured.total, 1)
+  assert.deepEqual(byOwner.structured.tasks.map((task) => task.id), ['T-512'])
+
+  // Read-only: paged task reads leave row counts unchanged.
+  assert.deepEqual(tableCounts(db), beforeReads, 'paged task reads must not write any row')
+})
+
+test('PM read tools: project_task_list fails fast when dashboard task paging is incomplete', async () => {
+  const env = { HOST_TOKEN: HOST }
+  let calls = 0
+  const pmApi = async () => {
+    calls += 1
+    return new Response(JSON.stringify({
+      ok: true,
+      projectId: PILOT,
+      tasks: [{ id: `T-${calls}`, status: 'assigned' }],
+      pagination: { tasks: { total: 512, returned: 1, hasMore: false, offset: 0, limit: 200 } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  const out = await handlePmTool({ env, pmApi, name: 'project_task_list', args: {} })
+  assert.equal(out.ok, false)
+  assert.equal(out.error, 'tasks_pagination_incomplete')
+  assert.equal(calls, 1)
+})

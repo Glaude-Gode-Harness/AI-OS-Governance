@@ -669,7 +669,10 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   }
 
   async function loadTasks(db, projectId, seats, byTask = new Map()) {
-    const rows = await db.all('SELECT * FROM task WHERE project_id = ? ORDER BY created_at, rowid LIMIT 500', [projectId])
+    // No row cap: the dashboard pages this ordered list with limit/offset and
+    // reports pagination.tasks.total from the true task set. ORDER BY stays
+    // ascending (created_at, rowid) so clients keep their last-page semantics.
+    const rows = await db.all('SELECT * FROM task WHERE project_id = ? ORDER BY created_at, rowid', [projectId])
     return rows.map((row) => taskApi(row, seats, byTask.get(row.id)))
   }
 
@@ -3577,7 +3580,7 @@ export const PM_TOOLS = [
   },
   {
     name: 'project_task_list',
-    description: 'List Project Board tasks filtered by project (default pilot), status and ownerSession. Use to find the task created for a chat request or to report the board state to the owner.',
+    description: 'List Project Board tasks filtered by project (default pilot), status and ownerSession. Pages the full project task scope from GET /api/pm/dashboard (limit/offset) so total and counts reflect every task in the filtered scope, and returns the first limit tasks (oldest first; newest last). Use to find the task created for a chat request or to report the board state to the owner.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3665,6 +3668,8 @@ export const PM_TOOLS = [
 
 const PM_GOALS_PAGE_SIZE = 200
 const PM_GOALS_MAX_PAGES = 50
+const PM_TASKS_PAGE_SIZE = 200
+const PM_TASKS_MAX_PAGES = 50
 
 /** Map a raw D1 board_event row to the documented camelCase activity shape (same as project_task_get). */
 function mapActivityEvent(row) {
@@ -3744,11 +3749,43 @@ export async function handlePmTool({ env, pmApi, name, args = {} } = {}) {
     if (filters.ownerSession !== undefined && !singleLine(filters.ownerSession, 120)) return { ok: false, status: 400, error: 'validation_failed', errors: ['ownerSession must be a single-line string of at most 120 characters'] }
     if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 200)) return { ok: false, status: 400, error: 'validation_failed', errors: ['limit must be an integer between 1 and 200'] }
     const limit = args.limit ?? 50
-    const query = filters.projectId ? `?projectId=${encodeURIComponent(filters.projectId.trim())}` : ''
-    const outcome = await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard${query}`)
-    if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
-    const dashboard = outcome.data
-    let tasks = Array.isArray(dashboard.tasks) ? dashboard.tasks : []
+    const projectParam = filters.projectId !== undefined ? `projectId=${encodeURIComponent(filters.projectId.trim())}` : null
+    // total and counts cover the whole filtered scope, so page through the
+    // dashboard (limit/offset) over every task instead of trusting its first page.
+    const collected = []
+    const seenIds = new Set()
+    let projectId = null
+    let reportedTotal = null
+    let offset = 0
+    for (let pageIndex = 0; pageIndex < PM_TASKS_MAX_PAGES; pageIndex += 1) {
+      const params = []
+      if (projectParam) params.push(projectParam)
+      params.push(`limit=${PM_TASKS_PAGE_SIZE}`, `offset=${offset}`)
+      const outcome = await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard?${params.join('&')}`)
+      if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
+      const dashboard = outcome.data
+      if (pageIndex === 0) projectId = dashboard.projectId
+      const pageTasks = Array.isArray(dashboard.tasks) ? dashboard.tasks : []
+      const pagination = dashboard.pagination?.tasks
+      if (pagination && Number.isInteger(pagination.total)) reportedTotal = pagination.total
+      let added = 0
+      for (const task of pageTasks) {
+        if (task && typeof task === 'object' && task.id !== undefined && seenIds.has(task.id)) continue
+        if (task && typeof task === 'object' && task.id !== undefined) seenIds.add(task.id)
+        collected.push(task)
+        added += 1
+      }
+      if (reportedTotal === null) break
+      if (collected.length >= reportedTotal) break
+      if (pagination && pagination.hasMore === false) break
+      if (pageTasks.length === 0 || added === 0) break
+      offset += pageTasks.length
+    }
+    const scopeTotal = reportedTotal ?? collected.length
+    if (collected.length < scopeTotal) {
+      return { ok: false, status: 502, error: 'tasks_pagination_incomplete', errors: [`expected ${scopeTotal} tasks in scope but pagination yielded ${collected.length}`] }
+    }
+    let tasks = collected
     if (filters.status !== undefined) tasks = tasks.filter((task) => task.status === filters.status)
     if (filters.ownerSession !== undefined) tasks = tasks.filter((task) => task.ownerSession === filters.ownerSession.trim())
     const selected = tasks.slice(0, limit)
@@ -3757,7 +3794,7 @@ export async function handlePmTool({ env, pmApi, name, args = {} } = {}) {
     return {
       ok: true,
       status: 200,
-      projectId: dashboard.projectId,
+      projectId,
       count: selected.length,
       total: tasks.length,
       counts,
