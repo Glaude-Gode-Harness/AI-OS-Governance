@@ -3609,7 +3609,7 @@ export const PM_TOOLS = [
   },
   {
     name: 'project_goals_list',
-    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: list a project\'s PM goals (goal rows read live from D1 via GET /api/pm/dashboard). Goals are filtered by status when given and sliced to limit (default 50, max 200). Returns {projectId, goalCounts (total, byStatus, overdue), count, total, goals}. No writes.',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: list a project\'s PM goals (goal rows read live from D1 via GET /api/pm/dashboard, paged through the dashboard limit/offset until every goal in scope is seen). Goals are filtered by status when given across the full project scope, then sliced to limit (default 50, max 200); count, total and goals reflect the status filter. goalCounts (total, byStatus, overdue) are the project\'s unfiltered goal counts and are not narrowed by the status filter. Returns {projectId, goalCounts, count, total, goals}. No writes.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3641,7 +3641,7 @@ export const PM_TOOLS = [
   },
   {
     name: 'project_activity_list',
-    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: list live board activity events (board_event rows live from D1 via GET /api/board/events), ordered by seq. Returns {events} — rows with seq, id, entityType/entityId, eventType, actor, actorSession, at, revisionBefore/revisionAfter, before/after — for events after the `after` seq cursor, up to limit (default 100, max 500). No writes.',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: list live board-wide activity events (board_event rows read live from D1 via GET /api/board/events; board_event has no project_id, so the feed is board-wide, not scoped to a single project), ordered by seq. Returns {events} — camelCase rows with seq, id, entityType/entityId, eventType, actor, actorSession, at, revisionBefore/revisionAfter, before/after (before/after parsed from the stored JSON) — for events after the `after` seq cursor, up to limit (default 100, max 500). No writes.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -3657,11 +3657,39 @@ export const PM_TOOLS = [
       type: 'object',
       properties: {
         projectId: { type: 'string', description: 'Project id (default pilot project; single-line, <=64 chars).' },
-        windowSeconds: { type: 'integer', minimum: 1, description: 'Velocity measurement window in seconds (positive integer; the PM API accepts 60..86400 and rejects values outside that range with validation_failed).' },
+        windowSeconds: { type: 'integer', minimum: MIN_WINDOW_SECONDS, maximum: MAX_WINDOW_SECONDS, description: 'Velocity measurement window in seconds (integer between 60 and 86400; values outside that range fail validation_failed before any API call).' },
       },
     },
   },
 ]
+
+const PM_GOALS_PAGE_SIZE = 200
+const PM_GOALS_MAX_PAGES = 50
+
+/** Map a raw D1 board_event row to the documented camelCase activity shape (same as project_task_get). */
+function mapActivityEvent(row) {
+  if (!row || typeof row !== 'object') return row
+  const encode = (value) => {
+    if (value === null || value === undefined || value === '') return null
+    if (typeof value !== 'string') return value
+    return parseJson(value, null)
+  }
+  const numberOrNull = (value) => (value === null || value === undefined ? null : Number(value))
+  return {
+    seq: Number(row.seq),
+    id: row.id ?? null,
+    entityType: row.entity_type ?? row.entityType ?? null,
+    entityId: row.entity_id ?? row.entityId ?? null,
+    eventType: row.event_type ?? row.eventType ?? null,
+    actor: row.actor ?? null,
+    actorSession: row.actor_session ?? row.actorSession ?? null,
+    at: row.at ?? null,
+    revisionBefore: numberOrNull(row.revision_before ?? row.revisionBefore),
+    revisionAfter: numberOrNull(row.revision_after ?? row.revisionAfter),
+    before: encode(row.before_json ?? row.before),
+    after: encode(row.after_json ?? row.after),
+  }
+}
 
 async function callPmInternal(pmApi, env, method, path, body) {
   if (typeof pmApi !== 'function') return { status: 500, data: { ok: false, error: 'pm_api_unavailable', errors: ['PM API handler is not configured'] } }
@@ -3743,20 +3771,59 @@ export async function handlePmTool({ env, pmApi, name, args = {} } = {}) {
     if (filters.status !== undefined && !PM_GOAL_STATUSES.includes(filters.status)) return { ok: false, status: 400, error: 'validation_failed', errors: [`status must be one of: ${PM_GOAL_STATUSES.join(', ')}`] }
     if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 200)) return { ok: false, status: 400, error: 'validation_failed', errors: ['limit must be an integer between 1 and 200'] }
     const limit = args.limit ?? 50
-    const query = filters.projectId ? `?projectId=${encodeURIComponent(filters.projectId.trim())}` : ''
-    const outcome = await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard${query}`)
-    if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
-    const dashboard = outcome.data
-    let goals = Array.isArray(dashboard.goals) ? dashboard.goals : []
-    if (filters.status !== undefined) goals = goals.filter((goal) => goal.status === filters.status)
-    const selected = goals.slice(0, limit)
+    const isFiltered = filters.status !== undefined
+    const projectParam = filters.projectId !== undefined ? `projectId=${encodeURIComponent(filters.projectId.trim())}` : null
+    // A status filter must be evaluated over every goal in project scope, so page through the
+    // dashboard (limit/offset) instead of trusting its first page. Without a filter one page of
+    // `limit` goals plus pagination.goals.total is enough.
+    const pageSize = isFiltered ? PM_GOALS_PAGE_SIZE : limit
+    const collected = []
+    const seenIds = new Set()
+    let projectId = null
+    let goalCounts = {}
+    let reportedTotal = null
+    let offset = 0
+    for (let pageIndex = 0; pageIndex < PM_GOALS_MAX_PAGES; pageIndex += 1) {
+      const params = []
+      if (projectParam) params.push(projectParam)
+      params.push(`limit=${pageSize}`, `offset=${offset}`)
+      const outcome = await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard?${params.join('&')}`)
+      if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
+      const dashboard = outcome.data
+      if (pageIndex === 0) {
+        projectId = dashboard.projectId
+        goalCounts = dashboard.goalCounts ?? {}
+      }
+      const pageGoals = Array.isArray(dashboard.goals) ? dashboard.goals : []
+      const pagination = dashboard.pagination?.goals
+      if (pagination && Number.isInteger(pagination.total)) reportedTotal = pagination.total
+      let added = 0
+      for (const goal of pageGoals) {
+        if (goal && typeof goal === 'object' && goal.id !== undefined && seenIds.has(goal.id)) continue
+        if (goal && typeof goal === 'object' && goal.id !== undefined) seenIds.add(goal.id)
+        collected.push(goal)
+        added += 1
+      }
+      if (!isFiltered) break
+      if (reportedTotal === null) break
+      if (collected.length >= reportedTotal) break
+      if (pagination && pagination.hasMore === false) break
+      if (pageGoals.length === 0 || added === 0) break
+      offset += pageGoals.length
+    }
+    const scopeTotal = reportedTotal ?? collected.length
+    if (isFiltered && collected.length < scopeTotal) {
+      return { ok: false, status: 502, error: 'goals_pagination_incomplete', errors: [`expected ${scopeTotal} goals in scope but pagination yielded ${collected.length}`] }
+    }
+    const matched = isFiltered ? collected.filter((goal) => goal.status === filters.status) : collected
+    const selected = matched.slice(0, limit)
     return {
       ok: true,
       status: 200,
-      projectId: dashboard.projectId,
-      goalCounts: dashboard.goalCounts ?? {},
+      projectId,
+      goalCounts,
       count: selected.length,
-      total: goals.length,
+      total: isFiltered ? matched.length : scopeTotal,
       goals: selected,
     }
   }
@@ -3782,13 +3849,16 @@ export async function handlePmTool({ env, pmApi, name, args = {} } = {}) {
     if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)) return { ok: false, status: 400, error: 'validation_failed', errors: ['limit must be an integer between 1 and 500'] }
     const after = args.after ?? 0
     const limit = args.limit ?? 100
-    return pmToolResult(await callPmInternal(pmApi, env, 'GET', `/api/board/events?after=${after}&limit=${limit}`))
+    const outcome = await callPmInternal(pmApi, env, 'GET', `/api/board/events?after=${after}&limit=${limit}`)
+    if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
+    const rows = Array.isArray(outcome.data.events) ? outcome.data.events : []
+    return { ...outcome.data, ok: true, status: 200, events: rows.map(mapActivityEvent) }
   }
   if (name === 'project_dashboard') {
     if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
     const filters = normalizeOptionalStrings(args, ['projectId'])
     if (filters.projectId !== undefined && !singleLine(filters.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
-    if (args.windowSeconds !== undefined && (!Number.isInteger(args.windowSeconds) || args.windowSeconds < 1)) return { ok: false, status: 400, error: 'validation_failed', errors: ['windowSeconds must be a positive integer'] }
+    if (args.windowSeconds !== undefined && (!Number.isInteger(args.windowSeconds) || args.windowSeconds < MIN_WINDOW_SECONDS || args.windowSeconds > MAX_WINDOW_SECONDS)) return { ok: false, status: 400, error: 'validation_failed', errors: [`windowSeconds must be an integer between ${MIN_WINDOW_SECONDS} and ${MAX_WINDOW_SECONDS}`] }
     const params = []
     if (filters.projectId !== undefined) params.push(`projectId=${encodeURIComponent(filters.projectId.trim())}`)
     if (args.windowSeconds !== undefined) params.push(`windowSeconds=${args.windowSeconds}`)

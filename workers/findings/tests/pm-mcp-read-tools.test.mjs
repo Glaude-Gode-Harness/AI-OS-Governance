@@ -161,6 +161,8 @@ test('PM read tools: tools/list contains the five read-only tools with read-only
   assert.match(byName.get('project_agents_list').description, /maxAgents/)
   assert.match(byName.get('project_agents_list').description, /automation/)
   assert.match(byName.get('project_activity_list').description, /events/)
+  assert.match(byName.get('project_activity_list').description, /board-wide/i)
+  assert.match(byName.get('project_goals_list').description, /unfiltered goal counts/i)
   assert.match(byName.get('project_dashboard').description, /goalCounts/)
   assert.match(byName.get('project_dashboard').description, /planningAssignments/)
   // Catalog entries exist in PM_TOOLS with expected schema bounds.
@@ -169,7 +171,8 @@ test('PM read tools: tools/list contains the five read-only tools with read-only
   assert.equal(byId.get('project_goals_list').inputSchema.properties.limit.maximum, 200)
   assert.equal(byId.get('project_activity_list').inputSchema.properties.after.minimum, 0)
   assert.equal(byId.get('project_activity_list').inputSchema.properties.limit.maximum, 500)
-  assert.equal(byId.get('project_dashboard').inputSchema.properties.windowSeconds.minimum, 1)
+  assert.equal(byId.get('project_dashboard').inputSchema.properties.windowSeconds.minimum, 60)
+  assert.equal(byId.get('project_dashboard').inputSchema.properties.windowSeconds.maximum, 86400)
   // Unknown tool names still return null (existing behaviour).
   assert.equal(await handlePmTool({ env, pmApi: async () => new Response('{}'), name: 'project_nope', args: {} }), null)
 })
@@ -192,7 +195,23 @@ test('PM read tools: each routes to the right PM API path with sanitized args (G
     },
     '/api/pm/bootstrap': { ok: true, projectId: PILOT, focus: { objective: 'Ship', stage: 'build' } },
     '/api/pm/agents': { ok: true, projectId: PILOT, count: 0, agents: [], velocity: { maxAgents: 8 }, automation: { enabled: false } },
-    '/api/board/events': { ok: true, events: [{ seq: 1, eventType: 'focus_set' }] },
+    '/api/board/events': {
+      ok: true,
+      events: [{
+        seq: 1,
+        id: 'be-1',
+        entity_type: 'focus',
+        entity_id: PILOT,
+        event_type: 'focus_set',
+        actor: 'rt/owner',
+        actor_session: 'session-owner-1',
+        at: AT,
+        revision_before: 0,
+        revision_after: 1,
+        before_json: '{"stage":"idea"}',
+        after_json: '{"stage":"build"}',
+      }],
+    },
   }
   const { pmApi, calls } = spyPmApi(responses)
 
@@ -207,19 +226,19 @@ test('PM read tools: each routes to the right PM API path with sanitized args (G
   const goalsCall = calls.at(-1)
   assert.equal(goalsCall.method, 'GET')
   assert.equal(goalsCall.path, '/api/pm/dashboard')
-  assert.equal(goalsCall.query, `?projectId=${PILOT}`)
+  assert.equal(goalsCall.query, `?projectId=${PILOT}&limit=200&offset=0`)
   assert.equal(goalsCall.hostToken, HOST)
   assert.deepEqual(goalsCall.db, env.FINDINGS_DB)
   // Injection-ish projectId is URL-encoded, not spliced into the query string.
   await handlePmTool({ env, pmApi, name: 'project_goals_list', args: { projectId: ' proj&status=done ' } })
-  assert.equal(calls.at(-1).query, '?projectId=proj%26status%3Ddone')
-  // Default: no query args, limit 50.
+  assert.equal(calls.at(-1).query, '?projectId=proj%26status%3Ddone&limit=50&offset=0')
+  // Default: limit 50, offset 0; total comes from the dashboard pagination when present.
   const many = { ok: true, projectId: PILOT, goalCounts: {}, goals: Array.from({ length: 60 }, (_, i) => ({ id: `G-${i}`, status: 'active' })) }
   const spy2 = spyPmApi({ '/api/pm/dashboard': many })
   const defaults = await handlePmTool({ env, pmApi: spy2.pmApi, name: 'project_goals_list', args: {} })
   assert.equal(defaults.count, 50)
   assert.equal(defaults.total, 60)
-  assert.equal(spy2.calls.at(-1).query, '')
+  assert.equal(spy2.calls.at(-1).query, '?limit=50&offset=0')
 
   // project_focus_get.
   const focus = await handlePmTool({ env, pmApi, name: 'project_focus_get', args: { projectId: PILOT } })
@@ -242,10 +261,25 @@ test('PM read tools: each routes to the right PM API path with sanitized args (G
   assert.equal(calls.at(-1).path, '/api/pm/agents')
   assert.equal(calls.at(-1).query, `?projectId=${PILOT}`)
 
-  // project_activity_list: integers only; defaults after=0 limit=100.
+  // project_activity_list: integers only; defaults after=0 limit=100; rows mapped to camelCase.
   const activity = await handlePmTool({ env, pmApi, name: 'project_activity_list', args: {} })
   assert.equal(activity.ok, true)
-  assert.deepEqual(activity.events, [{ seq: 1, eventType: 'focus_set' }])
+  assert.deepEqual(activity.events, [{
+    seq: 1,
+    id: 'be-1',
+    entityType: 'focus',
+    entityId: PILOT,
+    eventType: 'focus_set',
+    actor: 'rt/owner',
+    actorSession: 'session-owner-1',
+    at: AT,
+    revisionBefore: 0,
+    revisionAfter: 1,
+    before: { stage: 'idea' },
+    after: { stage: 'build' },
+  }])
+  assert.equal(activity.events[0].event_type, undefined)
+  assert.equal(activity.events[0].before_json, undefined)
   assert.equal(calls.at(-1).method, 'GET')
   assert.equal(calls.at(-1).path, '/api/board/events')
   assert.equal(calls.at(-1).query, '?after=0&limit=100')
@@ -266,6 +300,63 @@ test('PM read tools: each routes to the right PM API path with sanitized args (G
   // Every internal call made by the read tools was a GET.
   assert.ok(calls.length > 0)
   assert.ok(calls.every((item) => item.method === 'GET'), JSON.stringify(calls.filter((item) => item.method !== 'GET')))
+})
+
+// ---------------------------------------------------------------------------
+// Goals paging: the dashboard limit/offset is paged until every goal in scope is seen
+// ---------------------------------------------------------------------------
+test('PM read tools: project_goals_list pages the dashboard and filters status across all pages', async () => {
+  const env = { HOST_TOKEN: HOST }
+  const universe = Array.from({ length: 260 }, (_, i) => ({ id: `G-${i + 1}`, status: i % 5 === 0 ? 'done' : 'active' }))
+  const queries = []
+  const pmApi = async (request) => {
+    const url = new URL(request.url)
+    queries.push(url.search)
+    const limit = Number(url.searchParams.get('limit') ?? 100)
+    const offset = Number(url.searchParams.get('offset') ?? 0)
+    const slice = universe.slice(offset, offset + limit)
+    return new Response(JSON.stringify({
+      ok: true,
+      projectId: PILOT,
+      goalCounts: { total: universe.length, byStatus: { active: 208, done: 52 }, overdue: 0 },
+      goals: slice,
+      pagination: { goals: { total: universe.length, returned: slice.length, hasMore: offset + limit < universe.length, offset, limit } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+
+  // Status filter: must scan both pages (200 + 60) to find all 52 done goals, returning 10.
+  const done = await handlePmTool({ env, pmApi, name: 'project_goals_list', args: { projectId: PILOT, status: 'done', limit: 10 } })
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.equal(done.total, 52)
+  assert.equal(done.count, 10)
+  assert.deepEqual(done.goals.map((goal) => goal.id), ['G-1', 'G-6', 'G-11', 'G-16', 'G-21', 'G-26', 'G-31', 'G-36', 'G-41', 'G-46'])
+  assert.equal(done.goalCounts.total, 260, 'goalCounts stays the unfiltered project counts')
+  assert.deepEqual(queries, [`?projectId=${PILOT}&limit=200&offset=0`, `?projectId=${PILOT}&limit=200&offset=200`])
+
+  // No status filter: one page of `limit` goals, but the true total comes from pagination.
+  queries.length = 0
+  const page = await handlePmTool({ env, pmApi, name: 'project_goals_list', args: { projectId: PILOT, limit: 25 } })
+  assert.equal(page.ok, true, JSON.stringify(page))
+  assert.equal(page.count, 25)
+  assert.equal(page.total, 260)
+  assert.deepEqual(queries, [`?projectId=${PILOT}&limit=25&offset=0`])
+
+  // Pagination that claims more goals than it yields fails fast instead of silently truncating.
+  let calls = 0
+  const broken = async () => {
+    calls += 1
+    return new Response(JSON.stringify({
+      ok: true,
+      projectId: PILOT,
+      goalCounts: {},
+      goals: [{ id: `G-${calls}`, status: 'active' }],
+      pagination: { goals: { total: 500, returned: 1, hasMore: false, offset: 0, limit: 200 } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  const incomplete = await handlePmTool({ env, pmApi: broken, name: 'project_goals_list', args: { status: 'active' } })
+  assert.equal(incomplete.ok, false)
+  assert.equal(incomplete.error, 'goals_pagination_incomplete')
+  assert.equal(calls, 1)
 })
 
 // ---------------------------------------------------------------------------
@@ -293,6 +384,9 @@ test('PM read tools: invalid args fail validation_failed before calling the PM A
     ['project_activity_list', { limit: 501 }],
     ['project_activity_list', { limit: '10' }],
     ['project_dashboard', { windowSeconds: 0 }],
+    ['project_dashboard', { windowSeconds: 5 }],
+    ['project_dashboard', { windowSeconds: 59 }],
+    ['project_dashboard', { windowSeconds: 86401 }],
     ['project_dashboard', { windowSeconds: -30 }],
     ['project_dashboard', { windowSeconds: 1.5 }],
     ['project_dashboard', { windowSeconds: '3600' }],
@@ -358,8 +452,22 @@ test('PM read tools via MCP: live D1 payloads for goals, focus, agents, activity
   const activity = await mcpTool(env, 'project_activity_list', {})
   assert.equal(activity.isError, false, JSON.stringify(activity.structured))
   assert.equal(activity.structured.events.length, 3)
-  assert.deepEqual(activity.structured.events.map((event) => event.event_type), ['focus_set', 'created', 'assigned'])
+  assert.deepEqual(activity.structured.events.map((event) => event.eventType), ['focus_set', 'created', 'assigned'])
   assert.deepEqual(activity.structured.events.map((event) => event.seq), [...activity.structured.events.map((event) => event.seq)].sort((a, b) => a - b))
+  for (const event of activity.structured.events) {
+    assert.equal(event.event_type, undefined, 'rows are mapped to camelCase')
+    assert.equal(event.before_json, undefined, 'JSON payload columns are parsed into before/after')
+    assert.ok('entityType' in event && 'entityId' in event, JSON.stringify(event))
+    assert.ok('actorSession' in event && 'revisionBefore' in event && 'revisionAfter' in event, JSON.stringify(event))
+    assert.ok('before' in event && 'after' in event, JSON.stringify(event))
+  }
+  const focusEvent = activity.structured.events[0]
+  assert.equal(focusEvent.entityType, 'project')
+  assert.equal(focusEvent.entityId, PILOT)
+  assert.deepEqual(focusEvent.after, { objective: 'Ship the governed PM control plane', stage: 'build', activeGoalId: 'G-1', revision: 1 })
+  assert.equal(focusEvent.actorSession, null)
+  assert.equal(focusEvent.revisionBefore, null)
+  assert.equal(focusEvent.revisionAfter, 1)
   const firstSeq = activity.structured.events[0].seq
   const afterFirst = await mcpTool(env, 'project_activity_list', { after: firstSeq, limit: 1 })
   assert.equal(afterFirst.isError, false, JSON.stringify(afterFirst.structured))
@@ -394,6 +502,7 @@ test('PM read tools via MCP: live D1 payloads for goals, focus, agents, activity
   const badWindow = await mcpTool(env, 'project_dashboard', { windowSeconds: 5 })
   assert.equal(badWindow.isError, true)
   assert.equal(badWindow.structured.error, 'validation_failed')
+  assert.match(badWindow.structured.errors.join(' '), /between 60 and 86400/)
 
   // Bearer auth still required for /mcp.
   const noBearer = await post(env, '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { bearer: null, host: null })
@@ -412,4 +521,52 @@ test('PM read tools via MCP: live D1 payloads for goals, focus, agents, activity
     assert.equal(result.isError, false, `${name}: ${JSON.stringify(result.structured)}`)
   }
   assert.deepEqual(tableCounts(db), before, 'read tools must not write any row')
+})
+
+// ---------------------------------------------------------------------------
+// Goals paging against live D1: >100 goals, true total, status filter past page 1
+// ---------------------------------------------------------------------------
+test('PM read tools via MCP: project_goals_list reports true totals and filters past 100 goals', async () => {
+  const { env, db } = makeEnv()
+  const insertGoal = db.prepare("INSERT INTO goal (id, project_id, title, description, status, revision, created_at, updated_at, target_at, started_at, success_criteria_json) VALUES (?, ?, ?, 'paged goal', ?, 1, ?, ?, NULL, ?, '[]')")
+  for (let i = 3; i <= 262; i += 1) {
+    const id = `G-${String(i).padStart(3, '0')}`
+    const status = i === 250 ? 'blocked' : (i % 2 === 0 ? 'done' : 'active')
+    insertGoal.run(id, PILOT, `Paged goal ${i}`, status, AT, AT, AT)
+  }
+
+  // 262 goals total: default limit 50 returns 50, but total is the true 262 (not 100).
+  const defaults = await mcpTool(env, 'project_goals_list', { projectId: PILOT })
+  assert.equal(defaults.isError, false, JSON.stringify(defaults.structured))
+  assert.equal(defaults.structured.count, 50)
+  assert.equal(defaults.structured.goals.length, 50)
+  assert.equal(defaults.structured.total, 262)
+  assert.equal(defaults.structured.goalCounts.total, 262)
+
+  // limit 200 reaches past the old 100 cap.
+  const wide = await mcpTool(env, 'project_goals_list', { projectId: PILOT, limit: 200 })
+  assert.equal(wide.isError, false, JSON.stringify(wide.structured))
+  assert.equal(wide.structured.count, 200)
+  assert.equal(wide.structured.total, 262)
+
+  // Status filter finds G-250, which sits past the 100 and 200 boundaries.
+  const blocked = await mcpTool(env, 'project_goals_list', { projectId: PILOT, status: 'blocked' })
+  assert.equal(blocked.isError, false, JSON.stringify(blocked.structured))
+  assert.equal(blocked.structured.total, 1)
+  assert.equal(blocked.structured.count, 1)
+  assert.deepEqual(blocked.structured.goals.map((goal) => goal.id), ['G-250'])
+  assert.equal(blocked.structured.goalCounts.total, 262, 'goalCounts stays the unfiltered project counts')
+  assert.equal(blocked.structured.goalCounts.byStatus.blocked, 1)
+
+  // The filtered total is the full-scope count, not just what one page holds.
+  const active = await mcpTool(env, 'project_goals_list', { projectId: PILOT, status: 'active', limit: 5 })
+  assert.equal(active.isError, false, JSON.stringify(active.structured))
+  assert.equal(active.structured.count, 5)
+  assert.equal(active.structured.total, 131, 'G-1 plus odd ids 3..261')
+  assert.equal(active.structured.goals.length, 5)
+
+  // Read-only: paging leaves row counts unchanged.
+  const before = tableCounts(db)
+  await mcpTool(env, 'project_goals_list', { projectId: PILOT, status: 'done', limit: 200 })
+  assert.deepEqual(tableCounts(db), before, 'paged goal reads must not write any row')
 })
