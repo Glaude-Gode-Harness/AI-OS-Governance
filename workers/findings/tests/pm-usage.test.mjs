@@ -295,6 +295,80 @@ test('usage record: inserts valid events, normalizes UTC, and is idempotent by i
 })
 
 // ---------------------------------------------------------------------------
+// POST /api/pm/usage/record rejects unknown project ids (no orphaned rows)
+// ---------------------------------------------------------------------------
+test('usage record: unknown projectId is 404 project_not_found, inserts nothing, and a valid project still records', async () => {
+  const { env, db } = makeEnv()
+
+  // A batch mixing a valid project with an unknown one must insert nothing.
+  const mixed = await post(env, '/api/pm/usage/record', {
+    events: [
+      baseEvent({ id: 'mix-1', projectId: PILOT }),
+      baseEvent({ id: 'mix-2', projectId: 'proj-does-not-exist' }),
+    ],
+  })
+  const missing = expectError(mixed, 404, 'project_not_found')
+  assert.equal(missing.projectId, 'proj-does-not-exist')
+  assert.equal(usageCount(db), 0, 'no row may be inserted for a batch with an unknown projectId')
+
+  // The first unknown id in batch order is named.
+  const twoUnknown = await post(env, '/api/pm/usage/record', {
+    events: [
+      baseEvent({ id: 'unk-1', projectId: 'proj-missing-a' }),
+      baseEvent({ id: 'unk-2', projectId: 'proj-missing-b' }),
+    ],
+  })
+  assert.equal(expectError(twoUnknown, 404, 'project_not_found').projectId, 'proj-missing-a')
+  assert.equal(usageCount(db), 0)
+
+  // An existing non-pilot project is accepted.
+  const valid = expectOk(await post(env, '/api/pm/usage/record', {
+    events: [baseEvent({ id: 'ok-1', projectId: OTHER })],
+  }))
+  assert.deepEqual(valid, { ok: true, accepted: 1, inserted: 1, duplicates: 0 })
+  assert.equal(usageCount(db), 1)
+})
+
+// ---------------------------------------------------------------------------
+// POST /api/pm/usage/record body cap: accepts a full 64-event batch, other
+// routes keep the shared 32 KiB cap
+// ---------------------------------------------------------------------------
+test('usage record: a 64-event max-length batch exceeds the shared cap but is accepted; other routes keep 413', async () => {
+  const { env, db } = makeEnv()
+  const pad = (text, length, char) => text.padEnd(length, char)
+  const events = Array.from({ length: 64 }, (_, i) => baseEvent({
+    id: pad(`evt-${i}`, 160, 'x'),
+    sessionId: pad(`sess-${i}`, 160, 's'),
+    agentId: pad('agent', 160, 'a'),
+    roleId: pad('rt/coder', 100, 'r'),
+    provider: pad('deepseek', 100, 'p'),
+    model: pad('model', 100, 'm'),
+    source: pad('dsh-session-event', 40, 't'),
+    inputTokens: 1,
+    outputTokens: 2,
+  }))
+  const body = JSON.stringify({ events })
+  assert.ok(body.length > 32 * 1024, `batch body must exceed the shared 32 KiB cap (got ${body.length})`)
+  assert.ok(body.length <= 160 * 1024, `batch body must fit the per-route cap (got ${body.length})`)
+  const recorded = expectOk(await post(env, '/api/pm/usage/record', { events }))
+  assert.deepEqual(recorded, { ok: true, accepted: 64, inserted: 64, duplicates: 0 })
+  assert.equal(usageCount(db), 64)
+
+  // The usage route still enforces its own 160 KiB cap.
+  const tooBigUsage = await post(env, '/api/pm/usage/record', {
+    events: [baseEvent({ id: 'big-1' })],
+    pad: 'x'.repeat(160 * 1024),
+  })
+  const tooBigUsageBody = expectError(tooBigUsage, 413, 'payload_too_large')
+  assert.equal(tooBigUsageBody.maxBytes, 160 * 1024)
+
+  // Other routes keep the shared 32 KiB cap (velocity/sample parses the body before any gate).
+  const tooBigSample = await post(env, '/api/pm/velocity/sample', { runningAgents: 1, pad: 'x'.repeat(40 * 1024) })
+  const tooBigSampleBody = expectError(tooBigSample, 413, 'payload_too_large')
+  assert.equal(tooBigSampleBody.maxBytes, 32 * 1024)
+})
+
+// ---------------------------------------------------------------------------
 // GET /api/pm/usage aggregates, cost resolution, breakdowns, window filtering
 // ---------------------------------------------------------------------------
 test('usage read: totals, cost resolution (stored + config + unpriced), byModel/byAgent/byDay/recent and window filtering', async () => {
@@ -419,6 +493,44 @@ test('usage read: totals, cost resolution (stored + config + unpriced), byModel/
 })
 
 // ---------------------------------------------------------------------------
+// Window upper bound: future-dated events are excluded from every aggregate
+// ---------------------------------------------------------------------------
+test('usage read: future-dated events are excluded from the window (totals, byDay, byModel, byAgent, recent)', async () => {
+  const { env, db } = makeEnv()
+  const nowAt = new Date().toISOString()
+  const futureAt = new Date(Date.now() + 10 * DAY_MS).toISOString()
+  insertEvent(db, {
+    id: 'win-1', session_id: 's-win', agent_id: 'agent-win', role_id: 'rt/coder', project_id: PILOT,
+    provider: 'deepseek', model: 'win-model', occurred_at: nowAt, input_tokens: 10, output_tokens: 5,
+  })
+  insertEvent(db, {
+    id: 'fut-1', session_id: 's-fut', agent_id: 'agent-fut', role_id: 'rt/coder', project_id: PILOT,
+    provider: 'deepseek', model: 'fut-model', occurred_at: futureAt, input_tokens: 999, output_tokens: 999, cost_usd: 5,
+  })
+
+  // 60-second "now" window: the future event is above asOf and must not count.
+  const narrow = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}&window=60`))
+  assert.equal(narrow.usage.totals.events, 1)
+  assert.equal(narrow.usage.totals.totalTokens, 15)
+  assert.equal(narrow.usage.totals.costUsd, null)
+  assert.equal(narrow.usage.totals.firstOccurredAt, nowAt)
+  assert.equal(narrow.usage.totals.lastOccurredAt, nowAt)
+  assert.deepEqual(narrow.usage.byModel.map((group) => group.model), ['win-model'])
+  assert.deepEqual(narrow.usage.byAgent.map((group) => group.agentId), ['agent-win'])
+  assert.deepEqual(narrow.usage.byDay.map((point) => point.day), [nowAt.slice(0, 10)])
+  assert.deepEqual(narrow.usage.recent.map((item) => item.id), ['win-1'])
+
+  // Default 30-day window: the future event is >= since but > asOf, so still excluded.
+  const defaulted = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
+  assert.equal(defaulted.usage.totals.events, 1)
+  assert.deepEqual(defaulted.usage.recent.map((item) => item.id), ['win-1'])
+  // A wide 90-day window must not pull the future event in either.
+  const wide = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}&window=7776000`))
+  assert.equal(wide.usage.totals.events, 1)
+  assert.deepEqual(wide.usage.byDay.map((point) => point.day), [nowAt.slice(0, 10)])
+})
+
+// ---------------------------------------------------------------------------
 // Empty project + honest cost null/zero semantics + tolerant price config
 // ---------------------------------------------------------------------------
 test('usage read: empty project is honest (tracked true, zero totals, costUsd null) and cost 0 is distinguished from unpriced', async () => {
@@ -462,11 +574,45 @@ test('usage read: empty project is honest (tracked true, zero totals, costUsd nu
   assert.equal(unpriced.usage.totals.unpricedEvents, 2)
   assert.equal(Number.isFinite(unpriced.usage.totals.costUsd), true, 'priced events still contribute cost')
 
-  // Bare-model price is used when no provider/model key exists.
-  setModelPrices(db, { 'bare-model': { inputUsdPerMillion: 3 } })
+  // Bare-model price is used when no provider/model key exists (all four fields present).
+  setModelPrices(db, { 'bare-model': { inputUsdPerMillion: 3, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 0, cacheWriteUsdPerMillion: 0 } })
   insertEvent(db, { id: 'b-1', session_id: 's-b', project_id: OTHER, model: 'bare-model', occurred_at: daysAgo(1), input_tokens: 1000000 })
   const bare = expectOk(await get(env, `/api/pm/usage?projectId=${OTHER}`))
   assert.equal(bare.usage.totals.costUsd, 3)
+})
+
+// ---------------------------------------------------------------------------
+// Partial price entries are unusable: unpriced, never silently zero-filled
+// ---------------------------------------------------------------------------
+test('usage prices: a price entry needs all four finite non-negative fields; partial entries leave events unpriced', async () => {
+  const { env, db } = makeEnv()
+  setModelPrices(db, {
+    'partial-no-cache': { inputUsdPerMillion: 2, outputUsdPerMillion: 4, cacheReadUsdPerMillion: 1 },
+    'partial-no-input': { outputUsdPerMillion: 1, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 1 },
+    'partial-null': { inputUsdPerMillion: 2, outputUsdPerMillion: null, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 1 },
+    'full-price': { inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.5, cacheWriteUsdPerMillion: 0.25 },
+  })
+  insertEvent(db, { id: 'p-1', session_id: 's-p', project_id: PILOT, model: 'partial-no-cache', occurred_at: daysAgo(1), input_tokens: 1000000, output_tokens: 1000000 })
+  insertEvent(db, { id: 'p-2', session_id: 's-p', project_id: PILOT, model: 'partial-no-input', occurred_at: daysAgo(2), input_tokens: 1000000 })
+  insertEvent(db, { id: 'p-3', session_id: 's-p', project_id: PILOT, model: 'partial-null', occurred_at: daysAgo(3), input_tokens: 1000000 })
+  insertEvent(db, { id: 'p-4', session_id: 's-p', project_id: PILOT, model: 'full-price', occurred_at: daysAgo(4), input_tokens: 1000000 })
+
+  const data = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
+  assert.equal(data.usage.totals.events, 4)
+  assert.equal(data.usage.totals.unpricedEvents, 3, 'partial entries must not price events')
+  assert.equal(data.usage.totals.costUsd, 1, 'only the full entry prices its event')
+  for (const model of ['partial-no-cache', 'partial-no-input', 'partial-null']) {
+    const group = data.usage.byModel.find((entry) => entry.model === model)
+    assert.ok(group, model)
+    assert.equal(group.costUsd, null, model)
+    assert.equal(group.unpricedEvents, 1, model)
+    const recent = data.usage.recent.find((entry) => entry.model === model)
+    assert.equal(recent.status, 'unpriced', model)
+    assert.equal(recent.costUsd, null, model)
+  }
+  const full = data.usage.recent.find((entry) => entry.id === 'p-4')
+  assert.equal(full.status, 'priced')
+  assert.equal(full.costUsd, 1)
 })
 
 // ---------------------------------------------------------------------------

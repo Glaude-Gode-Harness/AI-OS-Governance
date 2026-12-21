@@ -7,10 +7,13 @@
 -- Additive only after 0025/0026/0027/0028/0029/0030/0031/0032/0033/0034/0035/0036:
 -- no existing table, column, row or trigger is dropped or rewritten.
 -- All timestamps are UTC TEXT instants. Token counts are non-negative integers; cost_usd
--- is nullable REAL (NULL = not priced, never 0-by-default). No triggers: usage_event is
--- written only through the host-token-gated PM API and rows are immutable in practice
--- (INSERT ... ON CONFLICT(id) DO NOTHING). Migration ledger bookkeeping is handled by
--- `wrangler d1 migrations` (no ledger insert in this file).
+-- is nullable REAL (NULL = not priced, never 0-by-default). project_id references
+-- project(id); the POST /api/pm/usage/record handler validates every project id and
+-- returns 404 project_not_found before inserting anything, so the FK is a backstop in
+-- environments that enforce foreign keys (the handler is the real guard). No triggers:
+-- usage_event is written only through the host-token-gated PM API and rows are immutable
+-- in practice (INSERT ... ON CONFLICT(id) DO NOTHING). Migration ledger bookkeeping is
+-- handled by `wrangler d1 migrations` (no ledger insert in this file).
 -- Indexes cover the read paths: per-project time window, model price resolution, and
 -- per-session drilldown.
 
@@ -19,7 +22,7 @@ CREATE TABLE IF NOT EXISTS usage_event (
   session_id TEXT NOT NULL,
   agent_id TEXT,
   role_id TEXT,
-  project_id TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES project(id),
   provider TEXT,
   model TEXT,
   occurred_at TEXT NOT NULL,

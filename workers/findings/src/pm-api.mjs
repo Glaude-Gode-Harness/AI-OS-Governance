@@ -21,8 +21,10 @@
  *                                                rewards ledger, automation, watch, timeline, roles,
  *                                                planning assignments
  *   GET  /api/pm/usage?projectId=&window=        token usage + cost totals/breakdowns/recent
- *                                                (usage_event, window 60..7776000, default 30 days)
- *   POST /api/pm/usage/record                    host-only: record 1..64 token usage events (idempotent by id)
+ *                                                (usage_event, window 60..7776000, default 30 days,
+ *                                                bounded above at asOf)
+ *   POST /api/pm/usage/record                    host-only: record 1..64 token usage events for an
+ *                                                existing project (idempotent by id, 160 KiB body cap)
  *   POST /api/pm/focus                           OWNER: upsert project focus
  *   POST /api/pm/velocity                        OWNER: upsert velocity setting
  *   POST /api/pm/velocity/sample                 host-only: append observed seat sample (deduped)
@@ -112,6 +114,9 @@ const USAGE_DEFAULT_WINDOW_SECONDS = 2592000
 const USAGE_MIN_WINDOW_SECONDS = 60
 const USAGE_MAX_WINDOW_SECONDS = 7776000
 const USAGE_MAX_BATCH_EVENTS = 64
+// A full 64-event batch of maximum-length fields is ~140 KiB; the shared 32 KiB
+// body cap would 413 before the batch validator could accept it. Per-route only.
+const USAGE_MAX_BODY_BYTES = 160 * 1024
 const USAGE_MAX_TOKEN_VALUE = 1_000_000_000
 const USAGE_RECENT_LIMIT = 50
 const USAGE_BREAKDOWN_LIMIT = 20
@@ -323,8 +328,9 @@ const USAGE_PRICE_FIELDS = Object.freeze([
 /**
  * Normalise the `usage_model_prices` config value: an object keyed by model id
  * (or `provider/model`) whose entries carry USD-per-million numbers. Missing,
- * garbled or non-object config yields {}. An entry is usable only when at least
- * one price field is a finite number >= 0; omitted price fields mean 0.
+ * garbled or non-object config yields {}. An entry is usable only when ALL four
+ * price fields are finite numbers >= 0; a partial entry is unusable (unpriced),
+ * never zero-filled, so an omitted field can never silently understate cost.
  */
 export function normalizeUsagePrices(rawConfig) {
   if (!isPlainObject(rawConfig)) return {}
@@ -332,16 +338,13 @@ export function normalizeUsagePrices(rawConfig) {
   for (const [key, entry] of Object.entries(rawConfig)) {
     if (!isPlainObject(entry)) continue
     const price = {}
-    let usable = false
     let valid = true
     for (const field of USAGE_PRICE_FIELDS) {
       const value = entry[field]
-      if (value === undefined || value === null) { price[field] = 0; continue }
       if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) { valid = false; break }
       price[field] = value
-      usable = true
     }
-    if (valid && usable) out[key] = price
+    if (valid) out[key] = price
   }
   return out
 }
@@ -894,8 +897,8 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const asOfMs = Date.parse(asOfIso)
     const sinceIso = new Date(asOfMs - windowSeconds * 1000).toISOString()
     const rows = await db.all(
-      'SELECT * FROM usage_event WHERE project_id = ? AND occurred_at >= ? ORDER BY occurred_at ASC, id ASC',
-      [projectId, sinceIso],
+      'SELECT * FROM usage_event WHERE project_id = ? AND occurred_at >= ? AND occurred_at <= ? ORDER BY occurred_at ASC, id ASC',
+      [projectId, sinceIso, asOfIso],
     )
     const prices = await loadUsagePrices(db)
     return buildUsageSummary(rows, { prices })
@@ -1595,10 +1598,21 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   // Usage/cost telemetry (migration 0037): host-records DSH session usage events and
   // reads project totals, cost and breakdowns. Unpriced events are counted, never guessed.
   async function handleUsageRecord(request, env, db, url, nowIso, actor) {
-    const parsed = await parseBody(request)
+    const parsed = await parseBody(request, USAGE_MAX_BODY_BYTES)
     if (parsed.error) return parsed.error
     const { errors, events } = validateUsageBatch(parsed.body)
     if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+    // Every projectId in the batch must exist (batch order names the first unknown).
+    // An orphaned usage_event row would be unreachable by GET /usage and bootstrap, so
+    // reject the whole batch before inserting anything (the table FK is only a backstop).
+    const projectIds = [...new Set(events.map((event) => event.projectId))]
+    const knownRows = await db.all(
+      `SELECT id FROM project WHERE id IN (${projectIds.map(() => '?').join(', ')})`,
+      projectIds,
+    )
+    const knownProjectIds = new Set(knownRows.map((row) => row.id))
+    const unknownProjectId = projectIds.find((projectId) => !knownProjectIds.has(projectId))
+    if (unknownProjectId !== undefined) return fail(404, 'project_not_found', { projectId: unknownProjectId })
     let inserted = 0
     for (const event of events) {
       const result = await db.run(
@@ -3942,9 +3956,9 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     return boardApi(forwardRequest, env)
   }
 
-  async function parseBody(request) {
+  async function parseBody(request, maxBytes = MAX_BODY_BYTES) {
     const text = await request.text()
-    if (text.length > MAX_BODY_BYTES) return { error: fail(413, 'payload_too_large', { maxBytes: MAX_BODY_BYTES }) }
+    if (text.length > maxBytes) return { error: fail(413, 'payload_too_large', { maxBytes }) }
     let body
     try { body = JSON.parse(text) } catch { return { error: fail(400, 'invalid_json') } }
     if (!isPlainObject(body)) return { error: fail(400, 'validation_failed', { errors: ['body must be a JSON object'] }) }
