@@ -20,6 +20,11 @@
  *                                                claims (+evidence), knowledge (BI links/nodes),
  *                                                rewards ledger, automation, watch, timeline, roles,
  *                                                planning assignments
+ *   GET  /api/pm/usage?projectId=&window=        token usage + cost totals/breakdowns/recent
+ *                                                (usage_event, window 60..7776000, default 30 days,
+ *                                                bounded above at asOf)
+ *   POST /api/pm/usage/record                    host-only: record 1..64 token usage events for an
+ *                                                existing project (idempotent by id, 160 KiB body cap)
  *   POST /api/pm/focus                           OWNER: upsert project focus
  *   POST /api/pm/velocity                        OWNER: upsert velocity setting
  *   POST /api/pm/velocity/sample                 host-only: append observed seat sample (deduped)
@@ -105,6 +110,22 @@ const PILOT_PROJECT_ID = 'proj-race-team'
 const DEFAULT_WINDOW_SECONDS = 3600
 const MIN_WINDOW_SECONDS = 60
 const MAX_WINDOW_SECONDS = 86400
+const USAGE_DEFAULT_WINDOW_SECONDS = 2592000
+const USAGE_MIN_WINDOW_SECONDS = 60
+const USAGE_MAX_WINDOW_SECONDS = 7776000
+const USAGE_MAX_BATCH_EVENTS = 64
+// A full 64-event batch of maximum-length fields is ~140 KiB; the shared 32 KiB
+// body cap would 413 before the batch validator could accept it. Per-route only.
+const USAGE_MAX_BODY_BYTES = 160 * 1024
+// Real DSH session totals run into the hundreds of millions per field (one session
+// reached 971,799,807 total / 955,652,096 cacheRead), and a four-way sum can exceed
+// 1e9. Keep a generous per-field bound and a separate bound for the summed total.
+const USAGE_MAX_TOKEN_VALUE = 1_000_000_000_000
+const USAGE_MAX_TOTAL_TOKENS = 4 * USAGE_MAX_TOKEN_VALUE
+const USAGE_RECENT_LIMIT = 50
+const USAGE_BREAKDOWN_LIMIT = 20
+const USAGE_BY_DAY_LIMIT = 92
+const USAGE_PRICE_CONFIG_KEY = 'usage_model_prices'
 const DEFAULT_SAMPLE_INTERVAL_SECONDS = 30
 const MAX_LIMIT = 500
 const MAX_BODY_BYTES = 32 * 1024
@@ -281,6 +302,378 @@ async function nextId(db, table, prefix) {
     if (match) max = Math.max(max, Number(match[1]))
   }
   return `${prefix}-${max + 1}`
+}
+
+// ---------------------------------------------------------------------------
+// Usage/cost telemetry (migration 0037) — pure helpers shared by the record,
+// read and bootstrap handlers and exported for tests.
+// ---------------------------------------------------------------------------
+
+function usageWindowParam(url) {
+  const raw = url.searchParams.get('window')
+  if (raw === null || raw === '') return { value: USAGE_DEFAULT_WINDOW_SECONDS }
+  if (!/^\d+$/.test(raw)) return { error: `window must be an integer between ${USAGE_MIN_WINDOW_SECONDS} and ${USAGE_MAX_WINDOW_SECONDS}` }
+  const n = Number(raw)
+  if (n < USAGE_MIN_WINDOW_SECONDS || n > USAGE_MAX_WINDOW_SECONDS) {
+    return { error: `window must be an integer between ${USAGE_MIN_WINDOW_SECONDS} and ${USAGE_MAX_WINDOW_SECONDS}` }
+  }
+  return { value: n }
+}
+
+const roundUsd = (value) => Math.round(Number(value) * 1e6) / 1e6
+
+const USAGE_PRICE_FIELDS = Object.freeze([
+  'inputUsdPerMillion',
+  'outputUsdPerMillion',
+  'cacheReadUsdPerMillion',
+  'cacheWriteUsdPerMillion',
+])
+
+/**
+ * Normalise the `usage_model_prices` config value: an object keyed by model id
+ * (or `provider/model`) whose entries carry USD-per-million numbers. Missing,
+ * garbled or non-object config yields {}. An entry is usable only when ALL four
+ * price fields are finite numbers >= 0; a partial entry is unusable (unpriced),
+ * never zero-filled, so an omitted field can never silently understate cost.
+ */
+export function normalizeUsagePrices(rawConfig) {
+  if (!isPlainObject(rawConfig)) return {}
+  const out = {}
+  for (const [key, entry] of Object.entries(rawConfig)) {
+    if (!isPlainObject(entry)) continue
+    const price = {}
+    let valid = true
+    for (const field of USAGE_PRICE_FIELDS) {
+      const value = entry[field]
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) { valid = false; break }
+      price[field] = value
+    }
+    if (valid) out[key] = price
+  }
+  return out
+}
+
+/** Resolve a model price by `provider/model` first, then by bare `model`. */
+export function resolveModelPrice(prices, provider, model) {
+  if (!isPlainObject(prices) || typeof model !== 'string' || !model.trim()) return null
+  const modelId = model.trim()
+  if (typeof provider === 'string' && provider.trim()) {
+    const qualified = prices[`${provider.trim()}/${modelId}`]
+    if (qualified) return qualified
+  }
+  return prices[modelId] ?? null
+}
+
+/**
+ * Effective total for one usage_event row: the stored total_tokens when present,
+ * else inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens (reasoning
+ * tokens are excluded from the fallback so they are never double-counted).
+ */
+export function effectiveTotalTokens(row) {
+  if (row.total_tokens !== null && row.total_tokens !== undefined) return Number(row.total_tokens)
+  return Number(row.input_tokens ?? 0)
+    + Number(row.output_tokens ?? 0)
+    + Number(row.cache_read_tokens ?? 0)
+    + Number(row.cache_write_tokens ?? 0)
+}
+
+/**
+ * Resolve one event's cost: a stored cost_usd (non-null) wins; otherwise the
+ * model price config computes input/output/cache-read/cache-write at USD per
+ * million tokens; otherwise the event is unpriced (cost null, never invented).
+ */
+export function resolveUsageCost(row, prices) {
+  if (row.cost_usd !== null && row.cost_usd !== undefined) {
+    const stored = Number(row.cost_usd)
+    if (Number.isFinite(stored)) return { priced: true, costUsd: stored }
+  }
+  const price = resolveModelPrice(prices, row.provider, row.model)
+  if (!price) return { priced: false, costUsd: null }
+  const cost = (
+    Number(row.input_tokens ?? 0) * price.inputUsdPerMillion
+    + Number(row.output_tokens ?? 0) * price.outputUsdPerMillion
+    + Number(row.cache_read_tokens ?? 0) * price.cacheReadUsdPerMillion
+    + Number(row.cache_write_tokens ?? 0) * price.cacheWriteUsdPerMillion
+  ) / 1_000_000
+  return { priced: true, costUsd: roundUsd(cost) }
+}
+
+function emptyTokenTotals() {
+  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens: 0 }
+}
+
+function addRowTokens(acc, row) {
+  acc.inputTokens += Number(row.input_tokens ?? 0)
+  acc.outputTokens += Number(row.output_tokens ?? 0)
+  acc.cacheReadTokens += Number(row.cache_read_tokens ?? 0)
+  acc.cacheWriteTokens += Number(row.cache_write_tokens ?? 0)
+  acc.reasoningTokens += Number(row.reasoning_tokens ?? 0)
+  acc.totalTokens += effectiveTotalTokens(row)
+}
+
+function makeUsageGroup(extra = {}) {
+  return { ...extra, events: 0, ...emptyTokenTotals(), costSum: 0, pricedEvents: 0, unpricedEvents: 0 }
+}
+
+function addUsageEvent(group, row, cost) {
+  group.events += 1
+  addRowTokens(group, row)
+  if (cost.priced) { group.costSum += cost.costUsd; group.pricedEvents += 1 }
+  else group.unpricedEvents += 1
+}
+
+function finalizeUsageGroup(group) {
+  const { costSum, pricedEvents, ...rest } = group
+  return { ...rest, costUsd: pricedEvents > 0 ? roundUsd(costSum) : null }
+}
+
+/**
+ * Build the GET /api/pm/usage payload's `usage` object from usage_event rows.
+ * - totals: sums of tokens (totalTokens uses effectiveTotalTokens per event) and
+ *   priced cost; costUsd is null when nothing is priced, 0 when priced events sum to 0.
+ * - byModel: top 20 (model, provider) groups, largest totalTokens first.
+ * - byAgent: top 20 (agentId, roleId) groups, largest totalTokens first.
+ * - byDay: only UTC days present in the rows, ascending, at most the last 92 days
+ *   (no zero-fill), each { day, events, totalTokens, costUsd|null }.
+ * - recent: latest 50 events, newest occurred_at first, with cost status.
+ */
+export function buildUsageSummary(rows, { prices = {} } = {}) {
+  const totals = makeUsageGroup()
+  totals.firstOccurredAt = null
+  totals.lastOccurredAt = null
+  const modelGroups = new Map()
+  const agentGroups = new Map()
+  const dayGroups = new Map()
+  const recent = []
+  for (const row of rows) {
+    const cost = resolveUsageCost(row, prices)
+    totals.events += 1
+    addRowTokens(totals, row)
+    if (cost.priced) { totals.costSum += cost.costUsd; totals.pricedEvents += 1 }
+    else totals.unpricedEvents += 1
+    const at = typeof row.occurred_at === 'string' ? row.occurred_at : null
+    if (at) {
+      if (totals.firstOccurredAt === null || at < totals.firstOccurredAt) totals.firstOccurredAt = at
+      if (totals.lastOccurredAt === null || at > totals.lastOccurredAt) totals.lastOccurredAt = at
+    }
+    const provider = row.provider ?? null
+    const model = row.model ?? null
+    const modelKey = `${provider ?? ''}\u0000${model ?? ''}`
+    if (!modelGroups.has(modelKey)) modelGroups.set(modelKey, makeUsageGroup({ model, provider }))
+    addUsageEvent(modelGroups.get(modelKey), row, cost)
+    const agentId = row.agent_id ?? null
+    const roleId = row.role_id ?? null
+    const agentKey = `${agentId ?? ''}\u0000${roleId ?? ''}`
+    if (!agentGroups.has(agentKey)) agentGroups.set(agentKey, makeUsageGroup({ agentId, roleId }))
+    addUsageEvent(agentGroups.get(agentKey), row, cost)
+    const day = at ? at.slice(0, 10) : null
+    if (day) {
+      if (!dayGroups.has(day)) dayGroups.set(day, makeUsageGroup({ day }))
+      addUsageEvent(dayGroups.get(day), row, cost)
+    }
+    recent.push({
+      id: row.id,
+      sessionId: row.session_id ?? null,
+      agentId,
+      roleId,
+      provider,
+      model,
+      occurredAt: at,
+      inputTokens: Number(row.input_tokens ?? 0),
+      outputTokens: Number(row.output_tokens ?? 0),
+      cacheReadTokens: Number(row.cache_read_tokens ?? 0),
+      cacheWriteTokens: Number(row.cache_write_tokens ?? 0),
+      reasoningTokens: Number(row.reasoning_tokens ?? 0),
+      totalTokens: effectiveTotalTokens(row),
+      costUsd: cost.priced ? cost.costUsd : null,
+      status: cost.priced ? 'priced' : 'unpriced',
+    })
+  }
+  const byModel = [...modelGroups.values()]
+    .sort((a, b) => (b.totalTokens - a.totalTokens) || (b.events - a.events)
+      || String(a.model ?? '').localeCompare(String(b.model ?? ''))
+      || String(a.provider ?? '').localeCompare(String(b.provider ?? '')))
+    .slice(0, USAGE_BREAKDOWN_LIMIT)
+    .map(finalizeUsageGroup)
+  const byAgent = [...agentGroups.values()]
+    .sort((a, b) => (b.totalTokens - a.totalTokens) || (b.events - a.events)
+      || String(a.agentId ?? '').localeCompare(String(b.agentId ?? ''))
+      || String(a.roleId ?? '').localeCompare(String(b.roleId ?? '')))
+    .slice(0, USAGE_BREAKDOWN_LIMIT)
+    .map(finalizeUsageGroup)
+  const byDay = [...dayGroups.values()]
+    .sort((a, b) => String(a.day).localeCompare(String(b.day)))
+    .slice(-USAGE_BY_DAY_LIMIT)
+    .map((group) => ({
+      day: group.day,
+      events: group.events,
+      totalTokens: group.totalTokens,
+      costUsd: group.pricedEvents > 0 ? roundUsd(group.costSum) : null,
+    }))
+  recent.sort((a, b) => {
+    const at = String(b.occurredAt ?? '').localeCompare(String(a.occurredAt ?? ''))
+    if (at !== 0) return at
+    return String(b.id ?? '').localeCompare(String(a.id ?? ''))
+  })
+  return {
+    totals: {
+      events: totals.events,
+      inputTokens: totals.inputTokens,
+      outputTokens: totals.outputTokens,
+      cacheReadTokens: totals.cacheReadTokens,
+      cacheWriteTokens: totals.cacheWriteTokens,
+      reasoningTokens: totals.reasoningTokens,
+      totalTokens: totals.totalTokens,
+      costUsd: totals.pricedEvents > 0 ? roundUsd(totals.costSum) : null,
+      unpricedEvents: totals.unpricedEvents,
+      firstOccurredAt: totals.firstOccurredAt,
+      lastOccurredAt: totals.lastOccurredAt,
+    },
+    byModel,
+    byAgent,
+    byDay,
+    recent: recent.slice(0, USAGE_RECENT_LIMIT),
+  }
+}
+
+export function emptyProjectUsageSummary() {
+  return { events: 0, totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, costUsd: null, unpricedEvents: 0 }
+}
+
+/**
+ * Build per-project all-time usage summaries from the one grouped
+ * (project_id, model, provider) aggregate query. Stored cost_usd wins per event;
+ * events without a stored cost use the model price config when present, else
+ * count as unpriced. costUsd is null when no event in the project is priced.
+ */
+export function summarizeProjectUsage(groupedRows, prices = {}) {
+  const accumulators = new Map()
+  for (const row of groupedRows) {
+    const projectId = row.project_id
+    if (!accumulators.has(projectId)) {
+      accumulators.set(projectId, { events: 0, ...emptyTokenTotals(), costSum: 0, pricedEvents: 0, unpricedEvents: 0 })
+    }
+    const acc = accumulators.get(projectId)
+    acc.events += Number(row.events ?? 0)
+    acc.inputTokens += Number(row.input_tokens ?? 0)
+    acc.outputTokens += Number(row.output_tokens ?? 0)
+    acc.cacheReadTokens += Number(row.cache_read_tokens ?? 0)
+    acc.cacheWriteTokens += Number(row.cache_write_tokens ?? 0)
+    acc.reasoningTokens += Number(row.reasoning_tokens ?? 0)
+    acc.totalTokens += Number(row.total_tokens ?? 0)
+    acc.costSum += Number(row.stored_cost_usd ?? 0)
+    acc.pricedEvents += Number(row.stored_priced_events ?? 0)
+    let unpriced = Number(row.unpriced_events ?? 0)
+    if (unpriced > 0) {
+      const price = resolveModelPrice(prices, row.provider, row.model)
+      if (price) {
+        acc.costSum += (
+          Number(row.unpriced_input_tokens ?? 0) * price.inputUsdPerMillion
+          + Number(row.unpriced_output_tokens ?? 0) * price.outputUsdPerMillion
+          + Number(row.unpriced_cache_read_tokens ?? 0) * price.cacheReadUsdPerMillion
+          + Number(row.unpriced_cache_write_tokens ?? 0) * price.cacheWriteUsdPerMillion
+        ) / 1_000_000
+        acc.pricedEvents += unpriced
+        unpriced = 0
+      }
+    }
+    acc.unpricedEvents += unpriced
+  }
+  const summaries = new Map()
+  for (const [projectId, acc] of accumulators) {
+    summaries.set(projectId, {
+      events: acc.events,
+      totalTokens: acc.totalTokens,
+      inputTokens: acc.inputTokens,
+      outputTokens: acc.outputTokens,
+      cacheReadTokens: acc.cacheReadTokens,
+      cacheWriteTokens: acc.cacheWriteTokens,
+      reasoningTokens: acc.reasoningTokens,
+      costUsd: acc.pricedEvents > 0 ? roundUsd(acc.costSum) : null,
+      unpricedEvents: acc.unpricedEvents,
+    })
+  }
+  return summaries
+}
+
+const USAGE_EVENT_ALLOWED_FIELDS = Object.freeze([
+  'id', 'sessionId', 'agentId', 'roleId', 'projectId', 'provider', 'model', 'occurredAt',
+  'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens',
+  'totalTokens', 'costUsd', 'source',
+])
+
+/**
+ * Validate a POST /api/pm/usage/record batch strictly. Returns {errors, events};
+ * rows are normalized to the usage_event column shape when errors is empty.
+ */
+export function validateUsageBatch(body) {
+  const errors = []
+  const keyCheck = checkKeys(body, { required: ['events'], allowed: ['events'] })
+  errors.push(...keyCheck.errors)
+  if (!isPlainObject(body)) return { errors, events: [] }
+  const rawEvents = body.events
+  if (has(body, 'events')) {
+    if (!Array.isArray(rawEvents)) {
+      errors.push('events must be a non-empty array of event objects')
+    } else if (rawEvents.length < 1 || rawEvents.length > USAGE_MAX_BATCH_EVENTS) {
+      errors.push(`events must contain between 1 and ${USAGE_MAX_BATCH_EVENTS} events`)
+    }
+  }
+  const normalized = []
+  if (Array.isArray(rawEvents)) {
+    rawEvents.forEach((event, index) => {
+      const prefix = `events[${index}]`
+      if (!isPlainObject(event)) { errors.push(`${prefix} must be a JSON object`); return }
+      for (const key of Object.keys(event)) {
+        if (!USAGE_EVENT_ALLOWED_FIELDS.includes(key)) errors.push(`unknown field: ${prefix}.${key}`)
+      }
+      const item = {}
+      if (!singleLine(event.id, 160)) errors.push(`${prefix}.id must be a single-line string of 1..160 characters`)
+      else item.id = event.id.trim()
+      if (!singleLine(event.sessionId, 160)) errors.push(`${prefix}.sessionId must be a single-line string of 1..160 characters`)
+      else item.sessionId = event.sessionId.trim()
+      if (!singleLine(event.projectId, 64)) errors.push(`${prefix}.projectId must be a single-line string of 1..64 characters`)
+      else item.projectId = event.projectId.trim()
+      const optionalText = (field, max, fallback = null) => {
+        const value = event[field]
+        if (value === undefined || value === null) return fallback
+        if (!singleLine(value, max)) { errors.push(`${prefix}.${field} must be a single-line string of at most ${max} characters`); return fallback }
+        return value.trim()
+      }
+      item.agentId = optionalText('agentId', 160)
+      item.roleId = optionalText('roleId', 100)
+      item.provider = optionalText('provider', 100)
+      item.model = optionalText('model', 100)
+      item.source = optionalText('source', 40, 'dsh-session-event')
+      item.occurredAt = isoOrNull(event.occurredAt, `${prefix}.occurredAt`, errors)
+      const tokenField = (field) => {
+        const value = event[field]
+        if (value === undefined) return 0
+        if (!Number.isInteger(value) || value < 0 || value > USAGE_MAX_TOKEN_VALUE) {
+          errors.push(`${prefix}.${field} must be an integer between 0 and ${USAGE_MAX_TOKEN_VALUE}`)
+          return 0
+        }
+        return value
+      }
+      item.inputTokens = tokenField('inputTokens')
+      item.outputTokens = tokenField('outputTokens')
+      item.cacheReadTokens = tokenField('cacheReadTokens')
+      item.cacheWriteTokens = tokenField('cacheWriteTokens')
+      item.reasoningTokens = tokenField('reasoningTokens')
+      if (event.totalTokens === undefined || event.totalTokens === null) item.totalTokens = null
+      else if (!Number.isInteger(event.totalTokens) || event.totalTokens < 0 || event.totalTokens > USAGE_MAX_TOTAL_TOKENS) {
+        errors.push(`${prefix}.totalTokens must be an integer between 0 and ${USAGE_MAX_TOTAL_TOKENS} or null`)
+        item.totalTokens = null
+      } else item.totalTokens = event.totalTokens
+      if (event.costUsd === undefined || event.costUsd === null) item.costUsd = null
+      else if (typeof event.costUsd !== 'number' || !Number.isFinite(event.costUsd) || event.costUsd < 0) {
+        errors.push(`${prefix}.costUsd must be a number >= 0 or null`)
+        item.costUsd = null
+      } else item.costUsd = event.costUsd
+      normalized.push(item)
+    })
+  }
+  return { errors, events: normalized }
 }
 
 export function createPmApi({ now = () => new Date().toISOString(), boardApi = null } = {}) {
@@ -497,6 +890,50 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
         : null,
       pendingNotifications: Number(pendingRow?.n ?? 0),
     }
+  }
+
+  async function loadUsagePrices(db) {
+    // Tolerate a missing/garbled config row: readConfig falls back to {}.
+    return normalizeUsagePrices(await readConfig(db, USAGE_PRICE_CONFIG_KEY, {}))
+  }
+
+  async function loadUsageSummary(db, projectId, windowSeconds, asOfIso) {
+    const asOfMs = Date.parse(asOfIso)
+    const sinceIso = new Date(asOfMs - windowSeconds * 1000).toISOString()
+    const rows = await db.all(
+      'SELECT * FROM usage_event WHERE project_id = ? AND occurred_at >= ? AND occurred_at <= ? ORDER BY occurred_at ASC, id ASC',
+      [projectId, sinceIso, asOfIso],
+    )
+    const prices = await loadUsagePrices(db)
+    return buildUsageSummary(rows, { prices })
+  }
+
+  async function loadProjectUsageSummaries(db) {
+    // One GROUP BY query for every project (never per-project queries). Token sums are
+    // split between stored-priced and unpriced events so stored cost_usd wins per event
+    // and unpriced events can still be priced from usage_model_prices when configured.
+    const rows = await db.all(
+      `SELECT project_id, model, provider,
+              COUNT(*) AS events,
+              SUM(input_tokens) AS input_tokens,
+              SUM(output_tokens) AS output_tokens,
+              SUM(cache_read_tokens) AS cache_read_tokens,
+              SUM(cache_write_tokens) AS cache_write_tokens,
+              SUM(reasoning_tokens) AS reasoning_tokens,
+              SUM(CASE WHEN total_tokens IS NOT NULL THEN total_tokens
+                       ELSE input_tokens + output_tokens + cache_read_tokens + cache_write_tokens END) AS total_tokens,
+              SUM(CASE WHEN cost_usd IS NOT NULL THEN 1 ELSE 0 END) AS stored_priced_events,
+              SUM(CASE WHEN cost_usd IS NOT NULL THEN cost_usd ELSE 0 END) AS stored_cost_usd,
+              SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) AS unpriced_events,
+              SUM(CASE WHEN cost_usd IS NULL THEN input_tokens ELSE 0 END) AS unpriced_input_tokens,
+              SUM(CASE WHEN cost_usd IS NULL THEN output_tokens ELSE 0 END) AS unpriced_output_tokens,
+              SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END) AS unpriced_cache_read_tokens,
+              SUM(CASE WHEN cost_usd IS NULL THEN cache_write_tokens ELSE 0 END) AS unpriced_cache_write_tokens
+       FROM usage_event
+       GROUP BY project_id, model, provider`,
+    )
+    const prices = await loadUsagePrices(db)
+    return summarizeProjectUsage(rows, prices)
   }
 
   async function loadPlanning(db, seats, nowIso) {
@@ -1080,6 +1517,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const projectRows = await db.all('SELECT * FROM project ORDER BY name, id LIMIT 500')
     const taskRows = await db.all('SELECT project_id, status, COUNT(*) AS n FROM task GROUP BY project_id, status')
     const goalRows = await db.all('SELECT project_id, status, COUNT(*) AS n FROM goal GROUP BY project_id, status')
+    const usageByProject = await loadProjectUsageSummaries(db)
     const taskByProject = new Map()
     for (const row of taskRows) {
       if (!taskByProject.has(row.project_id)) taskByProject.set(row.project_id, {})
@@ -1122,6 +1560,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
         goalCount: goals,
         taskCount: tasks,
         openTaskCount: openTasks,
+        usage: usageByProject.get(row.id) ?? emptyProjectUsageSummary(),
       }
     })
     items.sort((a, b) => (a.isPilot === b.isPilot
@@ -1157,6 +1596,67 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
         observedStatuses: [...PM_OBSERVED_STATUSES],
         commandTypes: [...PM_COMMAND_TYPES],
       },
+    })
+  }
+
+  // Usage/cost telemetry (migration 0037): host-records DSH session usage events and
+  // reads project totals, cost and breakdowns. Unpriced events are counted, never guessed.
+  async function handleUsageRecord(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request, USAGE_MAX_BODY_BYTES)
+    if (parsed.error) return parsed.error
+    const { errors, events } = validateUsageBatch(parsed.body)
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+    // Every projectId in the batch must exist (batch order names the first unknown).
+    // An orphaned usage_event row would be unreachable by GET /usage and bootstrap, so
+    // reject the whole batch before inserting anything (the table FK is only a backstop).
+    const projectIds = [...new Set(events.map((event) => event.projectId))]
+    const knownRows = await db.all(
+      `SELECT id FROM project WHERE id IN (${projectIds.map(() => '?').join(', ')})`,
+      projectIds,
+    )
+    const knownProjectIds = new Set(knownRows.map((row) => row.id))
+    const unknownProjectId = projectIds.find((projectId) => !knownProjectIds.has(projectId))
+    if (unknownProjectId !== undefined) return fail(404, 'project_not_found', { projectId: unknownProjectId })
+    let inserted = 0
+    for (const event of events) {
+      const result = await db.run(
+        `INSERT INTO usage_event (id, session_id, agent_id, role_id, project_id, provider, model, occurred_at,
+           input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
+           cost_usd, source, recorded_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO NOTHING`,
+        [
+          event.id, event.sessionId, event.agentId, event.roleId, event.projectId, event.provider, event.model,
+          event.occurredAt, event.inputTokens, event.outputTokens, event.cacheReadTokens, event.cacheWriteTokens,
+          event.reasoningTokens, event.totalTokens, event.costUsd, event.source, nowIso,
+        ],
+      )
+      const changes = Number(result?.changes ?? result?.meta?.changes ?? result?.rowsWritten ?? result?.meta?.rows_written ?? 0)
+      if (changes > 0) inserted += 1
+    }
+    return json(200, {
+      ok: true,
+      accepted: events.length,
+      inserted,
+      duplicates: events.length - inserted,
+    })
+  }
+
+  async function handleUsageGet(request, env, db, url, nowIso) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (url.searchParams.get('projectId') || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID).trim()
+    const window = usageWindowParam(url)
+    if (window.error) return fail(400, 'validation_failed', { errors: [window.error] })
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    const usage = await loadUsageSummary(db, projectId, window.value, nowIso)
+    return json(200, {
+      ok: true,
+      projectId,
+      windowSeconds: window.value,
+      asOf: nowIso,
+      tracked: true,
+      usage,
     })
   }
 
@@ -3460,9 +3960,9 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     return boardApi(forwardRequest, env)
   }
 
-  async function parseBody(request) {
+  async function parseBody(request, maxBytes = MAX_BODY_BYTES) {
     const text = await request.text()
-    if (text.length > MAX_BODY_BYTES) return { error: fail(413, 'payload_too_large', { maxBytes: MAX_BODY_BYTES }) }
+    if (text.length > maxBytes) return { error: fail(413, 'payload_too_large', { maxBytes }) }
     let body
     try { body = JSON.parse(text) } catch { return { error: fail(400, 'invalid_json') } }
     if (!isPlainObject(body)) return { error: fail(400, 'validation_failed', { errors: ['body must be a JSON object'] }) }
@@ -3475,6 +3975,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   const GET_ROUTES = {
     '/api/pm/bootstrap': handleBootstrap,
     '/api/pm/dashboard': handleDashboard,
+    '/api/pm/usage': handleUsageGet,
     '/api/pm/agents': handleAgentsGet,
     '/api/pm/agent/commands': handleAgentCommandsGet,
     '/api/pm/knowledge': handleKnowledgeGet,
@@ -3501,6 +4002,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/intake': handleIntake,
     '/api/pm/chat-update': handleChatUpdate,
     '/api/pm/relay/send': handleRelaySend,
+    '/api/pm/usage/record': handleUsageRecord,
   }
 
   return async function handle(request, env) {
@@ -3661,6 +4163,17 @@ export const PM_TOOLS = [
       properties: {
         projectId: { type: 'string', description: 'Project id (default pilot project; single-line, <=64 chars).' },
         windowSeconds: { type: 'integer', minimum: MIN_WINDOW_SECONDS, maximum: MAX_WINDOW_SECONDS, description: 'Velocity measurement window in seconds (integer between 60 and 86400; values outside that range fail validation_failed before any API call).' },
+      },
+    },
+  },
+  {
+    name: 'project_usage_get',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: read project token usage and cost telemetry (usage_event rows read live from D1 via GET /api/pm/usage). Returns {projectId, windowSeconds, asOf, tracked, usage} where usage has totals (events, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, totalTokens, costUsd — null when no event is priced — and unpricedEvents, firstOccurredAt, lastOccurredAt), byModel (top 20 model/provider groups), byAgent (top 20 agent/role groups), byDay (present UTC days only, ascending, max 92) and recent (latest 50 events with costUsd and status priced|unpriced). Cost comes from a stored event cost or the usage_model_prices config; unpriced events are counted, never invented. No writes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Project id (default pilot project; single-line, <=64 chars).' },
+        windowSeconds: { type: 'integer', minimum: USAGE_MIN_WINDOW_SECONDS, maximum: USAGE_MAX_WINDOW_SECONDS, description: 'Usage window in seconds (integer between 60 and 7776000; default 2592000 = 30 days; values outside that range fail validation_failed before any API call).' },
       },
     },
   },
@@ -3901,6 +4414,17 @@ export async function handlePmTool({ env, pmApi, name, args = {} } = {}) {
     if (args.windowSeconds !== undefined) params.push(`windowSeconds=${args.windowSeconds}`)
     const query = params.length > 0 ? `?${params.join('&')}` : ''
     return pmToolResult(await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard${query}`))
+  }
+  if (name === 'project_usage_get') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    const filters = normalizeOptionalStrings(args, ['projectId'])
+    if (filters.projectId !== undefined && !singleLine(filters.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
+    if (args.windowSeconds !== undefined && (!Number.isInteger(args.windowSeconds) || args.windowSeconds < USAGE_MIN_WINDOW_SECONDS || args.windowSeconds > USAGE_MAX_WINDOW_SECONDS)) return { ok: false, status: 400, error: 'validation_failed', errors: [`windowSeconds must be an integer between ${USAGE_MIN_WINDOW_SECONDS} and ${USAGE_MAX_WINDOW_SECONDS}`] }
+    const params = []
+    if (filters.projectId !== undefined) params.push(`projectId=${encodeURIComponent(filters.projectId.trim())}`)
+    if (args.windowSeconds !== undefined) params.push(`window=${args.windowSeconds}`)
+    const query = params.length > 0 ? `?${params.join('&')}` : ''
+    return pmToolResult(await callPmInternal(pmApi, env, 'GET', `/api/pm/usage${query}`))
   }
   return null
 }
