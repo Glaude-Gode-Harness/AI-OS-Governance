@@ -13,6 +13,7 @@ import { createPmApi, PM_TOOLS, handlePmTool } from './pm-api.mjs'
 import { biApi } from './bi-ingest.mjs'
 import { biReadApi, BI_READ_TOOLS, handleBiReadTool } from './bi-read.mjs'
 import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRoutingTool } from './approval-routing.mjs'
+import { createProfileApi } from './profile-api.mjs'
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -57,6 +58,9 @@ const pmApi = createPmApi({ boardApi })
 // DB-governed Watchdog approval routing (migration 0031): findings bearer gate runs first,
 // then approval-routing enforces the Host token on every route.
 const approvalRoutingApi = createApprovalRoutingApi()
+// Harness-profile registry (migration 0038): reads are bearer-gated at the outer `/api/`
+// guard; writes additionally require x-host-token inside profile-api.
+const profileApi = createProfileApi()
 
 async function all(env, sql, ...params) {
   const { results } = await env.FINDINGS_DB.prepare(sql).bind(...params).all()
@@ -378,6 +382,7 @@ async function handleApi(request, env, url) {
   if (path.startsWith('/api/pm/')) return pmApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/board/')) return boardApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/approval-routing/')) return approvalRoutingApi(request, { ...env, DB: env.FINDINGS_DB })
+  if (path.startsWith('/api/profile/')) return profileApi(request, { ...env, DB: env.FINDINGS_DB })
 
   const actor = actorOf(request)
   const agentResponse = await handleAgentApi(request, env, url, { hostAuthorized: hostTokenOk(request, env) })
