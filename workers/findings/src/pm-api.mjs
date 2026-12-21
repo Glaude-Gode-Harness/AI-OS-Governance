@@ -46,6 +46,8 @@
  *   GET  /api/pm/task-detail?taskId=             task + goal + runbook assignments + artifacts + evidence + events
  *   POST /api/pm/relay/send                      HOST-ONLY Watchdog relay send (T-694): watchdog-sourced row to an
  *                                                agent id (idempotent by correlationId; sender is never client-supplied)
+ *   Internal only (never mounted externally): GET /api/board/events is bridged to board-api
+ *                                                for the read-only MCP tool `project_activity_list`.
  * * Write routes validate a strict field allowlist (unknown fields, oversized prose-only
  * payloads, wrong types and non-ISO timestamps are rejected with 400 validation_failed);
  * no route writes freeform prose into a board record.
@@ -3502,6 +3504,14 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     try {
       const url = new URL(request.url)
       const path = url.pathname.replace(/\/+$/, '')
+      // Internal read bridge for the MCP `project_activity_list` tool: the board event
+      // feed is owned by board-api, and this handler is only mounted for /api/pm/* in
+      // index.mjs, so this is not an external HTTP route (host token required).
+      if (path === '/api/board/events' && request.method === 'GET') {
+        if (!env?.HOST_TOKEN || request.headers.get('x-host-token') !== env.HOST_TOKEN) return fail(403, 'host_token_required')
+        if (typeof boardApi !== 'function') return fail(500, 'board_api_unavailable')
+        return boardApi(request, env)
+      }
       if (!path.startsWith('/api/pm/')) return fail(404, 'not_found')
       if (!env?.HOST_TOKEN || request.headers.get('x-host-token') !== env.HOST_TOKEN) return fail(403, 'host_token_required')
       const db = env.PM_DB_ADAPTER ?? d1Adapter(env.DB)
@@ -3597,6 +3607,60 @@ export const PM_TOOLS = [
       },
     },
   },
+  {
+    name: 'project_goals_list',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: list a project\'s PM goals (goal rows read live from D1 via GET /api/pm/dashboard). Goals are filtered by status when given and sliced to limit (default 50, max 200). Returns {projectId, goalCounts (total, byStatus, overdue), count, total, goals}. No writes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Project id (default pilot project; single-line, <=64 chars).' },
+        status: { type: 'string', enum: [...PM_GOAL_STATUSES], description: 'Exact goal status filter.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Maximum goals returned (default 50, max 200).' },
+      },
+    },
+  },
+  {
+    name: 'project_focus_get',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: read the project\'s current focus record (focus row read live from D1 via GET /api/pm/bootstrap). Returns {projectId, focus} — objective, stage, activeGoalId, successCriteria, knowledgeRefs, setBy, setAt, revision (focus is null when none is recorded). No writes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Project id (default pilot project; single-line, <=64 chars).' },
+      },
+    },
+  },
+  {
+    name: 'project_agents_list',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: list project agent seats (live D1 seat rows via GET /api/pm/agents). Returns the payload {projectId, asOf, count, agents (seats: sessionId, roleId, controlState, observedStatus, effectiveStatus, currentTaskId), velocity (incl. maxAgents), automation (enabled, pilotProjectId, dispatch/sample settings)}. No writes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Project id (default pilot project; single-line, <=64 chars).' },
+      },
+    },
+  },
+  {
+    name: 'project_activity_list',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: list live board activity events (board_event rows live from D1 via GET /api/board/events), ordered by seq. Returns {events} — rows with seq, id, entityType/entityId, eventType, actor, actorSession, at, revisionBefore/revisionAfter, before/after — for events after the `after` seq cursor, up to limit (default 100, max 500). No writes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        after: { type: 'integer', minimum: 0, description: 'Sequence cursor: return events with seq > after (default 0).' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum events returned (default 100, max 500).' },
+      },
+    },
+  },
+  {
+    name: 'project_dashboard',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: read the full project dashboard (live D1 rows via GET /api/pm/dashboard). Returns the dashboard payload: projectId, asOf, windowSeconds, project, focus, goals, goalCounts, tasks, taskCounts, team, teamCounts, velocity (setting + observed), approvals, claims, claimCounts, knowledge (BI links/nodes), rewards, automation, watch, timeline, roles, planningAssignments, pagination. No writes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Project id (default pilot project; single-line, <=64 chars).' },
+        windowSeconds: { type: 'integer', minimum: 1, description: 'Velocity measurement window in seconds (positive integer; the PM API accepts 60..86400 and rejects values outside that range with validation_failed).' },
+      },
+    },
+  },
 ]
 
 async function callPmInternal(pmApi, env, method, path, body) {
@@ -3671,6 +3735,65 @@ export async function handlePmTool({ env, pmApi, name, args = {} } = {}) {
       counts,
       tasks: selected,
     }
+  }
+  if (name === 'project_goals_list') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    const filters = normalizeOptionalStrings(args, ['projectId', 'status'])
+    if (filters.projectId !== undefined && !singleLine(filters.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
+    if (filters.status !== undefined && !PM_GOAL_STATUSES.includes(filters.status)) return { ok: false, status: 400, error: 'validation_failed', errors: [`status must be one of: ${PM_GOAL_STATUSES.join(', ')}`] }
+    if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 200)) return { ok: false, status: 400, error: 'validation_failed', errors: ['limit must be an integer between 1 and 200'] }
+    const limit = args.limit ?? 50
+    const query = filters.projectId ? `?projectId=${encodeURIComponent(filters.projectId.trim())}` : ''
+    const outcome = await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard${query}`)
+    if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
+    const dashboard = outcome.data
+    let goals = Array.isArray(dashboard.goals) ? dashboard.goals : []
+    if (filters.status !== undefined) goals = goals.filter((goal) => goal.status === filters.status)
+    const selected = goals.slice(0, limit)
+    return {
+      ok: true,
+      status: 200,
+      projectId: dashboard.projectId,
+      goalCounts: dashboard.goalCounts ?? {},
+      count: selected.length,
+      total: goals.length,
+      goals: selected,
+    }
+  }
+  if (name === 'project_focus_get') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    const filters = normalizeOptionalStrings(args, ['projectId'])
+    if (filters.projectId !== undefined && !singleLine(filters.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
+    const query = filters.projectId ? `?projectId=${encodeURIComponent(filters.projectId.trim())}` : ''
+    const outcome = await callPmInternal(pmApi, env, 'GET', `/api/pm/bootstrap${query}`)
+    if (outcome.status !== 200 || !outcome.data?.ok) return pmToolResult(outcome)
+    return { ok: true, status: 200, projectId: outcome.data.projectId, focus: outcome.data.focus ?? null }
+  }
+  if (name === 'project_agents_list') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    const filters = normalizeOptionalStrings(args, ['projectId'])
+    if (filters.projectId !== undefined && !singleLine(filters.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
+    const query = filters.projectId ? `?projectId=${encodeURIComponent(filters.projectId.trim())}` : ''
+    return pmToolResult(await callPmInternal(pmApi, env, 'GET', `/api/pm/agents${query}`))
+  }
+  if (name === 'project_activity_list') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    if (args.after !== undefined && (!Number.isInteger(args.after) || args.after < 0)) return { ok: false, status: 400, error: 'validation_failed', errors: ['after must be an integer >= 0'] }
+    if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 500)) return { ok: false, status: 400, error: 'validation_failed', errors: ['limit must be an integer between 1 and 500'] }
+    const after = args.after ?? 0
+    const limit = args.limit ?? 100
+    return pmToolResult(await callPmInternal(pmApi, env, 'GET', `/api/board/events?after=${after}&limit=${limit}`))
+  }
+  if (name === 'project_dashboard') {
+    if (!isPlainObject(args)) return { ok: false, status: 400, error: 'validation_failed', errors: ['arguments must be an object'] }
+    const filters = normalizeOptionalStrings(args, ['projectId'])
+    if (filters.projectId !== undefined && !singleLine(filters.projectId, 64)) return { ok: false, status: 400, error: 'validation_failed', errors: ['projectId must be a single-line string of at most 64 characters'] }
+    if (args.windowSeconds !== undefined && (!Number.isInteger(args.windowSeconds) || args.windowSeconds < 1)) return { ok: false, status: 400, error: 'validation_failed', errors: ['windowSeconds must be a positive integer'] }
+    const params = []
+    if (filters.projectId !== undefined) params.push(`projectId=${encodeURIComponent(filters.projectId.trim())}`)
+    if (args.windowSeconds !== undefined) params.push(`windowSeconds=${args.windowSeconds}`)
+    const query = params.length > 0 ? `?${params.join('&')}` : ''
+    return pmToolResult(await callPmInternal(pmApi, env, 'GET', `/api/pm/dashboard${query}`))
   }
   return null
 }
