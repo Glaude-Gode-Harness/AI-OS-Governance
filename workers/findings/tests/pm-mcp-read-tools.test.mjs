@@ -19,6 +19,7 @@ const SQL = [
   readFileSync(new URL('0031_approval_routing.sql', ROOT), 'utf8'),
   readFileSync(new URL('0032_approval_routing_plan_delegation.sql', ROOT), 'utf8'),
   readFileSync(new URL('0033_pm_control_plane.sql', ROOT), 'utf8'),
+  readFileSync(new URL('0037_usage_events.sql', MIG), 'utf8'),
 ]
 const FINDINGS = 'findings-test'
 const HOST = 'host-test'
