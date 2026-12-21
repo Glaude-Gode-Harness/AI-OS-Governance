@@ -290,6 +290,61 @@ speed/transparency/control), `productDomain`, `valueCategories`, `evidence[]`
 `impact` 1–5, `effort`, `confidence`, `sourceMaturity`, `risks`, `relatedFindings`,
 `status`. Evidence is stored separately and returned with `get`.
 
+## Harness-profile registry (`/api/profile/*`, migration 0038)
+
+Governed Harness-profile registry in the findings D1: tracks user profiles and harness
+profiles, reserved ports, desired vs observed checkout SHA, and health. Schema revised
+per Cloudflare peer review. This slice is **governance only** (migration + Worker routes +
+tests).
+
+### Routes (all JSON, camelCase, UTC ISO timestamps)
+
+- `GET /api/profile/harness?user_id=&host=&lifecycle=&limit=&offset=` — list profiles
+  (newest first) with each profile's current active port row (`reserved`/`running`) and
+  latest run. Filters by `user_id` (owner), **not** `created_by`. Bounded (`limit` default
+  50, max 200).
+- `GET /api/profile/harness/:id` — one profile plus its port rows and recent runs.
+- `POST /api/profile/harness` — register / update / retire (Host-only). Body:
+  `{id?, user_id, name, role, host, profile_dir, desired_checkout_path?, desired_checkout_sha?,
+  lifecycle?, superseded_by?, port?, expectedRevision?}`. Create (no `id`) mints a ULID id;
+  update (`id` present) requires `expectedRevision` CAS. Validated values: `name` single-line
+  ≤64; `role` ∈ `admin|staging|dev|worker|advisor`; `host` ∈ `wsl|windows|macos`; `port`
+  integer 1..65535; `lifecycle` ∈ `active|retired|superseded`; `desired_checkout_sha` 40-hex.
+- `POST /api/profile/harness/:id/run` — insert a run observation
+  (`observed_checkout_path/sha`, `health` ∈ `healthy|failed|running|unknown`, `port`,
+  `started_at`/`last_heartbeat_at`/`ended_at`/`error`). When `health='running'`, the matching
+  port row is set `state='running'`.
+
+### Auth
+
+The Worker bearer gate (`Authorization: Bearer FINDINGS_TOKEN`) runs first for every
+`/api/*` route in `index.mjs`. Reads (`GET`) therefore need only the bearer token; writes
+(`POST`) additionally require `x-host-token` (Host-only — no agent self-write). Missing host
+token on a write returns `403 host_token_required`; missing/invalid bearer returns `401`.
+
+### Free-port insert-and-catch contract
+
+Port allocation is **insert-and-catch, never check-then-insert**: the `INSERT INTO
+harness_profile_port` hits the partial unique index `ux_profile_port_active (host, port)
+WHERE state IN ('reserved','running')` and the resulting unique violation is typed
+`port_conflict` (409). The profile identity `UNIQUE(host, user_id, name)` violation is typed
+`profile_conflict` (409). The two are distinguished by the constraint/column names in the
+error message. Updates use a revision CAS; a mismatch returns `cas_conflict` (409).
+
+### Retire / release semantics
+
+Retiring (`lifecycle='retired'`) sets the profile lifecycle **and** releases its active port
+(`state='released'`, `released_at` set), so the `(host, port)` slot becomes reusable.
+`superseded_by` records a promotion edge and forces `lifecycle='superseded'` (which also
+releases the active port). Allowed values are enforced in the Worker, not via CHECK
+constraints, to keep D1 simple.
+
+### Follow-ups (not in this repo/slice)
+
+The findings-mcp MCP read tools for this registry and the `wrangler d1 migrations apply`
+deploy step are a **separate follow-up**; this slice ships the migration file, the Worker
+routes, and the tests only.
+
 ## Deploy
 
 ```sh
