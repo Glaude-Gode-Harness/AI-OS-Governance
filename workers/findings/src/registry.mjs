@@ -63,10 +63,21 @@ async function performSearch(db, args) {
      FROM registry_artifact ${clause} ORDER BY scope, class_path, name LIMIT ? OFFSET ?`,
     [...params, limit, offset],
   )
+  const nodeWhere = []
+  const nodeParams = []
+  if (args.scope) { nodeWhere.push('scope = ?'); nodeParams.push(args.scope) }
+  if (args.class_path) { nodeWhere.push("(class_path = ? OR class_path LIKE ? || '/%')"); nodeParams.push(args.class_path, args.class_path) }
+  if (args.kind) { nodeWhere.push('kind = ?'); nodeParams.push(args.kind) }
+  if (args.q) {
+    nodeWhere.push('(address LIKE ? OR path LIKE ? OR pointer LIKE ? OR symbol LIKE ?)')
+    const like = `%${args.q}%`
+    nodeParams.push(like, like, like, like)
+  }
+  const nodeClause = nodeWhere.length ? `WHERE ${nodeWhere.join(' AND ')}` : ''
   const nodes = await db.all(
     `SELECT id, address, scope, class_path, kind, path, pointer, symbol, line_start, line_end, content_sha, artifact_id, parent_id, repo_sha
-     FROM registry_node ${clause} ORDER BY scope, class_path, address LIMIT ? OFFSET ?`,
-    [...params, limit, offset],
+     FROM registry_node ${nodeClause} ORDER BY scope, class_path, address LIMIT ? OFFSET ?`,
+    [...nodeParams, limit, offset],
   )
   const reportWhere = []
   const reportParams = []
@@ -125,6 +136,7 @@ async function performRegister(db, args, actor) {
   if (!args.kind || !KINDS.includes(args.kind)) errors.push('kind required: skill|plugin|runbook|route|schema')
   if (!args.name || typeof args.name !== 'string') errors.push('name required')
   if (!args.resource_ref || typeof args.resource_ref !== 'string') errors.push('resource_ref required')
+  if (args.status !== undefined && args.status !== 'proposed') errors.push('status must be "proposed" — activation/retirement is review-gated, not agent-callable')
   if (errors.length) return { status: 400, body: { ok: false, error: 'invalid_register', errors } }
 
   const existing = await db.first('SELECT id FROM registry_artifact WHERE scope = ? AND kind = ? AND name = ?', [args.scope, args.kind, args.name])
@@ -138,7 +150,7 @@ async function performRegister(db, args, actor) {
        (id, scope, class_path, kind, name, revision, classification, resource_ref, path, justification, status, created_by, created_at, updated_at)
      VALUES (?,?,?,?,?,1,?,?,?,?,?,?,?,?)`,
     [id, args.scope, args.class_path, args.kind, args.name, classification,
-      args.resource_ref, args.path ?? null, args.justification ?? null, args.status ?? 'proposed', actor ?? null, at, at],
+      args.resource_ref, args.path ?? null, args.justification ?? null, 'proposed', actor ?? null, at, at],
   )
 
   if (args.body !== undefined) {
@@ -211,7 +223,7 @@ export const REGISTRY_TOOLS = [
         path: { type: 'string', description: 'Repo-relative path when the artifact is a file.' },
         classification: { type: 'object', description: 'Memory-claims domains (domain/capability/architecture/rules/schema/routing).' },
         justification: { type: 'string' },
-        status: { type: 'string', enum: ['proposed', 'active', 'retired'] },
+        status: { type: 'string', enum: ['proposed'], description: 'Always "proposed" on register; activation/retirement is review-gated.' },
         body: { type: 'string', description: 'Initial revision body (optional).' },
         content_sha: { type: 'string', description: 'SHA-256 of body (computed when omitted).' },
       },

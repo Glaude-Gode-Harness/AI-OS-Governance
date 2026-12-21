@@ -92,3 +92,24 @@ test('registry_load returns 404 for an unknown artifact', async () => {
   assert.equal(l.ok, false)
   assert.equal(l.status, 404)
 })
+
+test('registry_search with status/q does not error on the node query (node columns only)', async () => {
+  const db = makeDb()
+  await handleRegistryTool({}, 'registry_register', { scope: 'harness', class_path: 'harness/registry/grant', kind: 'schema', name: 'grant-manifest', resource_ref: 'r', body: 'grant body' }, ctx(db))
+  const byStatus = await handleRegistryTool({}, 'registry_search', { status: 'proposed' }, ctx(db))
+  assert.equal(byStatus.ok, true)
+  assert.equal(byStatus.artifacts.length, 1)
+  assert.equal(byStatus.nodes.length, 0)
+  const byQ = await handleRegistryTool({}, 'registry_search', { q: 'grant' }, ctx(db))
+  assert.equal(byQ.ok, true)
+  assert.equal(byQ.artifacts.length, 1)
+  assert.equal(byQ.nodes.length, 0)
+})
+
+test('registry_register refuses a non-proposed status', async () => {
+  const db = makeDb()
+  const r = await handleRegistryTool({}, 'registry_register', { scope: 'harness', class_path: 'harness/registry/grant', kind: 'schema', name: 'x', resource_ref: 'r', status: 'active' }, ctx(db))
+  assert.equal(r.ok, false)
+  assert.equal(r.status, 400)
+  assert.ok(r.errors.some((e) => e.includes('proposed')))
+})

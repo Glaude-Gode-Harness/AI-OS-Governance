@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS registry_report (
 CREATE INDEX IF NOT EXISTS registry_report_by_project ON registry_report(project_id, status);
 
 -- Intra-file addressing on evidence (from the Cloudflare 0040, relocated to the governance DB).
+-- NOTE: ALTER TABLE ADD COLUMN is not idempotent in SQLite. The migration ledger applies 0040
+-- exactly once; a re-run against an applied ledger is rejected by the ledger, not by this SQL.
 ALTER TABLE claim_evidence ADD COLUMN node_id TEXT;
 ALTER TABLE claim_evidence ADD COLUMN pointer TEXT;
 ALTER TABLE claim_evidence ADD COLUMN line_start INTEGER;
