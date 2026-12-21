@@ -14,6 +14,8 @@ import { biApi } from './bi-ingest.mjs'
 import { biReadApi, BI_READ_TOOLS, handleBiReadTool } from './bi-read.mjs'
 import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRoutingTool } from './approval-routing.mjs'
 import { createProfileApi, PROFILE_TOOLS, handleProfileTool } from './profile-api.mjs'
+import { createPayloadApi, PAYLOAD_TOOLS, handlePayloadTool } from './payload-api.mjs'
+import { REGISTRY_TOOLS, handleRegistryTool, createRegistryApi } from './registry.mjs'
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -61,6 +63,9 @@ const approvalRoutingApi = createApprovalRoutingApi()
 // Harness-profile registry (migration 0038): reads are bearer-gated at the outer `/api/`
 // guard; writes additionally require x-host-token inside profile-api.
 const profileApi = createProfileApi()
+// Project Payload (migration 0039): the structured Lap 0 record + health-check process.
+const payloadApi = createPayloadApi()
+const registryApi = createRegistryApi()
 
 async function all(env, sql, ...params) {
   const { results } = await env.FINDINGS_DB.prepare(sql).bind(...params).all()
@@ -326,7 +331,7 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null) {
     return ok({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: env.MCP_SERVER_NAME || 'race-team-findings', version: '1.0.0' } })
   }
   if (method === 'ping') return ok({})
-  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS, ...APPROVAL_ROUTING_TOOLS, ...PM_TOOLS, ...PROFILE_TOOLS] })
+  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS, ...APPROVAL_ROUTING_TOOLS, ...PM_TOOLS, ...PROFILE_TOOLS, ...PAYLOAD_TOOLS, ...REGISTRY_TOOLS] })
   if (method === 'tools/call') {
     const name = params?.name
     const args = params?.arguments || {}
@@ -350,7 +355,11 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null) {
                       ? await handlePmTool({ env, pmApi, name, args })
                       : PROFILE_TOOLS.some((tool) => tool.name === name)
                         ? await handleProfileTool(env, name, args)
-                        : await callTool(env, name, args)
+                        : PAYLOAD_TOOLS.some((tool) => tool.name === name)
+                          ? await handlePayloadTool(env, name, args)
+                          : REGISTRY_TOOLS.some((tool) => tool.name === name)
+                            ? await handleRegistryTool(env, name, args)
+                            : await callTool(env, name, args)
     const text = JSON.stringify(result.ok ? result : { error: result.errors }, null, 2)
     return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: result, isError: !result.ok } })
   }
@@ -385,6 +394,8 @@ async function handleApi(request, env, url) {
   if (path.startsWith('/api/board/')) return boardApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/approval-routing/')) return approvalRoutingApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/profile/')) return profileApi(request, { ...env, DB: env.FINDINGS_DB })
+  if (path.startsWith('/api/payload')) return payloadApi(request, { ...env, DB: env.FINDINGS_DB })
+  if (path.startsWith('/api/registry')) return registryApi(request, { ...env, DB: env.FINDINGS_DB })
 
   const actor = actorOf(request)
   const agentResponse = await handleAgentApi(request, env, url, { hostAuthorized: hostTokenOk(request, env) })
