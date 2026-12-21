@@ -2173,6 +2173,18 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       const current = await db.first('SELECT status, revision FROM task WHERE id = ?', [taskId])
       return fail(409, 'cas_conflict', { current: current ? { status: current.status, revision: Number(current.revision) } : null })
     }
+    // Propagate the ownership change to every planning assignment linked to this
+    // task (via a `pm-task:<id>` input) so task.owner_session and the assignment
+    // owner cannot drift apart. Previously task/assign updated only the task row,
+    // leaving the assignments owned by the previous session (claim/artifact then
+    // refused with "belongs to another session").
+    const linkedAssignments = await findTaskAssignments(db, taskId)
+    for (const a of linkedAssignments) {
+      await db.run(
+        'UPDATE planning_assignments SET owner_session = ?, updated_at = ? WHERE id = ?',
+        [ownerSession, nowIso, a.id],
+      )
+    }
     const eventId = `be_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
     await db.run(
       `INSERT INTO board_event (id, entity_type, entity_id, event_type, actor, actor_session, at, revision_before, revision_after, before_json, after_json)
