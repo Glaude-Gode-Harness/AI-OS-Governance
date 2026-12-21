@@ -117,7 +117,11 @@ const USAGE_MAX_BATCH_EVENTS = 64
 // A full 64-event batch of maximum-length fields is ~140 KiB; the shared 32 KiB
 // body cap would 413 before the batch validator could accept it. Per-route only.
 const USAGE_MAX_BODY_BYTES = 160 * 1024
-const USAGE_MAX_TOKEN_VALUE = 1_000_000_000
+// Real DSH session totals run into the hundreds of millions per field (one session
+// reached 971,799,807 total / 955,652,096 cacheRead), and a four-way sum can exceed
+// 1e9. Keep a generous per-field bound and a separate bound for the summed total.
+const USAGE_MAX_TOKEN_VALUE = 1_000_000_000_000
+const USAGE_MAX_TOTAL_TOKENS = 4 * USAGE_MAX_TOKEN_VALUE
 const USAGE_RECENT_LIMIT = 50
 const USAGE_BREAKDOWN_LIMIT = 20
 const USAGE_BY_DAY_LIMIT = 92
@@ -657,8 +661,8 @@ export function validateUsageBatch(body) {
       item.cacheWriteTokens = tokenField('cacheWriteTokens')
       item.reasoningTokens = tokenField('reasoningTokens')
       if (event.totalTokens === undefined || event.totalTokens === null) item.totalTokens = null
-      else if (!Number.isInteger(event.totalTokens) || event.totalTokens < 0 || event.totalTokens > USAGE_MAX_TOKEN_VALUE) {
-        errors.push(`${prefix}.totalTokens must be an integer between 0 and ${USAGE_MAX_TOKEN_VALUE} or null`)
+      else if (!Number.isInteger(event.totalTokens) || event.totalTokens < 0 || event.totalTokens > USAGE_MAX_TOTAL_TOKENS) {
+        errors.push(`${prefix}.totalTokens must be an integer between 0 and ${USAGE_MAX_TOTAL_TOKENS} or null`)
         item.totalTokens = null
       } else item.totalTokens = event.totalTokens
       if (event.costUsd === undefined || event.costUsd === null) item.costUsd = null

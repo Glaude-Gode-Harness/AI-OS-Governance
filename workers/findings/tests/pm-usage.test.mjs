@@ -221,7 +221,9 @@ test('usage record: rejects malformed batches and fields with validation_failed 
     [{ inputTokens: -1 }, /events\[0\]\.inputTokens/],
     [{ inputTokens: 1.5 }, /events\[0\]\.inputTokens/],
     [{ inputTokens: '5' }, /events\[0\]\.inputTokens/],
-    [{ inputTokens: 1_000_000_001 }, /events\[0\]\.inputTokens/],
+    [{ inputTokens: 1_000_000_000_001 }, /events\[0\]\.inputTokens/],
+    [{ cacheReadTokens: 1_000_000_000_001 }, /events\[0\]\.cacheReadTokens/],
+    [{ totalTokens: 4_000_000_000_001 }, /events\[0\]\.totalTokens/],
     [{ outputTokens: -1 }, /events\[0\]\.outputTokens/],
     [{ cacheReadTokens: 1.5 }, /events\[0\]\.cacheReadTokens/],
     [{ cacheWriteTokens: '1' }, /events\[0\]\.cacheWriteTokens/],
@@ -240,6 +242,68 @@ test('usage record: rejects malformed batches and fields with validation_failed 
     assert.match(message, pattern, JSON.stringify(over))
   }
   assert.equal(usageCount(db), 0, 'invalid batches must insert nothing')
+})
+
+// ---------------------------------------------------------------------------
+// Token bounds: real DSH session totals (hundreds of millions per field) and a
+// four-way sum above 1e9 are legitimate; only values past the raised bounds reject.
+// ---------------------------------------------------------------------------
+test('usage record: accepts and stores large-but-legit session totals and rejects values past the bounds', async () => {
+  const { env, db } = makeEnv()
+  const large = {
+    inputTokens: 900_000_000,
+    outputTokens: 900_000_000,
+    cacheReadTokens: 900_000_000,
+    cacheWriteTokens: 900_000_000,
+    reasoningTokens: 900_000_000,
+    totalTokens: 1_800_000_000,
+  }
+  const ok = expectOk(await post(env, '/api/pm/usage/record', {
+    events: [
+      baseEvent({ id: 'big-1', sessionId: 's-big', ...large }),
+      // One large event must not poison its valid neighbours in the same batch.
+      baseEvent({ id: 'big-2', sessionId: 's-big', occurredAt: '2026-12-20T10:01:00Z' }),
+    ],
+  }))
+  assert.deepEqual(ok, { ok: true, accepted: 2, inserted: 2, duplicates: 0 })
+  const stored = db.prepare("SELECT * FROM usage_event WHERE id = 'big-1'").get()
+  assert.equal(stored.input_tokens, 900_000_000)
+  assert.equal(stored.output_tokens, 900_000_000)
+  assert.equal(stored.cache_read_tokens, 900_000_000)
+  assert.equal(stored.cache_write_tokens, 900_000_000)
+  assert.equal(stored.reasoning_tokens, 900_000_000)
+  assert.equal(stored.total_tokens, 1_800_000_000)
+
+  // A legitimate four-way sum at the total bound (4e12) is accepted.
+  const maxFourWay = expectOk(await post(env, '/api/pm/usage/record', {
+    events: [baseEvent({
+      id: 'big-max', sessionId: 's-big',
+      inputTokens: 1_000_000_000_000,
+      outputTokens: 1_000_000_000_000,
+      cacheReadTokens: 1_000_000_000_000,
+      cacheWriteTokens: 1_000_000_000_000,
+      totalTokens: 4_000_000_000_000,
+    })],
+  }))
+  assert.deepEqual(maxFourWay, { ok: true, accepted: 1, inserted: 1, duplicates: 0 })
+
+  // Past the field bound: rejected, names the field and the actual bound, inserts nothing.
+  const overField = expectError(await post(env, '/api/pm/usage/record', {
+    events: [baseEvent({ id: 'over-field', inputTokens: 1_000_000_000_001 })],
+  }), 400, 'validation_failed')
+  assert.match(overField.errors.join(' | '), /events\[0\]\.inputTokens must be an integer between 0 and 1000000000000/)
+
+  // Past the total bound: rejected with the total bound in the message, inserts nothing.
+  const overTotal = expectError(await post(env, '/api/pm/usage/record', {
+    events: [baseEvent({
+      id: 'over-total',
+      inputTokens: 1_000_000_000_000,
+      totalTokens: 4_000_000_000_001,
+    })],
+  }), 400, 'validation_failed')
+  assert.match(overTotal.errors.join(' | '), /events\[0\]\.totalTokens must be an integer between 0 and 4000000000000 or null/)
+
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM usage_event WHERE id IN ('over-field', 'over-total')").get().n, 0)
 })
 
 // ---------------------------------------------------------------------------
