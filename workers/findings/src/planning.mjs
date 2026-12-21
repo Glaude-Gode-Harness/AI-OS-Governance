@@ -7,6 +7,7 @@ const ROLES = ['lead', 'researcher', 'planner', 'reviewer', 'worker']
 const KINDS = ['handoff_review', 'research', 'plan', 'review', 'lead_log']
 const ASSIGNMENT_STATUS = ['assigned', 'in_progress', 'blocked', 'submitted', 'completed']
 const ARTIFACT_STATUS = ['draft', 'submitted', 'approved', 'rejected']
+export const DISPOSITIONS = ['already_implemented', 'required_for_integration', 'requires_correction', 'superseded', 'blocked_by_dependency']
 
 async function all(env, sql, ...params) {
   const { results } = await env.FINDINGS_DB.prepare(sql).bind(...params).all()
@@ -36,6 +37,15 @@ function artifactRow(row) {
     kind: row.kind, authorSession: row.author_session, title: row.title,
     bodyMd: row.body_md, structured: parse(row.structured, {}),
     status: row.status, createdAt: row.created_at, updatedAt: row.updated_at,
+  }
+}
+function dispositionRow(row) {
+  if (!row) return null
+  return {
+    id: row.id, reviewArtifactId: row.review_artifact_id, capability: row.capability,
+    disposition: row.disposition, requirement: row.requirement, sourceRef: row.source_ref,
+    evidenceRef: row.evidence_ref, acceptanceCriteria: row.acceptance_criteria,
+    createdAt: row.created_at,
   }
 }
 
@@ -142,6 +152,9 @@ export async function submitArtifact(env, input = {}) {
   const expectedDigest = input.kind === 'review' && parent ? await planSubjectDigest(parent) : null
   const review = validateReviewArtifact(input, parent, expectedDigest)
   if (!review.ok) return { ok: false, status: 400, errors: review.errors }
+  const dispositions = input.kind === 'review' ? input.structured?.disposition : undefined
+  const dispositionCheck = validateDispositions(dispositions)
+  if (!dispositionCheck.ok) return { ok: false, status: 400, errors: dispositionCheck.errors }
   if (input.kind === 'lead_log') {
     const s = input.structured
     if (!s || typeof s !== 'object') return { ok: false, status: 400, errors: ['lead_log requires structured status'] }
@@ -156,6 +169,9 @@ export async function submitArtifact(env, input = {}) {
   const id = newId('art'); const at = now()
   await env.FINDINGS_DB.prepare('INSERT INTO planning_artifacts (id, assignment_id, parent_id, kind, author_session, title, body_md, structured, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
     .bind(id, input.assignmentId, parent?.id ?? null, input.kind, input.authorSession ?? 'unknown', input.title.trim(), input.bodyMd, JSON.stringify(input.structured ?? {}), input.status ?? 'submitted', at, at).run()
+  if (Array.isArray(dispositions) && dispositions.length > 0) {
+    await env.FINDINGS_DB.batch(dispositionStatements(env, id, dispositions, at))
+  }
   return { ok: true, status: 201, artifact: await getArtifact(env, id) }
 }
 
@@ -178,6 +194,46 @@ export function validateReviewArtifact(input = {}, parent = null, expectedDigest
   else if (expectedDigest && digest !== expectedDigest) errors.push('review.structured.subjectDigest does not match the plan digest')
   else if (parent && !expectedDigest) errors.push('plan digest unavailable for the review subject')
   return { ok: errors.length === 0, errors }
+}
+
+// A review's structured.disposition is an optional array of queryable disposition
+// records. Each entry names a capability and a 5-value disposition and references the
+// requirement it judges plus optional source/evidence/acceptance references. Missing or
+// unknown disposition values and a missing capability fail closed; a missing
+// disposition array (or an empty one) is valid, so existing subjectDigest-only reviews
+// are unaffected.
+export function validateDispositions(dispositions) {
+  if (dispositions === undefined || dispositions === null) return { ok: true, errors: [] }
+  if (!Array.isArray(dispositions)) return { ok: false, errors: ['structured.disposition must be an array'] }
+  const errors = []
+  dispositions.forEach((d, i) => {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) { errors.push(`disposition[${i}] must be an object`); return }
+    if (typeof d.capability !== 'string' || !d.capability.trim()) errors.push(`disposition[${i}].capability is required`)
+    if (!DISPOSITIONS.includes(d.disposition)) errors.push(`disposition[${i}].disposition must be one of ${DISPOSITIONS.join('|')}`)
+    if (typeof d.requirement !== 'string' || !d.requirement.trim()) errors.push(`disposition[${i}].requirement is required`)
+  })
+  return { ok: errors.length === 0, errors }
+}
+
+function dispositionStatements(env, reviewArtifactId, dispositions, at) {
+  return dispositions.map((d) => env.FINDINGS_DB.prepare(
+    'INSERT INTO planning_disposition (id, review_artifact_id, capability, disposition, requirement, source_ref, evidence_ref, acceptance_criteria, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+  ).bind(
+    newId('pd'), reviewArtifactId, d.capability.trim(), d.disposition, d.requirement.trim(),
+    d.source !== undefined && d.source !== null ? String(d.source).trim() : null,
+    d.evidence !== undefined && d.evidence !== null ? String(d.evidence).trim() : null,
+    d.acceptanceCriteria !== undefined && d.acceptanceCriteria !== null ? String(d.acceptanceCriteria).trim() : null,
+    at,
+  ))
+}
+
+export async function listDispositions(env, { reviewArtifactId, capability, disposition } = {}) {
+  const where = []; const params = []
+  if (reviewArtifactId) { where.push('review_artifact_id=?'); params.push(reviewArtifactId) }
+  if (capability) { where.push('capability=?'); params.push(capability) }
+  if (disposition) { where.push('disposition=?'); params.push(disposition) }
+  const rows = await all(env, `SELECT * FROM planning_disposition ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at`, ...params)
+  return rows.map(dispositionRow)
 }
 
 export async function updateAssignment(env, id, patch = {}) {
@@ -221,6 +277,7 @@ export const PLANNING_TOOLS = [
   { name: 'planning_artifact_submit', description: 'Submit a handoff_review, research, plan, review or lead_log artifact (structured JSON + markdown). review requires a plan parent; handoff_review requires understood/ambiguities/missingResources/questions/ready.', inputSchema: { type: 'object', required: ['kind', 'assignmentId', 'title', 'bodyMd'], properties: { kind: { type: 'string', enum: KINDS }, assignmentId: { type: 'string' }, parentId: { type: 'string' }, authorSession: { type: 'string' }, title: { type: 'string' }, bodyMd: { type: 'string' }, structured: { type: 'object' }, status: { type: 'string', enum: ARTIFACT_STATUS } } } },
   { name: 'planning_artifact_list', description: 'Read artifacts by assignment, kind, parent or author.', inputSchema: { type: 'object', properties: { assignmentId: { type: 'string' }, kind: { type: 'string', enum: KINDS }, parentId: { type: 'string' }, authorSession: { type: 'string' } } } },
   { name: 'planning_artifact_get', description: 'Read one artifact with structured data and markdown body.', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
+  { name: 'planning_disposition_list', description: 'List queryable review dispositions by review artifact, capability or disposition.', inputSchema: { type: 'object', properties: { reviewArtifactId: { type: 'string' }, capability: { type: 'string' }, disposition: { type: 'string', enum: DISPOSITIONS } } } },
   { name: 'planning_assignment_update', description: 'Host-only: correct an assignment title, brief, inputs, owner, status or dependencies after Lap 0 feedback.', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, title: { type: 'string' }, brief: { type: 'string' }, inputs: { type: 'array', items: { type: 'string' } }, ownerSession: { type: 'string' }, status: { type: 'string', enum: ASSIGNMENT_STATUS }, dependsOn: { type: 'array', items: { type: 'string' } } } } },
   { name: 'planning_assignment_create', description: 'Host-only: create a DB-backed assignment for lead/researcher/planner/reviewer, linked to a role with values. Lead requires goal and tasks.', inputSchema: { type: 'object', required: ['role', 'title', 'brief'], properties: { id: { type: 'string' }, role: { type: 'string', enum: ROLES }, roleId: { type: 'string' }, roleVersion: { type: 'string' }, title: { type: 'string' }, brief: { type: 'string' }, goal: { type: 'string' }, tasks: { type: 'array', items: { type: 'string' } }, acceptance: { type: 'string' }, fallback: { type: 'string' }, inputs: { type: 'array', items: { type: 'string' } }, ownerSession: { type: 'string' }, dependsOn: { type: 'array', items: { type: 'string' } } } } },
 ]
@@ -240,6 +297,7 @@ export async function handlePlanningTool(env, name, args = {}, { hostAuthorized 
       const artifact = await getArtifact(env, args.id)
       return artifact ? { ok: true, status: 200, artifact } : { ok: false, status: 404, errors: ['artifact not found'] }
     }
+    case 'planning_disposition_list': return { ok: true, status: 200, dispositions: await listDispositions(env, args) }
     case 'planning_assignment_update':
       if (!hostAuthorized) return { ok: false, status: 403, errors: ['assignment update is Host-only'] }
       return updateAssignment(env, args.id, args)
@@ -290,5 +348,6 @@ export async function handlePlanningApi(request, env, url, { hostAuthorized = fa
     const artifact = await getArtifact(env, decodeURIComponent(artifactMatch[1]))
     return artifact ? { status: 200, body: artifact } : { status: 404, body: { error: 'not found' } }
   }
+  if (path === '/api/planning/dispositions' && request.method === 'GET') return { status: 200, body: { dispositions: await listDispositions(env, { reviewArtifactId: url.searchParams.get('reviewArtifactId') ?? undefined, capability: url.searchParams.get('capability') ?? undefined, disposition: url.searchParams.get('disposition') ?? undefined }) } }
   return null
 }
