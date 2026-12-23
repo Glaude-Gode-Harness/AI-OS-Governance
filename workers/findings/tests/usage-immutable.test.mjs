@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 const MIG = new URL('../migrations/', import.meta.url)
 const USAGE = readFileSync(new URL('0037_usage_events.sql', MIG), 'utf8')
-const IMMUTABLE = readFileSync(new URL('0041_usage_event_immutable.sql', MIG), 'utf8')
+const IMMUTABLE = readFileSync(new URL('0042_usage_event_immutable_reconcile.sql', MIG), 'utf8')
 
 function makeDb() {
   const db = new DatabaseSync(':memory:')
@@ -44,7 +44,7 @@ function insertRow(db, id = 'usage-1') {
   ).run(id, ...ROW.slice(1))
 }
 
-test('0041 creates both append-only triggers on usage_event', () => {
+test('0042 creates both append-only triggers on usage_event', () => {
   const db = new DatabaseSync(':memory:')
   db.exec('CREATE TABLE project (id TEXT PRIMARY KEY);')
   db.exec(USAGE)
@@ -93,7 +93,7 @@ test('usage_event accepts INSERT and replay ON CONFLICT DO NOTHING, but rejects 
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM usage_event').get().n, 2)
 })
 
-test('owner-approved purge: 0041 deletes source projection-cache rows only, before the triggers', () => {
+test('owner-approved purge: 0042 deletes source projection-cache rows only, before the triggers', () => {
   const db = new DatabaseSync(':memory:')
   db.exec('CREATE TABLE project (id TEXT PRIMARY KEY);')
   db.exec("INSERT INTO project (id) VALUES ('proj-race-team');")
