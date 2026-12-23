@@ -61,7 +61,24 @@
 import { d1Adapter } from './board-api.mjs'
 import { createAssignment, submitArtifact } from './planning.mjs'
 
-export const PM_STAGES = Object.freeze(['idea', 'research', 'plan', 'build', 'review', 'publish', 'operate'])
+export const PM_STAGES = Object.freeze(['pre_research', 'research', 'pre_planning', 'planning', 'review', 'pre_coding', 'coding', 'publishing'])
+
+/** Legacy seven-stage PM values, normalised onto the governance lifecycle. */
+export const LEGACY_PM_STAGE_MAP = Object.freeze({
+  idea: 'pre_research',
+  research: 'research',
+  plan: 'planning',
+  build: 'coding',
+  review: 'review',
+  publish: 'publishing',
+  operate: 'publishing',
+})
+
+export function normalizePmStage(stage) {
+  if (typeof stage !== 'string') return stage
+  const trimmed = stage.trim()
+  return LEGACY_PM_STAGE_MAP[trimmed] ?? trimmed
+}
 export const PM_CLAIM_TYPES = Object.freeze(['objective', 'acceptance', 'finding', 'requirement', 'constraint', 'decision'])
 export const PM_CLAIM_STATUSES = Object.freeze(['proposed', 'supported', 'verified', 'contradicted', 'retired'])
 export const PM_CONFIDENCES = Object.freeze(['low', 'medium', 'high', 'unknown'])
@@ -714,7 +731,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   const focusApi = (row) => ({
     projectId: row.project_id,
     objective: row.objective,
-    stage: row.stage,
+    stage: normalizePmStage(row.stage),
     activeGoalId: row.active_goal_id ?? null,
     successCriteria: parseJson(row.success_criteria_json, []),
     knowledgeRefs: parseJson(row.knowledge_refs_json, []),
@@ -1787,7 +1804,8 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     })
     const errors = [...keyCheck.errors]
     if (body.projectId !== undefined && !singleLine(body.projectId, 64)) errors.push('projectId must be a non-empty string of at most 64 characters')
-    if (body.stage !== undefined && !PM_STAGES.includes(body.stage)) errors.push(`stage must be one of: ${PM_STAGES.join(', ')}`)
+    const normalizedStage = body.stage !== undefined ? normalizePmStage(body.stage) : undefined
+    if (body.stage !== undefined && !PM_STAGES.includes(normalizedStage)) errors.push(`stage must be one of: ${PM_STAGES.join(', ')}`)
     if (body.objective !== undefined && !multiLine(body.objective, 400)) errors.push('objective must be a non-empty string of at most 400 characters')
     let activeGoalId
     if (has(body, 'activeGoalId')) {
@@ -1822,7 +1840,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const nextRefs = knowledgeRefs ?? parseJson(existing?.knowledge_refs_json, [])
     const nextGoal = activeGoalId !== undefined ? activeGoalId : (existing?.active_goal_id ?? null)
     const objective = body.objective.trim()
-    const stage = body.stage
+    const stage = normalizedStage
     if (existing) {
       await db.run(
         `UPDATE project_focus SET objective = ?, stage = ?, active_goal_id = ?, success_criteria_json = ?, knowledge_refs_json = ?, set_by = ?, set_at = ?, revision = revision + 1

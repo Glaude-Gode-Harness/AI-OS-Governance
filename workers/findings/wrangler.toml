@@ -3,6 +3,7 @@ account_id = "6ebd6fd405000633fd2129468f69c9da"
 main = "src/index.mjs"
 compatibility_date = "2026-12-12"
 workers_dev = true
+preview_urls = false
 
 [vars]
 ENVIRONMENT = "production"

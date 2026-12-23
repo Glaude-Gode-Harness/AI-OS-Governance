@@ -1,3 +1,4 @@
+-- Superseded forward by 0042_usage_event_immutable_reconcile.sql; the SQL below is unchanged.
 -- 0041_usage_event_immutable.sql
 -- Owner directive 2026-12-21 (T-724): the governance Worker is the middleware
 -- and usage_event is its append-only usage ledger in D1 (immutable D1).

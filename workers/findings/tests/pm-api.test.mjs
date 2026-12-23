@@ -19,6 +19,7 @@ const SQL = [
   readFileSync(new URL('0032_approval_routing_plan_delegation.sql', ROOT), 'utf8'),
   readFileSync(new URL('0033_pm_control_plane.sql', ROOT), 'utf8'),
   readFileSync(new URL('0037_usage_events.sql', MIG), 'utf8'),
+  readFileSync(new URL('0041_pm_stage_governance_lifecycle.sql', MIG), 'utf8'),
 ]
 const FINDINGS = 'findings-test'
 const HOST = 'host-test'
@@ -85,7 +86,7 @@ function seedBase(db) {
 function seedWork(db) {
   const future = new Date(Date.now() + 3 * 86400000).toISOString()
   db.prepare("INSERT INTO goal (id, project_id, title, description, status, revision, created_at, updated_at, target_at, started_at, success_criteria_json) VALUES ('G-1', ?, 'Ship control plane', 'Structured PM control plane', 'active', 1, ?, ?, ?, ?, '[]')").run(PILOT, AT, AT, future, AT)
-  db.prepare("INSERT INTO project_focus (project_id, objective, stage, active_goal_id, success_criteria_json, knowledge_refs_json, set_by, set_at, revision) VALUES (?, 'Ship the governed PM control plane', 'build', 'G-1', ?, '[]', 'rt/owner', ?, 1)").run(PILOT, JSON.stringify([{ criterion: 'migration applies', evidenceKind: 'test' }]), AT)
+  db.prepare("INSERT INTO project_focus (project_id, objective, stage, active_goal_id, success_criteria_json, knowledge_refs_json, set_by, set_at, revision) VALUES (?, 'Ship the governed PM control plane', 'coding', 'G-1', ?, '[]', 'rt/owner', ?, 1)").run(PILOT, JSON.stringify([{ criterion: 'migration applies', evidenceKind: 'test' }]), AT)
 }
 
 function makeEnv({ withBi = true, seedWorkData = true } = {}) {
@@ -226,7 +227,7 @@ test('focus: owner gate, strict validation, create/update, timeline shapes, boar
   const first = expectOk(created)
   assert.equal(first.created, true)
   assert.equal(first.focus.projectId, PILOT)
-  assert.equal(first.focus.stage, 'build')
+  assert.equal(first.focus.stage, 'coding')
   assert.equal(first.focus.activeGoalId, 'G-1')
   assert.deepEqual(first.focus.successCriteria, [{ criterion: 'migration applies', evidenceKind: 'test' }])
   assert.deepEqual(first.focus.knowledgeRefs, ['node-kg-1'])
@@ -251,7 +252,7 @@ test('focus: owner gate, strict validation, create/update, timeline shapes, boar
   assert.equal(events[0].revision_after, 1)
   assert.equal(events[1].revision_before, 1)
   assert.equal(events[1].revision_after, 2)
-  assert.equal(JSON.parse(events[1].before_json).stage, 'build')
+  assert.equal(JSON.parse(events[1].before_json).stage, 'coding')
   assert.equal(JSON.parse(events[1].after_json).stage, 'review')
 })
 
@@ -1171,7 +1172,7 @@ test('bootstrap + dashboard: structured aggregates (project, focus, goals, tasks
   assert.equal(legacyRow.openTaskCount, 1)
   assert.equal(bootstrap.legacyProjectCount, 2)
   assert.equal(bootstrap.focus.projectId, PILOT)
-  assert.equal(bootstrap.focus.stage, 'build')
+  assert.equal(bootstrap.focus.stage, 'coding')
   assert.deepEqual(bootstrap.watch, {
     available: true, enabled: true, mode: 'enforce', strictness: 'moderate', revision: 16,
     updatedAt: AT, updatedBy: 'rt/owner',
@@ -1183,7 +1184,7 @@ test('bootstrap + dashboard: structured aggregates (project, focus, goals, tasks
   assert.equal(bootstrap.automation.autoDispatchSince, null)
   assert.equal(bootstrap.automation.autoDispatchPlanningSince, null)
   assert.deepEqual(bootstrap.roles.map((role) => role.id), ['rt/coder', 'rt/reviewer'])
-  assert.deepEqual(bootstrap.definitions.stages, ['idea', 'research', 'plan', 'build', 'review', 'publish', 'operate'])
+  assert.deepEqual(bootstrap.definitions.stages, ['pre_research', 'research', 'pre_planning', 'planning', 'review', 'pre_coding', 'coding', 'publishing'])
   assert.equal(bootstrap.openAssignmentCount, 1)
   assert.equal(bootstrap.planningAssignments.length, 1)
   const assignment = bootstrap.planningAssignments[0]

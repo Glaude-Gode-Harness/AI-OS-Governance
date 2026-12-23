@@ -20,6 +20,7 @@ const SQL = [
   readFileSync(new URL('0032_approval_routing_plan_delegation.sql', ROOT), 'utf8'),
   readFileSync(new URL('0033_pm_control_plane.sql', ROOT), 'utf8'),
   readFileSync(new URL('0037_usage_events.sql', MIG), 'utf8'),
+  readFileSync(new URL('0041_pm_stage_governance_lifecycle.sql', MIG), 'utf8'),
 ]
 const FINDINGS = 'findings-test'
 const HOST = 'host-test'
@@ -62,7 +63,7 @@ function seed(db) {
   db.prepare("INSERT INTO goal (id, project_id, title, description, status, revision, created_at, updated_at, target_at, started_at, success_criteria_json) VALUES ('G-1', ?, 'Ship control plane', 'Structured PM control plane', 'active', 1, ?, ?, NULL, ?, '[]')").run(PILOT, AT, AT, AT)
   db.prepare("INSERT INTO goal (id, project_id, title, description, status, revision, created_at, updated_at, target_at, started_at, success_criteria_json) VALUES ('G-2', ?, 'Import legacy board', 'Legacy board import', 'done', 1, ?, ?, NULL, ?, '[]')").run(PILOT, AT, AT, AT)
   // Focus insert fires the 0033 trigger and appends the first board_event row.
-  db.prepare("INSERT INTO project_focus (project_id, objective, stage, active_goal_id, success_criteria_json, knowledge_refs_json, set_by, set_at, revision) VALUES (?, 'Ship the governed PM control plane', 'build', 'G-1', '[]', '[]', 'rt/owner', ?, 1)").run(PILOT, AT)
+  db.prepare("INSERT INTO project_focus (project_id, objective, stage, active_goal_id, success_criteria_json, knowledge_refs_json, set_by, set_at, revision) VALUES (?, 'Ship the governed PM control plane', 'coding', 'G-1', '[]', '[]', 'rt/owner', ?, 1)").run(PILOT, AT)
   db.prepare("INSERT INTO task (id, project_id, goal_id, title, role, status, owner_session, revision, created_at, updated_at) VALUES ('T-1', ?, 'G-1', 'Implement read tools', 'rt/lead', 'assigned', 'session-seat-1', 1, ?, ?)").run(PILOT, AT, AT)
   db.prepare('INSERT INTO agent_session (session_id, agent_id, role_id, project_id, task_id, control_state, observed_status, paused_at, pause_reason, paused_by, last_seen_at, current_task_id, updated_at, updated_by, revision, metadata_json) VALUES (?,?,?,?,NULL,?,?,?,?,?,?,NULL,?,?,1,?)')
     .run('session-seat-1', null, 'rt/lead', PILOT, 'active', 'idle', null, null, null, AT, AT, 'test', '{}')
@@ -435,7 +436,7 @@ test('PM read tools via MCP: live D1 payloads for goals, focus, agents, activity
   assert.equal(focus.isError, false, JSON.stringify(focus.structured))
   assert.equal(focus.structured.projectId, PILOT)
   assert.equal(focus.structured.focus.objective, 'Ship the governed PM control plane')
-  assert.equal(focus.structured.focus.stage, 'build')
+  assert.equal(focus.structured.focus.stage, 'coding')
   assert.equal(focus.structured.focus.activeGoalId, 'G-1')
 
   // project_agents_list
@@ -465,7 +466,7 @@ test('PM read tools via MCP: live D1 payloads for goals, focus, agents, activity
   const focusEvent = activity.structured.events[0]
   assert.equal(focusEvent.entityType, 'project')
   assert.equal(focusEvent.entityId, PILOT)
-  assert.deepEqual(focusEvent.after, { objective: 'Ship the governed PM control plane', stage: 'build', activeGoalId: 'G-1', revision: 1 })
+  assert.deepEqual(focusEvent.after, { objective: 'Ship the governed PM control plane', stage: 'coding', activeGoalId: 'G-1', revision: 1 })
   assert.equal(focusEvent.actorSession, null)
   assert.equal(focusEvent.revisionBefore, null)
   assert.equal(focusEvent.revisionAfter, 1)

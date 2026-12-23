@@ -7,6 +7,7 @@ const ROOT = new URL('..', import.meta.url).pathname
 const P1 = readFileSync(`${ROOT}db/0025_work_record.sql`, 'utf8')
 const P0 = readFileSync(`${ROOT}db/0026_board_archive.sql`, 'utf8')
 const P3 = readFileSync(`${ROOT}db/0028_repo_authority.sql`, 'utf8')
+const P4 = readFileSync(`${ROOT}workers/findings/migrations/0043_repo_authority_classification_widen.sql`, 'utf8')
 const SHA = 'a'.repeat(40)
 const SHA64 = 'b'.repeat(64)
 
@@ -15,7 +16,10 @@ function makeDb({ p3 = true } = {}) {
   db.exec('PRAGMA foreign_keys = ON;')
   db.exec(P1)
   db.exec(P0)
-  if (p3) db.exec(P3)
+  if (p3) {
+    db.exec(P3)
+    db.exec(P4)
+  }
   return db
 }
 
@@ -54,17 +58,26 @@ function addIdentity(db, { evidenceId = 'EV-1', repoId = 'R-1', commit = SHA } =
     .run(evidenceId, repoId, SHA64, commit)
 }
 
-test('0028 is additive and exposes the repo-authority tables and divergence view', () => {
+function addDeploymentIdentity(db, { id = 'DEP-1', workerVersion = 'v1' } = {}) {
+  db.prepare(`INSERT INTO deployment_identity
+    (id, environment, account_id, database_id, worker_name, worker_version, source, stamped_at, stamped_by)
+    VALUES (?, 'test', '6ebd', 'fdfa0143', 'race-team-findings', ?, 'fixture', '2026-12-16T00:00:00.000Z', 'test')`)
+    .run(id, workerVersion)
+}
+
+test('0028 plus 0043 exposes the repo-authority tables and the widened divergence view', () => {
   const db = makeDb()
   const names = db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name IN ('worktree','task_binding','evidence_identity','repo_authority_classification','v_repo_authority_divergence') ORDER BY name").all().map((r) => r.name)
   assert.deepEqual(names, ['evidence_identity', 'repo_authority_classification', 'task_binding', 'v_repo_authority_divergence', 'worktree'])
   const row = db.prepare('SELECT * FROM v_repo_authority_divergence').get()
-  assert.equal(Number(row.active_unbound_tasks), 0)
-  assert.equal(Number(row.active_unbound_evidence), 0)
-  assert.equal(Number(row.unclassified_tasks), 0)
+  assert.equal(Number(row.adoptable_tasks), 0)
+  assert.equal(Number(row.classify_tasks), 0)
   assert.equal(Number(row.legacy_import_tasks), 0)
-  assert.equal(Number(row.unclassified_evidence), 0)
+  assert.equal(Number(row.unbound_evidence), 0)
+  assert.equal(Number(row.identified_evidence), 0)
   assert.equal(Number(row.legacy_import_evidence), 0)
+  assert.equal(Number(row.pre_identity_capture_evidence), 0)
+  assert.equal(Number(row.fixture_evidence), 0)
   assert.equal(Number(row.verified_evidence_unidentified), 0)
 })
 
@@ -90,14 +103,15 @@ test('new unbound tasks/evidence are active divergence; a registered binding/ide
   const db = makeDb()
   seedProject(db)
   let div = db.prepare('SELECT * FROM v_repo_authority_divergence').get()
-  assert.equal(Number(div.active_unbound_tasks), 1)
-  assert.equal(Number(div.active_unbound_evidence), 1)
+  assert.equal(Number(div.adoptable_tasks), 1)
+  assert.equal(Number(div.unbound_evidence), 1)
   addWorktree(db)
   addTaskBinding(db)
+  addDeploymentIdentity(db)
   addIdentity(db)
   div = db.prepare('SELECT * FROM v_repo_authority_divergence').get()
-  assert.equal(Number(div.active_unbound_tasks), 0)
-  assert.equal(Number(div.active_unbound_evidence), 0)
+  assert.equal(Number(div.adoptable_tasks), 0)
+  assert.equal(Number(div.unbound_evidence), 0)
   assert.equal(Number(div.active_worktrees), 1)
   assert.equal(Number(div.active_task_bindings), 1)
   assert.equal(Number(div.identified_evidence), 1)
@@ -114,6 +128,7 @@ test('CAS/append-only/transition guards protect worktrees, bindings and identiti
   seedProject(db)
   addWorktree(db)
   addTaskBinding(db)
+  addDeploymentIdentity(db)
   addIdentity(db)
   assert.throws(() => db.prepare("UPDATE worktree SET status='archived' WHERE id='W-1'").run(), /revision must increment/)
   db.prepare("UPDATE worktree SET status='archived', revision=2 WHERE id='W-1'").run()
@@ -135,6 +150,7 @@ test('binding and identity guards refuse project, repo and worktree mismatches',
   assert.throws(() => addTaskBinding(db, { taskId: 'T-2', repoId: 'R-1', worktreeId: 'W-1' }), /project does not match/)
   assert.throws(() => addTaskBinding(db, { taskId: 'T-1', repoId: 'R-2', worktreeId: null }), /project does not match/)
   addTaskBinding(db)
+  addDeploymentIdentity(db)
   assert.throws(() => addIdentity(db, { repoId: 'R-2' }), /does not match task_binding/)
   assert.throws(() => addIdentity(db, { evidenceId: 'EV-2', repoId: 'R-1' }), /repo_binding does not match evidence/)
   db.prepare("UPDATE task_binding SET commit_sha=?, revision=2 WHERE task_id='T-1'").run('c'.repeat(40))
@@ -174,4 +190,27 @@ test('invalid worktree commit, worktree transition and classification values are
   db.prepare("UPDATE worktree SET status='archived', revision=2 WHERE id='W-1'").run()
   assert.throws(() => db.prepare("UPDATE worktree SET status='active', revision=3 WHERE id='W-1'").run(), /invalid worktree transition/)
   assert.throws(() => db.prepare("INSERT INTO repo_authority_classification (entity_type, entity_id, classification, reason, classified_at) VALUES ('task','T-x','bound','bad','2026-12-16T00:00:00.000Z')").run(), /CHECK constraint failed/)
+})
+
+test('0043 classifies unidentified evidence as pre-identity-capture', () => {
+  const db = makeDb()
+  seedProject(db)
+  db.exec(P4)
+  const div = db.prepare('SELECT * FROM v_repo_authority_divergence').get()
+  assert.equal(Number(div.unbound_evidence), 0)
+  assert.equal(Number(div.pre_identity_capture_evidence), 1)
+  assert.equal(Number(div.adoptable_tasks), 1)
+  assert.equal(Number(div.classify_tasks), 0)
+  const evidence = db.prepare('SELECT * FROM v_repo_authority_evidence').get()
+  assert.equal(evidence.authority_class, 'pre-identity-capture')
+})
+
+test('evidence_identity refuses a deployment identity that was never stamped', () => {
+  const db = makeDb()
+  seedProject(db)
+  addWorktree(db)
+  addTaskBinding(db)
+  assert.throws(() => addIdentity(db), /never stamped/)
+  addDeploymentIdentity(db)
+  addIdentity(db)
 })
