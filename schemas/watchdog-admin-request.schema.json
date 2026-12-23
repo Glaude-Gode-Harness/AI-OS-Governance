@@ -82,6 +82,7 @@
         "bi.ingest",
         "sync_templates",
         "deploy_worker",
+        "stamp_deployment_identity",
         "publish_verify_branch",
         "publish_open_pr",
         "publish_inspect_pr",

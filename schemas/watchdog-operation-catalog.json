@@ -674,6 +674,34 @@
         "receipt secretsExposed=false; no force-push or history rewrite; rollback = revert via a new reviewed PR with owner approval"
       ],
       "runbook": "rb/watchdog-github-publish@2026-12"
+    },
+    {
+      "operation": "stamp_deployment_identity",
+      "capability": "cap.system-administration",
+      "provider": "cloudflare",
+      "write": true,
+      "sensitive": false,
+      "allowedRequestFields": [
+        "target.resourceRef",
+        "scope.environment"
+      ],
+      "evidence": [
+        "identity",
+        "deployment_id",
+        "before_digest",
+        "after_digest",
+        "health_check",
+        "rollback_reference"
+      ],
+      "gates": [
+        "NOT apply_migration: this operation performs no schema change, no migration and no D1 export; it reads the live Cloudflare deployment version and does one INSERT OR IGNORE into deployment_identity (bookkeeping observation only)",
+        "worker from target.resourceRef and environment from scope.environment (production or staging); account and governance database come from Host config, never from the request",
+        "version read fresh from GET /accounts/{account_id}/workers/scripts/{name}/deployments; never from the request, payload or Wrangler stdout; the newest deployment must resolve to exactly one live version or the operation is blocked",
+        "fail closed: API read failure, no deployed version, ambiguous versions or D1 write failure is blocked with no row and no placeholder UUID; a re-run is idempotent (INSERT OR IGNORE, id dep-<environment>-<worker_version>)",
+        "approval bound to requestId + subject digest: exceptional reconciliation is a decision; the routine path is scripts/stamp-deployment-identity.mjs at deploy time, which needs no approval",
+        "the row copies what the Cloudflare API reported (source cf-api); an existing row for the same environment/worker/version (for example the script's deploy-stamp row) is preserved, never overwritten; receipt records the observed deployment id, version and before/after rows"
+      ],
+      "runbook": "rb/watchdog-deployment-identity@2026-12"
     }
   ],
   "proposedSchemaAdditions": [

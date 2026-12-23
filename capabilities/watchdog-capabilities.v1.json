@@ -82,6 +82,7 @@
         "revoke_access",
         "apply_migration",
         "deploy_service",
+        "stamp_deployment_identity",
         "activate_record",
         "issue_receipt",
         "rollback"
@@ -90,7 +91,8 @@
         "rb/watchdog-credential-admin@2026-12",
         "rb/watchdog-integration-inventory@2026-12",
         "rb/watchdog-d1-migration@2026-12",
-        "rb/watchdog-worker-deploy@2026-12"
+        "rb/watchdog-worker-deploy@2026-12",
+        "rb/watchdog-deployment-identity@2026-12"
       ],
       "skills": [
         "watchdog-system-administration",
@@ -326,6 +328,21 @@
         "before/after version",
         "health check",
         "rollback version"
+      ]
+    },
+    {
+      "id": "rb/watchdog-deployment-identity@2026-12",
+      "status": "to-create",
+      "capability": "cap.system-administration",
+      "purpose": "Record which worker version is live in an environment as an observation; the deploy-time stamp script is the routine path and this Host operation covers rollback, hosted-flow deploy or backfill reconciliation.",
+      "operations": [
+        "stamp_deployment_identity"
+      ],
+      "gates": [
+        "version read from the Cloudflare deployments API, never from the request",
+        "single INSERT OR IGNORE into deployment_identity; no schema change and not apply_migration",
+        "fail closed on API or D1 failure; no placeholder version",
+        "receipt records the observed deployment id, version and readback"
       ]
     },
     {
