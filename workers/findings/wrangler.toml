@@ -2,6 +2,8 @@ name = "race-team-findings"
 account_id = "6ebd6fd405000633fd2129468f69c9da"
 main = "src/index.mjs"
 compatibility_date = "2026-12-12"
+# OAuth resource-server wrap for /mcp (MCP authorization, split-worker shape).
+compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 preview_urls = false
 
@@ -10,6 +12,16 @@ ENVIRONMENT = "production"
 MCP_SERVER_NAME = "race-team-findings"
 # BI read principal subject bound to the findings bearer (owner-provisioned principal/role rows in BI_DB).
 BI_READ_PRINCIPAL = "bi-reader"
+# OAuth protected resource: the canonical URL MCP clients connect to and the
+# authorization server issuer advertised in /.well-known/oauth-protected-resource/mcp.
+MCP_SERVER_URL = "https://race-team-findings.glaudegode.workers.dev/mcp"
+AUTH_SERVER_URL = "https://race-team-mcp-auth.glaudegode.workers.dev"
+
+# Token validation calls the authorization server's validateToken() over this
+# private service binding; this Worker has no OAuth storage (KV/DO) of its own.
+[[services]]
+binding = "AUTH_SERVER"
+service = "race-team-mcp-auth"
 
 [[d1_databases]]
 binding = "FINDINGS_DB"

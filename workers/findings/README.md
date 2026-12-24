@@ -6,7 +6,9 @@ A Cloudflare Worker + D1 database for structured research findings. It exposes:
 - MCP (stateless streamable HTTP): `add_finding`, `list_findings`, `get_finding`,
   `update_finding`, `delete_finding`, `classify_finding`, `finding_stats`,
   `import_findings`, `list_domains`.
-- Auth: `Authorization: Bearer <FINDINGS_TOKEN>`.
+- Auth: the legacy shared `Authorization: Bearer <FINDINGS_TOKEN>` (plus `x-host-token` for
+  Host-only tools) **or** an OAuth 2.1 access token issued by the separate
+  `race-team-mcp-auth` Worker (`mcp:read` for agents/advisor; see "MCP authorization (OAuth)").
 
 ## DB-governed Watchdog approval routing (migrations 0031–0032, modes and strictness)
 
@@ -394,3 +396,58 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/findings/<id>"
 
 The MCP endpoint accepts JSON-RPC over `POST /mcp` (`initialize`, `tools/list`,
 `tools/call`). Health is unauthenticated at `/health`.
+
+## MCP authorization (OAuth 2.1 — read-only for agents/advisor)
+
+`/mcp` is a protected resource (MCP authorization, split-worker shape, `@cloudflare/workers-oauth-provider`
+1.5.0). It accepts either the legacy shared token path above **or** an OAuth 2.1 access token issued by
+the separate authorization-server Worker `race-team-mcp-auth`
+(`https://race-team-mcp-auth.glaudegode.workers.dev`). The findings Worker has no KV/DO; token
+validation goes over the private `AUTH_SERVER` service binding.
+
+- **Discovery:** unauthenticated `POST /mcp` returns `401` with
+  `WWW-Authenticate: Bearer realm="OAuth", resource_metadata="https://race-team-findings.glaudegode.workers.dev/.well-known/oauth-protected-resource/mcp", scope="mcp:read"`.
+  That PRM document names the authorization server; the auth server publishes RFC 8414 metadata at
+  `https://race-team-mcp-auth.glaudegode.workers.dev/.well-known/oauth-authorization-server`.
+  The bare `/.well-known/oauth-protected-resource` path serves the same metadata as a compatibility
+  alias; the challenge always names the canonical path-inserted URL.
+- **Auth-server endpoints:** `/authorize` (consent page — client name, requested scopes, destination
+  hostname; Allow/Deny; completion only after an explicit Allow), `/oauth/token` (token, refresh,
+  revocation), `/oauth/register` (RFC 7591 DCR), Client ID Metadata Documents (CIMD) enabled.
+- **Scopes:** `mcp:read` is the baseline for agents and the Desktop PM Advisor. `mcp:write` is
+  **Host-only**: it is granted only to OAuth client ids in the auth Worker's `HOST_CLIENT_IDS`
+  allowlist (empty by default) and is never minted for the advisor. `offline_access` is optional.
+- **Read-only guarantee:** an OAuth `mcp:read` token's `tools/list` contains only the 56 read tools;
+  `tools/call` on any of the 35 write tools returns an MCP error (`isError: true`) with
+  `error: "insufficient_scope"`, `requiredScope: "mcp:write"` before any handler runs. This applies
+  to every write tool, including those that have no `x-host-token` gate in the legacy shared path.
+- **Legacy path unchanged:** `FINDINGS_TOKEN` (+ `x-host-token` for Host-only tools) still gets the
+  full 91-tool catalogue and the existing Host MCP path; OAuth tokens never receive `hostAuthorized`,
+  so `x-host-token`-gated tools still require the Host path.
+- **Audit / receipts / operator docs:** `workers/mcp-auth/AUDIT.md` (full 91-tool read/write
+  inventory, auth gates, manifest-inert check), `workers/mcp-auth/RECEIPTS.md` (live verification),
+  `workers/mcp-auth/README.md`.
+
+### Advisor client config
+
+An OAuth-capable MCP client needs only the URL; it discovers the auth server from the 401/PRM
+metadata and completes the consent page for `mcp:read` (`mcp-config.advisor.example.json`):
+
+```json
+{
+  "mcpServers": {
+    "race_team_findings_advisor": {
+      "transport": "streamable-http",
+      "url": "https://race-team-findings.glaudegode.workers.dev/mcp"
+    }
+  }
+}
+```
+
+No `FINDINGS_TOKEN` is configured for the advisor. The currently installed DSH
+`@deepseek-ai/dsh-mcp-client` README documents only static headers (no OAuth discovery), so a DSH
+advisor row needs a short-lived `mcp:read` OAuth access token supplied through a Host-side token
+broker (not `FINDINGS_TOKEN`); see `workers/mcp-auth/README.md` for that example.
+
+The older `mcp-config.example.json` / `mcp-row.example.yml` remain the shared-token / Host examples
+and are not the advisor configuration.

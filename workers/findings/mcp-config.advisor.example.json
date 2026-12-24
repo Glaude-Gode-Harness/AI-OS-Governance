@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "race_team_findings_advisor": {
+      "transport": "streamable-http",
+      "url": "https://race-team-findings.glaudegode.workers.dev/mcp"
+    }
+  }
+}

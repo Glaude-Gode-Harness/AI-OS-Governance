@@ -1,0 +1,13 @@
+{
+  "name": "race-team-mcp-auth",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --import ./tests/support/cloudflare-shim.mjs --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0"
+  }
+}
