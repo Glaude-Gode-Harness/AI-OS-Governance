@@ -347,6 +347,87 @@ The findings-mcp MCP read tools for this registry and the `wrangler d1 migration
 deploy step are a **separate follow-up**; this slice ships the migration file, the Worker
 routes, and the tests only.
 
+## Container invocation (`container_invoke`, migration 0049 — branch-only proposal)
+
+`container_invoke` is the thin structured MCP boundary from one existing runbook step to the
+Pingora AI OS gateway container (`pingora-aios-gateway`). It is one tool on this existing findings
+MCP server — no second MCP server, no gate engine, no new lap store. Raw `/v1/responses` is never
+exposed as the product contract. Design: `verification/container-engine/MCP-BOUNDARY.md`; readiness:
+`verification/lead/container-invoke-readiness.md`.
+
+**Status:** branch-only (`feat/aios-container-invoke-20261224`). Not merged, not deployed, no live
+D1 write, no secret set. The `pingora` endpoint row and `container:pingora-aios-gateway` Lap 0 token
+exist only in the test fixtures.
+
+**Registration:** tool catalogue (`src/tool-catalog.mjs`), dispatch (`src/index.mjs`) and scope
+(`src/tool-scopes.mjs`). It is a **write** tool (it calls the model and records the idempotency /
+receipt row), so an OAuth `mcp:read` token cannot list or call it; the legacy `FINDINGS_TOKEN` (+
+`x-host-token` where applicable) path can. The handler has no `x-host-token` gate of its own.
+
+**Handler (`src/container-invoke.mjs`), in order:**
+
+1. Envelope validation before any D1 read or gateway fetch: `runbookId`, `stepKey`, `callId`,
+   `input` (object, not a prompt string), optional `payloadId`/`taskId` (one required), optional
+   `instruction` (≤2000), `model`, `capabilities`, `maxOutputTokens`; `additionalProperties:false`
+   (no caller URL/headers/body). Invalid → `invalid_input`, zero D1 calls, zero fetches.
+2. Config checks before D1: `AIOS_GATEWAY_CLIENT_TOKEN` (missing → `upstream_unavailable`), model
+   from `model` or `AIOS_GATEWAY_MODEL` (optional `AIOS_GATEWAY_MODELS` comma allowlist; optional
+   `AIOS_GATEWAY_TIMEOUT_MS`, default 60 s).
+3. D1 resolution: runbook active (`unknown_runbook`), active step (`unknown_step`), step's endpoint
+   must be the active `pingora` row with transport `streamable-http` and `container_invoke` in its
+   `tools` (`endpoint_not_container`); the gateway URL is built from that row only
+   (`https://…/v1/responses`; no http, credentials, query or hash). The step's gate
+   (`unknown_step` if missing) supplies `runbook_gates.output_schema` (`{ schema, required[] }`);
+   a missing/malformed output schema fails closed as `invalid_output` before any fetch.
+4. Lap 0: `project_payload` by `payloadId` (or latest active payload for `taskId`; superseded is
+   refused) phase `0.resources` must include `container:pingora-aios-gateway`; otherwise
+   `missing_resources` with `missingResources`. No new lap table.
+5. Capabilities: requested `capabilities` must be a subset of the step's existing
+   `runbook_steps.plugin` list; extras → `invalid_input`. They are passed to the model as declared
+   context; this handler does not run a tool loop.
+6. Idempotency (`container_invocation`, migration 0049): canonical input digest (SHA-256 over
+   sorted-key JSON including `callId`, payload/task ref, input, instruction, model, capabilities,
+   maxOutputTokens). Same `callId` + same digest replays the recorded result with no second gateway
+   call; same `callId` + different digest → `idempotency_conflict` before any fetch. Only validated
+   successes are recorded, so a transient failure can be retried with the same `callId`.
+7. Gateway call: `POST <D1 url>/v1/responses` with `x-aios-gateway-token` from
+   `AIOS_GATEWAY_CLIENT_TOKEN` only (no caller credentials, no `Authorization`), server-composed
+   Responses body (`model`, `instructions`, structured `input`/`output_schema`/`capabilities` as
+   JSON user content, `text.format` JSON-schema built from `{schema, required}`, `store:false`,
+   optional `max_output_tokens`). Non-2xx → `upstream_unavailable` with the HTTP status only; fetch
+   failure/timeout → generic `upstream_unavailable`; raw upstream bodies are never read/echoed.
+8. Output: extract assistant text from the Responses payload (REST `output[].content[]` or
+   `output_text`), accept optional code fencing, parse JSON, validate the object against the gate
+   `output_schema` (`schema` must match when present; every `required` key present and non-null;
+   arrays/empty values allowed). Shape only — no claim-truth or gate verdict. Failure →
+   `invalid_output` naming only schema/field names, never raw model text.
+9. Receipt: `{ endpointKey, transport, status, latencyMs, at, receiptRef }` with
+   `receiptRef = container_invocation:<callId>`; plus `result_json`/`receipt_json`,
+   `upstream_status`, `latency_ms`, `input_digest` and timestamps in `container_invocation`.
+
+**Errors:** the MCP-BOUNDARY codes `unknown_runbook`, `unknown_step`, `endpoint_not_container`,
+`missing_resources`, `invalid_input`, `idempotency_conflict`, `upstream_unavailable`,
+`invalid_output`, plus `internal_error` for unexpected datastore/handler faults (message is always
+generic). Reported through the MCP tool result as `isError: true` with a contract-shaped
+`structuredContent` (`{ ok:false, callId, error }`) and matching text content.
+
+**Migration `0049_container_invocation.sql` is a branch-only proposal** and requires owner approval
+before any remote migration/deploy. It is not applied anywhere. The task/readiness note suggested
+`0040_container_invocation.sql`, but `0040_registry.sql` already exists and the applied chain runs
+through `0048_model_price_mai_code_2_variant.sql`, so the next free number is `0049` (renaming would
+need an owner-approved migration plan). The table is narrowly scoped to container-call idempotency
+and receipt fields; it deliberately does not reuse `receipt_reference` (approval-routing FKs) and is
+not a generic receipt or lap/gate store.
+
+**Owner/deploy steps (not done here):** approve + apply the migration; add the `pingora` endpoint
+row to `runbook_endpoints` and point the intended step's `endpoint_key` at it (or add a step) —
+existing steps point at `findings`/`local` and will be refused with `endpoint_not_container` until
+then; set `AIOS_GATEWAY_CLIENT_TOKEN` (+ `AIOS_GATEWAY_MODEL`, optionally `AIOS_GATEWAY_MODELS` /
+`AIOS_GATEWAY_TIMEOUT_MS`) on the findings Worker; add `container:pingora-aios-gateway` to the
+task's Lap 0 `project_payload` phase 0 resources; confirm the production MCP/D1 host (B3); deploy
+via the owner/Host route. The Responses request mapping and the live intercept/TLS path have not
+been exercised against a real OpenAI call.
+
 ## Deploy
 
 ```sh
@@ -418,14 +499,14 @@ validation goes over the private `AUTH_SERVER` service binding.
   **Host-only**: it is granted only to OAuth client ids in the auth Worker's `HOST_CLIENT_IDS`
   allowlist (empty by default) and is never minted for the advisor. `offline_access` is optional.
 - **Read-only guarantee:** an OAuth `mcp:read` token's `tools/list` contains only the 56 read tools;
-  `tools/call` on any of the 35 write tools returns an MCP error (`isError: true`) with
+  `tools/call` on any of the 36 write tools returns an MCP error (`isError: true`) with
   `error: "insufficient_scope"`, `requiredScope: "mcp:write"` before any handler runs. This applies
   to every write tool, including those that have no `x-host-token` gate in the legacy shared path.
 - **Legacy path unchanged:** `FINDINGS_TOKEN` (+ `x-host-token` for Host-only tools) still gets the
-  full 91-tool catalogue and the existing Host MCP path; OAuth tokens never receive `hostAuthorized`,
+  full 92-tool catalogue and the existing Host MCP path; OAuth tokens never receive `hostAuthorized`,
   so `x-host-token`-gated tools still require the Host path.
-- **Audit / receipts / operator docs:** `workers/mcp-auth/AUDIT.md` (full 91-tool read/write
-  inventory, auth gates, manifest-inert check), `workers/mcp-auth/RECEIPTS.md` (live verification),
+- **Audit / receipts / operator docs:** `workers/mcp-auth/AUDIT.md` (91-tool pre-container read/write
+  audit snapshot; the catalogue is 92 tools with `container_invoke`), `workers/mcp-auth/RECEIPTS.md` (live verification),
   `workers/mcp-auth/README.md`.
 
 ### Advisor client config

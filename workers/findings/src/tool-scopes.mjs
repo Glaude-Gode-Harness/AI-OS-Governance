@@ -77,6 +77,8 @@ export const WRITE_TOOLS = Object.freeze([
   'payload_post', 'payload_healthcheck',
   // durable registry (REGISTRY_TOOLS)
   'registry_register',
+  // container invocation (CONTAINER_INVOKE_TOOLS) — writes the idempotency/receipt row
+  'container_invoke',
 ])
 
 const readSet = new Set(READ_TOOLS)
