@@ -1,0 +1,28 @@
+name = "race-team-mcp-auth"
+account_id = "6ebd6fd405000633fd2129468f69c9da"
+main = "src/index.mjs"
+compatibility_date = "2026-12-23"
+# global_fetch_strictly_public is required for Client ID Metadata Documents
+# (the provider fetches client-supplied HTTPS URLs).
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+ISSUER = "https://race-team-mcp-auth.glaudegode.workers.dev"
+MCP_SERVER_URL = "https://race-team-findings.glaudegode.workers.dev/mcp"
+# Host-only write scope allowlist: comma-separated OAuth client ids allowed to
+# be granted mcp:write. Empty by default — ordinary/advisor clients never get it.
+# HOST_CLIENT_IDS = ""
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "8b156126c34740e98cfcb1efe89d8019"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+head_sampling_rate = 1

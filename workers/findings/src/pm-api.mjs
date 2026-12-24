@@ -63,6 +63,20 @@
 
 import { d1Adapter } from './board-api.mjs'
 import { createAssignment, submitArtifact } from './planning.mjs'
+import { cachedMemorySettingsRow } from './hot-read-cache.mjs'
+
+/**
+ * One request's DB view: inherits the adapter (and its D1 `cacheKey` for the
+ * per-isolate caches) and carries a request-scoped memo that disappears with
+ * the request. The PM hot path issues several reads of the same agent_session
+ * row in one request (task/assign/register/command/sync/intake); the memo lets
+ * the handler read the session once and reuse it for the rest of the request.
+ */
+function requestScopedDb(base) {
+  const scoped = Object.create(base)
+  scoped.memo = new Map()
+  return scoped
+}
 
 export const PM_STAGES = Object.freeze(['pre_research', 'research', 'pre_planning', 'planning', 'review', 'pre_coding', 'coding', 'publishing'])
 
@@ -816,6 +830,28 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     return rows
   }
 
+  // Per-request memo for the session-id hot query. The 7-day fdfa0143 insights
+  // showed ~2.27M executions of `SELECT * FROM agent_session WHERE session_id = ?`.
+  // Hold the row for the request; writes below update the memo with the row the
+  // write produced instead of re-reading it from D1.
+  const SEAT_BY_SESSION_SQL = 'SELECT * FROM agent_session WHERE session_id = ?'
+
+  async function loadSeatBySession(db, sessionId) {
+    const key = `seat:${sessionId}`
+    const memo = db?.memo
+    if (memo?.has(key)) return memo.get(key)
+    const promise = db.first(SEAT_BY_SESSION_SQL, [sessionId]).catch((error) => {
+      if (memo) memo.delete(key)
+      throw error
+    })
+    if (memo) memo.set(key, promise)
+    return promise
+  }
+
+  function rememberSeat(db, row) {
+    if (db?.memo && row?.session_id) db.memo.set(`seat:${row.session_id}`, Promise.resolve(row))
+  }
+
   async function loadVelocitySetting(db, projectId) {
     const row = await db.first('SELECT * FROM velocity_setting WHERE project_id = ?', [projectId])
     return row ? velocityApi(row) : null
@@ -833,7 +869,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   async function loadWatch(db) {
     const empty = { available: false, enabled: null, mode: null, strictness: null, revision: null, updatedAt: null, updatedBy: null }
     try {
-      const row = await db.first("SELECT values_json, revision, updated_at, updated_by FROM memory_settings WHERE scope = 'global' AND project_id = 'race-team'")
+      const row = await cachedMemorySettingsRow(db, () => db.first("SELECT values_json, revision, updated_at, updated_by FROM memory_settings WHERE scope = 'global' AND project_id = 'race-team'"))
       if (!row) return { ...empty, reason: 'memory_settings.watchdog not found' }
       const values = parseJson(row.values_json, {})
       const watchdog = values && typeof values === 'object' ? values.watchdog : null
@@ -2090,7 +2126,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     let reason
     if (ownerProvided) {
       ownerSession = ownerProvided
-      seatRow = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [ownerProvided])
+      seatRow = await loadSeatBySession(db, ownerProvided)
       reason = 'owner_session_supplied'
     } else if (body.autoAssign === false) {
       reason = 'auto_assign_disabled'
@@ -2684,11 +2720,12 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       if (task.project_id !== projectId) return fail(400, 'validation_failed', { errors: [`taskId ${taskId} does not belong to project ${projectId}`] })
     }
     const agentId = has(body, 'agentId') && body.agentId !== null ? body.agentId.trim() : undefined
-    const existing = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [sessionId])
+    const existing = await loadSeatBySession(db, sessionId)
     if (existing && existing.project_id !== projectId) {
       return fail(409, 'session_registered_other_project', { sessionId, currentProjectId: existing.project_id })
     }
     const updatedBy = actor || 'pm-api'
+    let row
     if (existing) {
       await db.run(
         `UPDATE agent_session
@@ -2697,14 +2734,45 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
          WHERE session_id = ?`,
         [roleId, agentId ?? null, typeof taskId === 'string' ? taskId : null, typeof taskId === 'string' ? taskId : null, nowIso, updatedBy, sessionId],
       )
+      // Hold the row the write produced (no post-write re-read). The session
+      // table has no field-mutating trigger; the CAS trigger only checks that
+      // revision increases by exactly 1.
+      row = {
+        ...existing,
+        role_id: roleId,
+        agent_id: agentId ?? existing.agent_id,
+        task_id: typeof taskId === 'string' ? taskId : existing.task_id,
+        current_task_id: typeof taskId === 'string' ? taskId : existing.current_task_id,
+        updated_at: nowIso,
+        updated_by: updatedBy,
+        revision: Number(existing.revision) + 1,
+      }
     } else {
       await db.run(
         `INSERT INTO agent_session (session_id, agent_id, role_id, project_id, task_id, control_state, observed_status, paused_at, pause_reason, paused_by, last_seen_at, current_task_id, updated_at, updated_by, revision, metadata_json)
          VALUES (?,?,?,?,?,'active','offline',NULL,NULL,NULL,NULL,?,?,?,1,'{}')`,
         [sessionId, agentId ?? null, roleId, projectId, typeof taskId === 'string' ? taskId : null, typeof taskId === 'string' ? taskId : null, nowIso, updatedBy],
       )
+      row = {
+        session_id: sessionId,
+        agent_id: agentId ?? null,
+        role_id: roleId,
+        project_id: projectId,
+        task_id: typeof taskId === 'string' ? taskId : null,
+        control_state: 'active',
+        observed_status: 'offline',
+        paused_at: null,
+        pause_reason: null,
+        paused_by: null,
+        last_seen_at: null,
+        current_task_id: typeof taskId === 'string' ? taskId : null,
+        updated_at: nowIso,
+        updated_by: updatedBy,
+        revision: 1,
+        metadata_json: '{}',
+      }
     }
-    const row = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [sessionId])
+    rememberSeat(db, row)
     return json(existing ? 200 : 201, { ok: true, seat: seatApi(row), created: !existing })
   }
 
@@ -2748,7 +2816,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     const sessionId = body.sessionId.trim()
     const command = body.command
     const requestedBy = (typeof body.requestedBy === 'string' && body.requestedBy.trim()) || actor || 'pm-api'
-    const seat = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [sessionId])
+    const seat = await loadSeatBySession(db, sessionId)
     if (!seat) return fail(404, 'agent_session_not_found', { sessionId })
     const pilotError = await pilotOnlyError(db, seat.project_id)
     if (pilotError) return pilotError
@@ -2783,7 +2851,28 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
        VALUES (?,?,?,?, 'pending', ?, ?, NULL, NULL, NULL)`,
       [commandId, sessionId, command, JSON.stringify(payload), requestedBy, nowIso],
     )
-    const afterSeat = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [sessionId])
+    const afterSeat = command === 'pause'
+      ? {
+        ...seat,
+        control_state: 'paused',
+        paused_at: nowIso,
+        pause_reason: reason,
+        paused_by: requestedBy,
+        updated_at: nowIso,
+        updated_by: requestedBy,
+        revision: Number(seat.revision) + 1,
+      }
+      : {
+        ...seat,
+        control_state: 'active',
+        paused_at: null,
+        pause_reason: null,
+        paused_by: null,
+        updated_at: nowIso,
+        updated_by: requestedBy,
+        revision: Number(seat.revision) + 1,
+      }
+    rememberSeat(db, afterSeat)
     return json(201, {
       ok: true,
       command: await loadCommand(db, commandId),
@@ -2929,7 +3018,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     }
     const seatRows = []
     for (const obs of observations) {
-      const seat = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [obs.sessionId])
+      const seat = await loadSeatBySession(db, obs.sessionId)
       if (!seat) return fail(404, 'agent_session_not_found', { sessionId: obs.sessionId })
       seatRows.push(seat)
     }
@@ -2958,22 +3047,41 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     for (let i = 0; i < observations.length; i += 1) {
       const obs = observations[i]
       const seat = seatRows[i]
-      const sets = ['observed_status = ?', 'updated_at = ?', 'updated_by = ?', 'revision = revision + 1']
-      const params = [obs.observedStatus, nowIso, actor || 'host']
-      if (obs.lastSeenAt !== undefined) {
-        sets.push('last_seen_at = ?')
-        params.push(obs.lastSeenAt)
+      const nextLastSeen = obs.lastSeenAt !== undefined ? obs.lastSeenAt : seat.last_seen_at
+      const nextCurrentTaskId = obs.hasCurrentTaskId ? obs.currentTaskId : seat.current_task_id
+      const changed = seat.observed_status !== obs.observedStatus
+        || nextLastSeen !== seat.last_seen_at
+        || nextCurrentTaskId !== seat.current_task_id
+      let after = seat
+      if (changed) {
+        const sets = ['observed_status = ?', 'updated_at = ?', 'updated_by = ?', 'revision = revision + 1']
+        const params = [obs.observedStatus, nowIso, actor || 'host']
+        if (obs.lastSeenAt !== undefined) {
+          sets.push('last_seen_at = ?')
+          params.push(obs.lastSeenAt)
+        }
+        if (obs.hasCurrentTaskId) {
+          sets.push('current_task_id = ?')
+          params.push(obs.currentTaskId)
+        }
+        const res = await db.run(`UPDATE agent_session SET ${sets.join(', ')} WHERE session_id = ? AND revision = ?`, [...params, obs.sessionId, Number(seat.revision)])
+        if (res.changes !== 1) {
+          const current = await db.first('SELECT revision FROM agent_session WHERE session_id = ?', [obs.sessionId])
+          return fail(409, 'cas_conflict', { sessionId: obs.sessionId, current: { revision: current ? Number(current.revision) : null } })
+        }
+        // Hold the row the write produced instead of re-reading it. No trigger
+        // mutates agent_session fields (the CAS trigger only checks revision + 1).
+        after = {
+          ...seat,
+          observed_status: obs.observedStatus,
+          last_seen_at: nextLastSeen,
+          current_task_id: nextCurrentTaskId,
+          updated_at: nowIso,
+          updated_by: actor || 'host',
+          revision: Number(seat.revision) + 1,
+        }
       }
-      if (obs.hasCurrentTaskId) {
-        sets.push('current_task_id = ?')
-        params.push(obs.currentTaskId)
-      }
-      const res = await db.run(`UPDATE agent_session SET ${sets.join(', ')} WHERE session_id = ? AND revision = ?`, [...params, obs.sessionId, Number(seat.revision)])
-      if (res.changes !== 1) {
-        const current = await db.first('SELECT revision FROM agent_session WHERE session_id = ?', [obs.sessionId])
-        return fail(409, 'cas_conflict', { sessionId: obs.sessionId, current: { revision: current ? Number(current.revision) : null } })
-      }
-      const after = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [obs.sessionId])
+      rememberSeat(db, after)
       updated.push({
         sessionId: after.session_id,
         observedStatus: after.observed_status,
@@ -3652,7 +3760,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
         if (!goalRow) return fail(409, 'intake_idempotency_inconsistent', { idempotencyKey: idemKey, taskId: taskRow.id, reason: 'existing task goal is missing' })
         let runbookRow = meta.runbookId ? await db.first('SELECT * FROM runbooks WHERE id = ?', [meta.runbookId]) : null
         if (!runbookRow) runbookRow = { id: meta.runbookId ?? 'unknown', name: null, version: meta.runbookVersion ?? null }
-        const seatRow = taskRow.owner_session ? await db.first('SELECT * FROM agent_session WHERE session_id = ?', [taskRow.owner_session]) : null
+        const seatRow = taskRow.owner_session ? await loadSeatBySession(db, taskRow.owner_session) : null
         const briefKindMatch = /assignment:\s*(self|role-seat)/.exec(taskRow.brief ?? '')
         const ownerKind = briefKindMatch ? briefKindMatch[1] : 'self'
         const existingSource = meta.chatSource ?? source
@@ -3733,7 +3841,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       ownerSession = seatRow.session_id
     } else {
       ownerSession = body.sessionId.trim()
-      seatRow = await db.first('SELECT * FROM agent_session WHERE session_id = ?', [ownerSession])
+      seatRow = await loadSeatBySession(db, ownerSession)
     }
     const ownerKind = assignTo
 
@@ -4280,7 +4388,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
       }
       if (!path.startsWith('/api/pm/')) return fail(404, 'not_found')
       if (!env?.HOST_TOKEN || request.headers.get('x-host-token') !== env.HOST_TOKEN) return fail(403, 'host_token_required')
-      const db = env.PM_DB_ADAPTER ?? d1Adapter(env.DB)
+      const db = requestScopedDb(env.PM_DB_ADAPTER ?? d1Adapter(env.DB))
       const nowIso = now()
       const actor = request.headers.get('x-actor') || null
       if (request.method === 'GET') {

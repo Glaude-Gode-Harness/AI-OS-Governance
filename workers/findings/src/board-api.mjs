@@ -9,6 +9,7 @@
  */
 
 import { createTtlCache } from './read-cache.mjs'
+import { invalidateActivePolicy } from './hot-read-cache.mjs'
 
 export const TASK_TRANSITIONS = Object.freeze({
   assigned: ['in_progress', 'blocked', 'cancelled'],
@@ -429,6 +430,10 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
         params: [status, body.decisionId, decidedAt, req.id],
       },
     ])
+    // An approved E2 policy request auto-activates its draft in SQL (trigger
+    // trg_approval_routing_policy_auto_activate_retire). Drop the cached active
+    // policy in this isolate so the next route resolution reads the new row.
+    invalidateActivePolicy(db)
     return json(200, { ok: true, approvalRequestId: req.id, status, decisionId: body.decisionId, subjectDigest: req.subject_digest })
   }
 

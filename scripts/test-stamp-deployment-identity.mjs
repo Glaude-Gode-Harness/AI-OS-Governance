@@ -61,7 +61,7 @@ function readbackQuery({ seen = [], failOnInsert = false, failOnReadback = false
 test('parseConfig defaults and validation', () => {
   const ok = parseConfig({ CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: ACCOUNT })
   assert.equal(ok.error, undefined)
-  assert.deepEqual(ok.config.workers, [WORKER])
+  assert.deepEqual(ok.config.workers, [WORKER, 'race-team-mcp-auth'])
   assert.equal(ok.config.environment, 'production')
   assert.equal(ok.config.databaseId, DB)
   assert.equal(ok.config.source, 'deploy-stamp')

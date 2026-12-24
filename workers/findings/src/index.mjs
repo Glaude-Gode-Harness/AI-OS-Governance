@@ -16,6 +16,11 @@ import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRouting
 import { createProfileApi, PROFILE_TOOLS, handleProfileTool } from './profile-api.mjs'
 import { createPayloadApi, PAYLOAD_TOOLS, handlePayloadTool } from './payload-api.mjs'
 import { REGISTRY_TOOLS, handleRegistryTool, createRegistryApi } from './registry.mjs'
+import { MCP_TOOLS } from './tool-catalog.mjs'
+import {
+  READ_SCOPE, filterToolsForScopes, scopeAllowsTool, writeScopeRefusal, hasReadScope,
+} from './tool-scopes.mjs'
+import { OAuthResourceServer, insufficientScope } from '@cloudflare/workers-oauth-provider'
 
 const CORS = {
   'access-control-allow-origin': '*',
@@ -253,44 +258,6 @@ async function importFindings(env, input, actor = 'import') {
   return { ok: results.failed.length === 0, status: 200, ...results }
 }
 
-const findingInput = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['title', 'rule', 'whyItMatters', 'productDomain', 'valueCategories', 'evidence', 'recommendation', 'impact', 'effort', 'confidence', 'sourceMaturity', 'exampleDifference'],
-  properties: {
-    id: { type: 'string' },
-    system: { type: 'string' },
-    title: { type: 'string', maxLength: 160 },
-    rule: { type: 'string', maxLength: 600 },
-    whyItMatters: { type: 'string', maxLength: 500 },
-    productDomain: { type: 'string', enum: PRODUCT_DOMAINS },
-    valueCategories: { type: 'array', minItems: 1, items: { type: 'string', enum: VALUE_CATEGORIES } },
-    evidence: { type: 'array', minItems: 1, items: { type: 'object', required: ['sourceType', 'url', 'quote', 'location'], properties: { sourceType: { type: 'string', enum: SOURCE_TYPES }, url: { type: 'string' }, quote: { type: 'string' }, location: { type: 'string' } } } },
-    recommendation: { type: 'object', required: ['action', 'what', 'why'], properties: { action: { type: 'string', enum: ACTIONS }, what: { type: 'string' }, why: { type: 'string' } } },
-    impact: { type: 'integer', minimum: 1, maximum: 5 },
-    effort: { type: 'string', enum: EFFORTS },
-    confidence: { type: 'string', enum: CONFIDENCES },
-    sourceMaturity: { type: 'string', enum: MATURITIES },
-    exampleDifference: { type: 'string', maxLength: 600 },
-    risks: { type: 'array', items: { type: 'string' } },
-    relatedFindings: { type: 'array', items: { type: 'string' } },
-    owner: { type: 'string' },
-    status: { type: 'string', enum: STATUSES },
-  },
-}
-
-const TOOLS = [
-  { name: 'add_finding', description: 'Add a research finding (claim/rule, source, importance, example difference, domain, value, recommendation).', inputSchema: findingInput },
-  { name: 'list_findings', description: 'List findings with optional domain/value/action/status/system/search filters.', inputSchema: { type: 'object', properties: { domain: { type: 'string' }, value: { type: 'string' }, action: { type: 'string' }, status: { type: 'string' }, system: { type: 'string' }, q: { type: 'string' }, limit: { type: 'integer' }, offset: { type: 'integer' } } } },
-  { name: 'get_finding', description: 'Get one finding with its evidence.', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
-  { name: 'update_finding', description: 'Update a finding (partial).', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, patch: { type: 'object' } } } },
-  { name: 'delete_finding', description: 'Soft-delete a finding (set hard=true for permanent delete).', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, hard: { type: 'boolean' } } } },
-  { name: 'classify_finding', description: 'Classify a finding by product domain and value categories.', inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, productDomain: { type: 'string', enum: PRODUCT_DOMAINS }, valueCategories: { type: 'array', items: { type: 'string', enum: VALUE_CATEGORIES } }, status: { type: 'string', enum: STATUSES } } } },
-  { name: 'finding_stats', description: 'Counts by domain, value, action, status and average impact.', inputSchema: { type: 'object', properties: {} } },
-  { name: 'import_findings', description: 'Import an array of findings (upsert by id).', inputSchema: { type: 'object', required: ['findings'], properties: { findings: { type: 'array', items: findingInput } } } },
-  { name: 'list_domains', description: 'List product domains, value categories, actions, efforts, confidences and statuses.', inputSchema: { type: 'object', properties: {} } },
-]
-
 async function callTool(env, name, args, actor = 'mcp') {
   switch (name) {
     case 'add_finding': return createFinding(env, args, actor)
@@ -319,7 +286,11 @@ async function callTool(env, name, args, actor = 'mcp') {
   }
 }
 
-async function handleMcp(request, env, hostAuthorized = false, pmApi = null) {
+async function handleMcp(request, env, hostAuthorized = false, pmApi = null, auth = null) {
+  // auth === null: legacy shared FINDINGS_TOKEN (and Host x-host-token) path, unchanged.
+  // auth.scopes: an OAuth access token verified by the authorization server; the
+  // tools/list and tools/call surface is reduced to the scopes it carries.
+  const scopes = auth?.scopes ?? null
   let body
   try { body = await request.json() } catch { return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }, 400) }
   if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') return json({ jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'invalid request' } }, 400)
@@ -331,10 +302,24 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null) {
     return ok({ protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: env.MCP_SERVER_NAME || 'race-team-findings', version: '1.0.0' } })
   }
   if (method === 'ping') return ok({})
-  if (method === 'tools/list') return ok({ tools: [...TOOLS, ...AGENT_TOOLS, ...PLANNING_TOOLS, ...ROLE_TOOLS, ...RUNBOOK_TOOLS, ...GOVERNANCE_TOOLS, ...MEMORY_TOOLS, ...BI_READ_TOOLS, ...APPROVAL_ROUTING_TOOLS, ...PM_TOOLS, ...PROFILE_TOOLS, ...PAYLOAD_TOOLS, ...REGISTRY_TOOLS] })
+  if (method === 'tools/list') return ok({ tools: filterToolsForScopes(MCP_TOOLS, scopes) })
   if (method === 'tools/call') {
     const name = params?.name
     const args = params?.arguments || {}
+    // An OAuth token may not call a write tool unless it carries mcp:write. The
+    // refusal happens before any handler runs, so no write can occur even for a
+    // write tool that lacks a host-token gate.
+    if (scopes !== null && !scopeAllowsTool(name, scopes)) {
+      const result = writeScopeRefusal(name, scopes)
+      return json({
+        jsonrpc: '2.0', id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify({ error: result.errors }, null, 2) }],
+          structuredContent: result,
+          isError: true,
+        },
+      })
+    }
     const result = AGENT_TOOLS.some((tool) => tool.name === name)
       ? await handleAgentTool(env, name, args, { actor: 'mcp', hostAuthorized })
       : PLANNING_TOOLS.some((tool) => tool.name === name)
@@ -451,12 +436,83 @@ async function handleApi(request, env, url) {
   return json({ error: 'not found' }, 404)
 }
 
+// ---------------------------------------------------------------------------
+// OAuth protected resource (MCP authorization, split-worker shape)
+//
+// /mcp accepts either:
+//   - the legacy shared bearer (FINDINGS_TOKEN), optionally with x-host-token
+//     for Host-only writes — handled by handleApi exactly as before; or
+//   - an OAuth access token issued by the race-team-mcp-auth Worker
+//     (env.AUTH_SERVER service binding), verified on Cloudflare's network and
+//     narrowed to its scopes (mcp:read => read tools only; mcp:write required
+//     for every write tool).
+// Unauthenticated /mcp and the RFC 9728 protected-resource metadata are served
+// by OAuthResourceServer, which emits 401 + WWW-Authenticate.
+// ---------------------------------------------------------------------------
+const OAUTH_PRM_PATH = '/.well-known/oauth-protected-resource'
+const oauthResourceServers = new Map()
+
+function oauthResourceServerFor(env, url) {
+  // The canonical resource is the URL clients connect to. Production sets
+  // MCP_SERVER_URL; the request origin fallback keeps local/in-process tests
+  // (which have no worker env vars) on the same origin they call.
+  const resource = env.MCP_SERVER_URL || new URL('/mcp', url.origin).toString()
+  const authorizationServer = env.AUTH_SERVER_URL || 'https://race-team-mcp-auth.glaudegode.workers.dev'
+  const key = `${resource}|${authorizationServer}`
+  let server = oauthResourceServers.get(key)
+  if (!server) {
+    server = new OAuthResourceServer({
+      resourceMetadata: {
+        resource,
+        authorization_servers: [authorizationServer],
+        resource_name: 'Race Team findings MCP',
+      },
+      requiredScopes: [READ_SCOPE],
+      validateToken: (env) => async (resource, token) => {
+        // Fail closed: without the service binding no OAuth token validates.
+        if (!env.AUTH_SERVER || typeof env.AUTH_SERVER.validateToken !== 'function') return null
+        return env.AUTH_SERVER.validateToken(resource, token)
+      },
+      handler: {
+        fetch(request, env, ctx) {
+          if (!hasReadScope(ctx.auth.scope)) return insufficientScope(ctx.auth, [READ_SCOPE])
+          // OAuth tokens never get hostAuthorized via x-host-token: Host-only
+          // tools still require the Host MCP path. Scope filtering is enforced
+          // in handleMcp for every OAuth token.
+          return handleMcp(request, env, false, pmApi, {
+            scopes: ctx.auth.scope,
+            clientId: ctx.auth.clientId ?? null,
+            userId: ctx.auth.userId ?? null,
+          })
+        },
+      },
+    })
+    oauthResourceServers.set(key, server)
+  }
+  return server
+}
+
 export default {
-  async fetch(request, env) {
-    const url = new URL(request.url)
+  async fetch(request, env, ctx) {
+    let url = new URL(request.url)
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
     try {
-      const response = await handleApi(request, env, url)
+      // Compatibility alias: clients that probe the bare RFC 9728 well-known
+      // path get the resource's metadata document instead of a 404. The
+      // canonical document (and the URL the 401 challenge names) is the
+      // path-inserted /.../oauth-protected-resource/mcp.
+      const barePrm = url.pathname === OAUTH_PRM_PATH || url.pathname === `${OAUTH_PRM_PATH}/`
+      if (barePrm) {
+        url = new URL(request.url)
+        url.pathname = `${OAUTH_PRM_PATH}/mcp`
+        request = new Request(url.toString(), request)
+      }
+      const oauthPath = barePrm
+        || url.pathname.startsWith(`${OAUTH_PRM_PATH}/`)
+        || (url.pathname === '/mcp' && request.method === 'POST' && !tokenOk(request, env))
+      const response = oauthPath
+        ? await oauthResourceServerFor(env, url).fetch(request, env, ctx)
+        : await handleApi(request, env, url)
       for (const [k, v] of Object.entries(CORS)) response.headers.set(k, v)
       return response
     } catch (error) {
