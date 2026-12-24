@@ -20,6 +20,8 @@ const SQL = [
   readFileSync(new URL('0033_pm_control_plane.sql', ROOT), 'utf8'),
   readFileSync(new URL('0037_usage_events.sql', MIG), 'utf8'),
   readFileSync(new URL('0041_pm_stage_governance_lifecycle.sql', MIG), 'utf8'),
+  readFileSync(new URL('0043_repo_authority_classification_widen.sql', MIG), 'utf8'),
+  readFileSync(new URL('0044_repo_authority_released_view.sql', MIG), 'utf8'),
 ]
 const FINDINGS = 'findings-test'
 const HOST = 'host-test'
@@ -1335,4 +1337,84 @@ test('board command accepts D1 trigger-inflated changes count and logs board_com
   const command = db.prepare('SELECT idempotency_key, task_id FROM board_command WHERE idempotency_key = ?').get('d1-trigger-changes-regression')
   assert.ok(command, 'board_command row must be written when changes > 1')
   assert.equal(command.task_id, created.task.id)
+})
+
+// ---------------------------------------------------------------------------
+// Task binding (repo authority): Host-only bind_task routes
+// ---------------------------------------------------------------------------
+test('task-binding: insert/rebind/release obey terminal, repo_binding, worktree, remote and identity invariants', async () => {
+  const { env, db } = makeEnv()
+  env.GITHUB_TOKEN = 'gh-test'
+  db.prepare("INSERT INTO repo_binding (id, project_id, provider, repo, status, revision, created_at, updated_at) VALUES ('RB-1', ?, 'github', 'Glaude-Gode-Harness/AI-OS-Governance', 'active', 1, ?, ?)").run(PILOT, AT, AT)
+  db.prepare("INSERT INTO task (id, project_id, title, status, revision, created_at, updated_at) VALUES ('T-BIND', ?, 'Bind me', 'assigned', 1, ?, ?)").run(PILOT, AT, AT)
+  db.prepare("INSERT INTO worktree (id, repo_binding_id, path, branch, commit_sha, status, revision, created_at, updated_at) VALUES ('W-1', 'RB-1', '/repo-main', 'main', ?, 'active', 1, ?, ?)").run('a'.repeat(40), AT, AT)
+  const originalFetch = globalThis.fetch
+  const githubCalls = []
+  globalThis.fetch = async (url) => {
+    githubCalls.push(String(url))
+    return new Response(JSON.stringify({ sha: 'a'.repeat(40) }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    const first = await post(env, '/api/pm/task-binding', { taskId: 'T-BIND', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'a'.repeat(40), sessionId: 's-1' })
+    assert.equal(first.status, 201, first.text)
+    assert.equal(first.data.inserted, true)
+    assert.equal(first.data.binding.boundBy, 'host:s-1')
+    assert.equal(first.data.binding.revision, 1)
+    assert.equal(githubCalls.length, 1)
+    assert.match(githubCalls[0], /^https:\/\/api\.github\.com\/repos\/Glaude-Gode-Harness\/AI-OS-Governance\/commits\/a{40}$/)
+
+    const again = await post(env, '/api/pm/task-binding', { taskId: 'T-BIND', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'a'.repeat(40), sessionId: 's-1' })
+    assert.equal(again.status, 200, again.text)
+    assert.equal(again.data.inserted, false)
+    assert.equal(githubCalls.length, 1)
+
+    expectError(await post(env, '/api/pm/task-binding', { taskId: 'T-BIND', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'b'.repeat(40), sessionId: 's-1' }), 409, 'task_already_bound')
+
+    const rebound = await post(env, '/api/pm/task-binding/rebind', { taskId: 'T-BIND', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'b'.repeat(40), sessionId: 's-2' })
+    assert.equal(rebound.status, 200, rebound.text)
+    assert.equal(rebound.data.rebound, true)
+    assert.equal(rebound.data.binding.commitSha, 'b'.repeat(40))
+    assert.equal(rebound.data.binding.revision, 2)
+    assert.equal(githubCalls.length, 2)
+
+    expectError(await post(env, '/api/pm/task-binding/rebind', { taskId: 'T-BIND', repo: 'Glaude-Gode-Harness/AI-OS-Governance', worktreeId: 'W-1', branch: 'other', commitSha: 'a'.repeat(40), sessionId: 's-3' }), 409, 'worktree_payload_mismatch')
+    const viaWorktree = await post(env, '/api/pm/task-binding/rebind', { taskId: 'T-BIND', repo: 'Glaude-Gode-Harness/AI-OS-Governance', worktreeId: 'W-1', sessionId: 's-3' })
+    assert.equal(viaWorktree.status, 200, viaWorktree.text)
+    assert.equal(viaWorktree.data.binding.branch, 'main')
+    assert.equal(viaWorktree.data.binding.commitSha, 'a'.repeat(40))
+    assert.equal(viaWorktree.data.binding.worktreeId, 'W-1')
+    assert.equal(viaWorktree.data.binding.revision, 3)
+    assert.equal(githubCalls.length, 2)
+
+    assert.equal(db.prepare("SELECT authority_class FROM v_repo_authority_task WHERE task_id = 'T-BIND'").get().authority_class, 'bound')
+    const released = await post(env, '/api/pm/task-binding/release', { taskId: 'T-BIND', sessionId: 's-4' })
+    assert.equal(released.status, 200, released.text)
+    assert.equal(released.data.released, true)
+    assert.equal(released.data.binding.revision, 4)
+    const view = db.prepare("SELECT * FROM v_repo_authority_task WHERE task_id = 'T-BIND'").get()
+    assert.equal(view.authority_class, 'released')
+    assert.equal(view.released_at, released.data.binding.releasedAt)
+    const div = db.prepare('SELECT * FROM v_repo_authority_divergence').get()
+    assert.equal(Number(div.released_tasks), 1)
+    assert.equal(Number(div.active_task_bindings), 0)
+    assert.equal(Number(div.adoptable_tasks), 0)
+    assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM v_repo_authority_task WHERE authority_class = 'bound' AND released_at IS NOT NULL").get().n), 0)
+
+    expectError(await post(env, '/api/pm/task-binding', { taskId: 'T-BIND', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'a'.repeat(40), sessionId: 's-1' }), 409, 'task_binding_released')
+    expectError(await post(env, '/api/pm/task-binding/rebind', { taskId: 'T-BIND', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'b'.repeat(40), sessionId: 's-1' }), 409, 'task_binding_released')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('task-binding: refuses terminal tasks, missing active repo_binding, missing task and a missing GitHub token', async () => {
+  const { env, db } = makeEnv()
+  db.prepare("INSERT INTO task (id, project_id, title, status, revision, created_at, updated_at) VALUES ('T-DONE', ?, 'Done', 'cancelled', 1, ?, ?)").run(PILOT, AT, AT)
+  db.prepare("INSERT INTO task (id, project_id, title, status, revision, created_at, updated_at) VALUES ('T-NOREPO', ?, 'No repo', 'assigned', 1, ?, ?)").run('proj-other', AT, AT)
+  expectError(await post(env, '/api/pm/task-binding', { taskId: 'T-DONE', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'a'.repeat(40), sessionId: 's-1' }), 409, 'task_terminal')
+  expectError(await post(env, '/api/pm/task-binding', { taskId: 'T-NOREPO', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'a'.repeat(40), sessionId: 's-1' }), 409, 'repo_binding_not_found')
+  expectError(await post(env, '/api/pm/task-binding', { taskId: 'T-MISSING', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'a'.repeat(40), sessionId: 's-1' }), 404, 'task_not_found')
+  db.prepare("INSERT INTO repo_binding (id, project_id, provider, repo, status, revision, created_at, updated_at) VALUES ('RB-2', ?, 'github', 'Glaude-Gode-Harness/AI-OS-Governance', 'active', 1, ?, ?)").run(PILOT, AT, AT)
+  db.prepare("INSERT INTO task (id, project_id, title, status, revision, created_at, updated_at) VALUES ('T-NOTOKEN', ?, 'No token', 'assigned', 1, ?, ?)").run(PILOT, AT, AT)
+  expectError(await post(env, '/api/pm/task-binding', { taskId: 'T-NOTOKEN', repo: 'Glaude-Gode-Harness/AI-OS-Governance', branch: 'main', commitSha: 'a'.repeat(40), sessionId: 's-1' }), 503, 'github_token_unavailable')
 })

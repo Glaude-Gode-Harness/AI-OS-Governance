@@ -50,6 +50,9 @@
  *                                                optional board transition (done requires ownerAccepted + evidence)
  *   GET  /api/pm/task-detail?taskId=             task + goal + runbook assignments + artifacts + evidence + events
  *   POST /api/pm/relay/send                      HOST-ONLY Watchdog relay send (T-694): watchdog-sourced row to an
+ *   POST /api/pm/task-binding               Host-only: bind one task to a repo/branch/commit (worktree authoritative; otherwise remote commit check)
+ *   POST /api/pm/task-binding/rebind        Host-only: advance the binding to a new worktree/branch/commit (revision + 1)
+ *   POST /api/pm/task-binding/release       Host-only: release the binding (released_at, revision + 1)
  *                                                agent id (idempotent by correlationId; sender is never client-supplied)
  *   Internal only (never mounted externally): GET /api/board/events is bridged to board-api
  *                                                for the read-only MCP tool `project_activity_list`.
@@ -3074,6 +3077,240 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   // Reward ledger recorder: idempotent on gate_result_id; records only a validated outcome
   // (gate_result outcome='approve' AND at least one verified evidence row on the task).
   // cost/quality may be null (unknown); no points/weights are invented here.
+  // -------------------------------------------------------------------------
+  // Task-binding (repo authority) — Host-only routes.
+  // bind_task observes which repo, branch and commit one task is at. The Host
+  // token (enforced for every /api/pm/* route) establishes "the Host is running
+  // this task now"; this is routine and per-task, not a Watchdog approval.
+  //
+  // Identity invariant (0028): trg_evidence_identity_task_binding_guard compares
+  // an evidence_identity against the current task_binding row. Evidence must be
+  // identified at production time, and a task that advances a commit must be
+  // rebound before the next identity insert. A nightly sweep cannot work.
+  // -------------------------------------------------------------------------
+  const TASK_BINDING_TERMINAL = ['done', 'cancelled', 'archived']
+  const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+  const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+
+  function bindingJson(row) {
+    if (!row) return null
+    return {
+      taskId: row.task_id,
+      repoBindingId: row.repo_binding_id,
+      worktreeId: row.worktree_id ?? null,
+      branch: row.branch,
+      commitSha: row.commit_sha,
+      boundBy: row.bound_by,
+      boundAt: row.bound_at,
+      releasedAt: row.released_at ?? null,
+      revision: Number(row.revision),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }
+  }
+
+  async function loadTaskBinding(db, taskId) {
+    return db.first('SELECT * FROM task_binding WHERE task_id = ?', [taskId])
+  }
+
+  async function resolveActiveRepoBinding(db, projectId, repo) {
+    return db.first("SELECT id, project_id, provider, repo, status FROM repo_binding WHERE project_id = ? AND repo = ? AND status = 'active'", [projectId, repo])
+  }
+
+  async function resolveBindingTarget({ db, body, repoBinding, errors }) {
+    const worktreeId = has(body, 'worktreeId') && body.worktreeId !== null ? String(body.worktreeId).trim() : null
+    const bodyBranch = has(body, 'branch') && body.branch !== null ? String(body.branch).trim() : null
+    const bodyCommit = has(body, 'commitSha') && body.commitSha !== null ? String(body.commitSha).trim() : null
+    if (worktreeId) {
+      const worktree = await db.first('SELECT id, repo_binding_id, branch, commit_sha, status FROM worktree WHERE id = ?', [worktreeId])
+      if (!worktree) return { fail: fail(404, 'worktree_not_found', { worktreeId }) }
+      if (worktree.repo_binding_id !== repoBinding.id) {
+        return { fail: fail(409, 'worktree_repo_mismatch', { worktreeId, repoBindingId: repoBinding.id, worktreeRepoBindingId: worktree.repo_binding_id }) }
+      }
+      if (bodyBranch !== null && bodyBranch !== worktree.branch) {
+        return { fail: fail(409, 'worktree_payload_mismatch', { field: 'branch', supplied: bodyBranch, authoritative: worktree.branch }) }
+      }
+      if (bodyCommit !== null && bodyCommit !== worktree.commit_sha) {
+        return { fail: fail(409, 'worktree_payload_mismatch', { field: 'commitSha', supplied: bodyCommit, authoritative: worktree.commit_sha }) }
+      }
+      return { worktreeId, branch: worktree.branch, commitSha: worktree.commit_sha }
+    }
+    if (!bodyBranch || !bodyCommit) {
+      errors.push('branch and commitSha are required when worktreeId is not supplied')
+      return { fail: fail(400, 'validation_failed', { errors }) }
+    }
+    return { worktreeId: null, branch: bodyBranch, commitSha: bodyCommit }
+  }
+
+  // The remote existence check is the one thing no trigger can do. No token or
+  // a failed read is a refusal, never a silent pass; a worktree is authoritative
+  // and needs no remote read.
+  async function verifyRemoteCommit(env, repoBinding, commitSha) {
+    if (repoBinding.provider !== 'github') {
+      return { fail: fail(409, 'commit_verification_unavailable', { provider: repoBinding.provider, message: 'remote commit verification is implemented for provider github; supply a worktree_id' }) }
+    }
+    const token = env?.GITHUB_TOKEN || env?.GITHUB_PAT || env?.GITHUB_KEY || null
+    if (!token) {
+      return { fail: fail(503, 'github_token_unavailable', { message: 'no GitHub token is configured on this Worker (GITHUB_TOKEN); cannot verify the commit on the remote without a worktree' }) }
+    }
+    const [owner, name] = repoBinding.repo.split('/')
+    try {
+      const response = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/commits/${commitSha}`, {
+        headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'user-agent': 'race-team-findings' },
+      })
+      if (response.ok) return { ok: true }
+      if (response.status === 404) return { fail: fail(409, 'commit_not_found_on_remote', { repo: repoBinding.repo, commitSha }) }
+      if (response.status === 401 || response.status === 403) return { fail: fail(503, 'github_auth_failed', { status: response.status }) }
+      return { fail: fail(502, 'github_unavailable', { status: response.status }) }
+    } catch (error) {
+      return { fail: fail(502, 'github_unavailable', { message: String(error?.message ?? error) }) }
+    }
+  }
+
+  function validateBindingRequest(body) {
+    const errors = []
+    const keyCheck = checkKeys(body, { required: ['taskId', 'repo'], allowed: ['taskId', 'repo', 'worktreeId', 'branch', 'commitSha', 'sessionId', 'requester'] })
+    errors.push(...keyCheck.errors)
+    if (body.taskId !== undefined && !singleLine(body.taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters')
+    if (body.repo !== undefined && body.repo !== null) {
+      if (!singleLine(body.repo, 200) || !REPO_PATTERN.test(String(body.repo).trim())) errors.push('repo must be owner/name (letters, digits, . _ -)')
+    }
+    if (has(body, 'worktreeId') && body.worktreeId !== null && !singleLine(body.worktreeId, 64)) errors.push('worktreeId must be a non-empty string of at most 64 characters or null')
+    if (has(body, 'branch') && body.branch !== null && !singleLine(body.branch, 200)) errors.push('branch must be a non-empty string of at most 200 characters or null')
+    if (has(body, 'commitSha') && body.commitSha !== null && !COMMIT_PATTERN.test(String(body.commitSha).trim())) errors.push('commitSha must be 40 or 64 lowercase hex characters or null')
+    const requester = body.sessionId ?? body.requester ?? null
+    if (requester === null || !singleLine(requester, 120)) errors.push('sessionId or requester is required (single line, at most 120 characters)')
+    return {
+      errors,
+      taskId: typeof body.taskId === 'string' ? body.taskId.trim() : null,
+      repo: typeof body.repo === 'string' ? body.repo.trim() : null,
+      requester: typeof requester === 'string' ? requester.trim() : null,
+    }
+  }
+
+  async function handleTaskBinding(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const validated = validateBindingRequest(body)
+    if (validated.errors.length > 0) return fail(400, 'validation_failed', { errors: validated.errors })
+    const { taskId, repo, requester } = validated
+    const boundBy = `host:${requester}`
+    const task = await db.first('SELECT id, project_id, status FROM task WHERE id = ?', [taskId])
+    if (!task) return fail(404, 'task_not_found', { taskId })
+    if (TASK_BINDING_TERMINAL.includes(task.status)) return fail(409, 'task_terminal', { taskId, current: { status: task.status } })
+    const repoBinding = await resolveActiveRepoBinding(db, task.project_id, repo)
+    if (!repoBinding) return fail(409, 'repo_binding_not_found', { projectId: task.project_id, repo, message: 'no active repo_binding for the task project and repo' })
+    const errors = []
+    const target = await resolveBindingTarget({ db, body, repoBinding, errors })
+    if (target.fail) return target.fail
+    const existing = await loadTaskBinding(db, taskId)
+    if (existing) {
+      if (existing.released_at) return fail(409, 'task_binding_released', { taskId, binding: bindingJson(existing) })
+      if (existing.repo_binding_id === repoBinding.id && existing.commit_sha === target.commitSha && existing.branch === target.branch) {
+        return json(200, { ok: true, taskId, inserted: false, binding: bindingJson(existing) })
+      }
+      return fail(409, 'task_already_bound', { taskId, binding: bindingJson(existing), message: 'task has a binding at a different repo/branch/commit; use /api/pm/task-binding/rebind' })
+    }
+    if (!target.worktreeId) {
+      const remote = await verifyRemoteCommit(env, repoBinding, target.commitSha)
+      if (remote.fail) return remote.fail
+    }
+    try {
+      await db.run(
+        `INSERT INTO task_binding (task_id, repo_binding_id, worktree_id, branch, commit_sha, bound_by, bound_at, revision, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        [taskId, repoBinding.id, target.worktreeId, target.branch, target.commitSha, boundBy, nowIso, nowIso, nowIso],
+      )
+    } catch (error) {
+      const again = await loadTaskBinding(db, taskId)
+      if (again) {
+        if (again.released_at) return fail(409, 'task_binding_released', { taskId, binding: bindingJson(again) })
+        if (again.repo_binding_id === repoBinding.id && again.commit_sha === target.commitSha && again.branch === target.branch) {
+          return json(200, { ok: true, taskId, inserted: false, binding: bindingJson(again) })
+        }
+        return fail(409, 'task_already_bound', { taskId, binding: bindingJson(again) })
+      }
+      return fail(409, 'task_binding_insert_refused', { taskId, message: String(error?.message ?? error) })
+    }
+    const row = await loadTaskBinding(db, taskId)
+    return json(201, { ok: true, taskId, inserted: true, binding: bindingJson(row) })
+  }
+
+  async function handleTaskBindingRebind(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const validated = validateBindingRequest(body)
+    if (validated.errors.length > 0) return fail(400, 'validation_failed', { errors: validated.errors })
+    const { taskId, repo, requester } = validated
+    const task = await db.first('SELECT id, project_id, status FROM task WHERE id = ?', [taskId])
+    if (!task) return fail(404, 'task_not_found', { taskId })
+    const existing = await loadTaskBinding(db, taskId)
+    if (!existing) return fail(404, 'task_binding_not_found', { taskId })
+    if (existing.released_at) return fail(409, 'task_binding_released', { taskId, binding: bindingJson(existing) })
+    const repoBinding = await resolveActiveRepoBinding(db, task.project_id, repo)
+    if (!repoBinding) return fail(409, 'repo_binding_not_found', { projectId: task.project_id, repo, message: 'no active repo_binding for the task project and repo' })
+    const errors = []
+    const target = await resolveBindingTarget({ db, body, repoBinding, errors })
+    if (target.fail) return target.fail
+    const boundBy = `host:${requester}`
+    if (!target.worktreeId) {
+      const remote = await verifyRemoteCommit(env, repoBinding, target.commitSha)
+      if (remote.fail) return remote.fail
+    }
+    const currentRevision = Number(existing.revision)
+    let updated
+    try {
+      updated = await db.run(
+        'UPDATE task_binding SET repo_binding_id = ?, worktree_id = ?, branch = ?, commit_sha = ?, bound_by = ?, bound_at = ?, revision = ?, updated_at = ? WHERE task_id = ? AND revision = ?',
+        [repoBinding.id, target.worktreeId, target.branch, target.commitSha, boundBy, nowIso, currentRevision + 1, nowIso, taskId, currentRevision],
+      )
+    } catch (error) {
+      return fail(409, 'task_binding_rebind_refused', { taskId, message: String(error?.message ?? error) })
+    }
+    if (Number(updated?.changes) !== 1) {
+      const current = await loadTaskBinding(db, taskId)
+      return fail(409, 'cas_conflict', { taskId, current: bindingJson(current) })
+    }
+    const row = await loadTaskBinding(db, taskId)
+    return json(200, { ok: true, taskId, rebound: true, binding: bindingJson(row) })
+  }
+
+  async function handleTaskBindingRelease(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const errors = []
+    const keyCheck = checkKeys(body, { required: ['taskId'], allowed: ['taskId', 'sessionId', 'requester'] })
+    errors.push(...keyCheck.errors)
+    if (body.taskId !== undefined && !singleLine(body.taskId, 64)) errors.push('taskId must be a non-empty string of at most 64 characters')
+    const requester = body.sessionId ?? body.requester ?? null
+    if (requester === null || !singleLine(requester, 120)) errors.push('sessionId or requester is required (single line, at most 120 characters)')
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+    const taskId = String(body.taskId).trim()
+    const releasedBy = `host:${String(requester).trim()}`
+    const existing = await loadTaskBinding(db, taskId)
+    if (!existing) return fail(404, 'task_binding_not_found', { taskId })
+    if (existing.released_at) return json(200, { ok: true, taskId, released: false, releasedBy, binding: bindingJson(existing) })
+    const currentRevision = Number(existing.revision)
+    let updated
+    try {
+      updated = await db.run(
+        'UPDATE task_binding SET released_at = ?, revision = ?, updated_at = ? WHERE task_id = ? AND revision = ?',
+        [nowIso, currentRevision + 1, nowIso, taskId, currentRevision],
+      )
+    } catch (error) {
+      return fail(409, 'task_binding_release_refused', { taskId, message: String(error?.message ?? error) })
+    }
+    if (Number(updated?.changes) !== 1) {
+      const current = await loadTaskBinding(db, taskId)
+      return fail(409, 'cas_conflict', { taskId, current: bindingJson(current) })
+    }
+    const row = await loadTaskBinding(db, taskId)
+    return json(200, { ok: true, taskId, released: true, releasedBy, binding: bindingJson(row) })
+  }
+
   async function handleRewardEvent(request, env, db, url, nowIso, actor) {
     const parsed = await parseBody(request)
     if (parsed.error) return parsed.error
@@ -4033,6 +4270,9 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/chat-update': handleChatUpdate,
     '/api/pm/relay/send': handleRelaySend,
     '/api/pm/usage/record': handleUsageRecord,
+    '/api/pm/task-binding': handleTaskBinding,
+    '/api/pm/task-binding/rebind': handleTaskBindingRebind,
+    '/api/pm/task-binding/release': handleTaskBindingRelease,
   }
 
   return async function handle(request, env) {
