@@ -14,6 +14,7 @@
 import { newId, safeJson } from './lib.mjs'
 import { planSubjectDigest } from './planning.mjs'
 import { d1Adapter } from './board-api.mjs'
+import { cachedActivePolicy, cachedMemorySettingsRow, invalidateActivePolicy } from './hot-read-cache.mjs'
 
 const HEX64 = /^[0-9a-f]{64}$/
 const RISK_FLAGS = ['irreversible', 'destructive', 'sensitive']
@@ -263,9 +264,20 @@ function envelopeStatus(approvalRequest, expiresAt, nowIso) {
 
 function createService({ db, now = () => new Date().toISOString() }) {
   const nowIso = () => now()
+  // Per-service (per request / per MCP tool call) memo on top of the short
+  // per-isolate cache: one resolve/readback call previously fetched the active
+  // policy and the watchdog settings once per helper call.
+  let activePolicyMemo
+  let activePolicyLoaded = false
+  let watchdogSettingsMemo
+  let watchdogSettingsLoaded = false
 
   async function loadActivePolicy() {
-    return first(db, "SELECT * FROM approval_routing_policy WHERE status = 'active' ORDER BY activated_at DESC, created_at DESC LIMIT 1")
+    if (!activePolicyLoaded) {
+      activePolicyMemo = await cachedActivePolicy(db, () => first(db, "SELECT * FROM approval_routing_policy WHERE status = 'active' ORDER BY activated_at DESC, created_at DESC LIMIT 1"))
+      activePolicyLoaded = true
+    }
+    return activePolicyMemo
   }
 
   async function readConfig(key, fallback) {
@@ -276,13 +288,16 @@ function createService({ db, now = () => new Date().toISOString() }) {
 
   // Owner-set operational posture from the Supervisor watchdog settings.
   // Missing settings fail closed to enforce + moderate; an explicit Off state is monitor-only.
+  // The row shape is shared with pm-api loadWatch (same four columns, same cache
+  // key); writes invalidate it via invalidateMemorySettings.
   async function loadWatchdogSettings() {
+    if (watchdogSettingsLoaded) return watchdogSettingsMemo
     try {
-      const row = await first(db, "SELECT values_json FROM memory_settings WHERE scope = 'global' AND project_id = 'race-team'")
+      const row = await cachedMemorySettingsRow(db, () => first(db, "SELECT values_json, revision, updated_at, updated_by FROM memory_settings WHERE scope = 'global' AND project_id = 'race-team'"))
       const values = row ? safeJson(row.values_json, {}) : {}
       const wd = values && typeof values.watchdog === 'object' && !Array.isArray(values.watchdog) ? values.watchdog : {}
       const enabled = wd.enabled !== false
-      return {
+      watchdogSettingsMemo = {
         enabled,
         mode: enabled === false || wd.mode === 'monitor' ? 'monitor' : 'enforce',
         strictness: wd.strictness === 'strict' ? 'strict' : 'moderate',
@@ -291,6 +306,8 @@ function createService({ db, now = () => new Date().toISOString() }) {
     } catch {
       return { enabled: true, mode: 'enforce', strictness: 'moderate', source: 'default' }
     }
+    watchdogSettingsLoaded = true
+    return watchdogSettingsMemo
   }
 
   async function reviewerPosition(signerSession) {
@@ -337,6 +354,10 @@ function createService({ db, now = () => new Date().toISOString() }) {
     ])
     const row = await first(db, 'SELECT * FROM approval_routing_policy WHERE id = ?', [id])
     const approvalRequest = await first(db, 'SELECT * FROM approval_request WHERE id = ?', [approvalRequestId])
+    // A new draft does not change the active route, but it can be auto-activated
+    // by the owner decision in the same isolate; drop the cached active row.
+    invalidateActivePolicy(db)
+    activePolicyLoaded = false
     return { ok: true, status: 201, policy: policyView(row), approvalRequest: approvalRequestView(approvalRequest) }
   }
 
