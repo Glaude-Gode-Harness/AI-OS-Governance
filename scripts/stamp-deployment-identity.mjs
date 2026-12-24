@@ -31,7 +31,7 @@
 import { pathToFileURL } from 'node:url'
 
 export const DEFAULT_DATABASE_ID = 'fdfa0143-9dff-4868-b8aa-b65d7da51023'
-export const DEFAULT_WORKERS = Object.freeze(['race-team-findings'])
+export const DEFAULT_WORKERS = Object.freeze(['race-team-findings', 'race-team-mcp-auth'])
 export const DEFAULT_ENVIRONMENT = 'production'
 export const DEFAULT_SOURCE = 'deploy-stamp'
 export const CF_BASE = 'https://api.cloudflare.com/client/v4'
