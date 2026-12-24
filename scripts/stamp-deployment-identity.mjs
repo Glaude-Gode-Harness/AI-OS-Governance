@@ -19,8 +19,10 @@
  *   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID   (required)
  *   GOVERNANCE_D1_DATABASE_ID                     (optional; default fdfa0143-9dff-4868-b8aa-b65d7da51023)
  *   STAMP_ENVIRONMENT                             (optional; production|staging; default production)
+ *   STAMP_SOURCE                                  (optional; deploy-stamp|cf-api; default deploy-stamp;
+ *                                                  use cf-api when the run is an observation outside the deploy step)
  *   STAMP_WORKERS                                 (optional JSON array; default ["race-team-findings"])
- *   STAMP_STAMPED_BY                              (optional; default deploy:<USER>)
+ *   STAMP_STAMPED_BY                              (optional; default deploy:<USER> for deploy-stamp, stamp:<USER> for cf-api)
  *
  * Exit codes: 0 stamped; 1 API/D1/readback failure (no row is written when the
  * API read fails); 2 missing or invalid configuration.
@@ -31,8 +33,10 @@ import { pathToFileURL } from 'node:url'
 export const DEFAULT_DATABASE_ID = 'fdfa0143-9dff-4868-b8aa-b65d7da51023'
 export const DEFAULT_WORKERS = Object.freeze(['race-team-findings'])
 export const DEFAULT_ENVIRONMENT = 'production'
+export const DEFAULT_SOURCE = 'deploy-stamp'
 export const CF_BASE = 'https://api.cloudflare.com/client/v4'
 export const ENVIRONMENTS = Object.freeze(['production', 'staging'])
+export const SOURCES = Object.freeze(['deploy-stamp', 'cf-api'])
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const WORKER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
@@ -73,11 +77,11 @@ export async function readLiveVersion(fetchImpl, token, accountId, worker) {
 /** Build one atomic INSERT OR IGNORE statement for all observed workers. */
 export function buildStampStatement(rows) {
   const placeholders = rows
-    .map(() => "(?,?,?,?,?,?,'deploy-stamp',strftime('%Y-%m-%dT%H:%M:%fZ','now'),?)")
+    .map(() => "(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?)")
     .join(',')
   const params = []
   for (const row of rows) {
-    params.push(row.id, row.environment, row.accountId, row.databaseId, row.workerName, row.versionId, row.stampedBy)
+    params.push(row.id, row.environment, row.accountId, row.databaseId, row.workerName, row.versionId, row.source, row.stampedBy)
   }
   return {
     sql: `INSERT OR IGNORE INTO deployment_identity\n  (id, environment, account_id, database_id, worker_name, worker_version, source, stamped_at, stamped_by)\nVALUES ${placeholders}`,
@@ -91,6 +95,7 @@ export function parseConfig(env = process.env) {
   const accountId = String(env.CLOUDFLARE_ACCOUNT_ID ?? '').trim()
   const databaseId = String(env.GOVERNANCE_D1_DATABASE_ID ?? DEFAULT_DATABASE_ID).trim()
   const environment = String(env.STAMP_ENVIRONMENT ?? DEFAULT_ENVIRONMENT).trim()
+  const source = String(env.STAMP_SOURCE ?? DEFAULT_SOURCE).trim()
   let workers = [...DEFAULT_WORKERS]
   if (env.STAMP_WORKERS !== undefined) {
     try {
@@ -112,9 +117,13 @@ export function parseConfig(env = process.env) {
   if (!ENVIRONMENTS.includes(environment)) {
     return { error: `STAMP_ENVIRONMENT must be one of: ${ENVIRONMENTS.join(', ')}` }
   }
-  const stampedBy = String(env.STAMP_STAMPED_BY ?? `deploy:${env.USER ?? env.USERNAME ?? 'unknown'}`).trim()
+  if (!SOURCES.includes(source)) {
+    return { error: `STAMP_SOURCE must be one of: ${SOURCES.join(', ')}` }
+  }
+  const user = env.USER ?? env.USERNAME ?? 'unknown'
+  const stampedBy = String(env.STAMP_STAMPED_BY ?? (source === 'deploy-stamp' ? `deploy:${user}` : `stamp:${user}`)).trim()
   if (!stampedBy) return { error: 'STAMP_STAMPED_BY must be non-empty.' }
-  return { config: { workers, environment, accountId, databaseId, token, stampedBy } }
+  return { config: { workers, environment, accountId, databaseId, token, source, stampedBy } }
 }
 
 /** Real D1 query helper; returns the first statement result ({ results, meta, success }). */
@@ -142,8 +151,10 @@ export function createD1Query({ token, accountId, databaseId, fetchImpl = global
  */
 export async function stampDeploymentIdentity({ config, fetchImpl = globalThis.fetch, queryImpl, log = console }) {
   const { workers, environment, accountId, databaseId, token, stampedBy } = config ?? {}
+  const source = String(config?.source ?? DEFAULT_SOURCE).trim()
   if (!Array.isArray(workers) || workers.length === 0) throw new Error('workers must be a non-empty array')
   if (!ENVIRONMENTS.includes(environment)) throw new Error('environment must be production or staging')
+  if (!SOURCES.includes(source)) throw new Error(`source must be one of: ${SOURCES.join(', ')}`)
   if (!token || !accountId || !databaseId) throw new Error('token, accountId and databaseId are required')
   if (typeof fetchImpl !== 'function') throw new Error('fetch implementation unavailable')
   if (typeof queryImpl !== 'function') throw new Error('D1 query implementation unavailable')
@@ -160,6 +171,7 @@ export async function stampDeploymentIdentity({ config, fetchImpl = globalThis.f
     databaseId,
     workerName: observation.workerName,
     versionId: observation.versionId,
+    source,
     stampedBy,
   }))
   const { sql, params } = buildStampStatement(rows)
@@ -178,7 +190,7 @@ export async function stampDeploymentIdentity({ config, fetchImpl = globalThis.f
     && item.database_id === row.databaseId
     && item.worker_name === row.workerName
     && item.worker_version === row.versionId
-    && item.source === 'deploy-stamp'))
+    && item.source === row.source))
   if (missing.length > 0) {
     throw new Error(`deployment_identity readback missing: ${missing.map((row) => `${row.workerName}@${row.versionId}`).join(', ')}`)
   }
@@ -188,7 +200,7 @@ export async function stampDeploymentIdentity({ config, fetchImpl = globalThis.f
     }
   }
   return {
-    stamped: rows.map((row) => ({ id: row.id, workerName: row.workerName, versionId: row.versionId })),
+    stamped: rows.map((row) => ({ id: row.id, workerName: row.workerName, versionId: row.versionId, source: row.source })),
     observed: observed.map((observation) => ({ workerName: observation.workerName, versionId: observation.versionId, deploymentId: observation.deploymentId })),
   }
 }
@@ -197,7 +209,8 @@ const USAGE = `Usage: CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node sc
 
 Stamps deployment_identity for the live Cloudflare Worker version(s) read from the API.
 Optional env: GOVERNANCE_D1_DATABASE_ID, STAMP_ENVIRONMENT (production|staging),
-STAMP_WORKERS (JSON array, default ["race-team-findings"]), STAMP_STAMPED_BY.`
+STAMP_SOURCE (deploy-stamp|cf-api, default deploy-stamp), STAMP_WORKERS (JSON array,
+default ["race-team-findings"]), STAMP_STAMPED_BY.`
 
 async function main(argv) {
   if (argv.includes('--help') || argv.includes('-h')) {

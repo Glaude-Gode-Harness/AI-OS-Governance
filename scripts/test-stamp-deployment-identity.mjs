@@ -19,6 +19,7 @@ function config(overrides = {}) {
     accountId: ACCOUNT,
     databaseId: DB,
     token: 'test-token',
+    source: 'deploy-stamp',
     stampedBy: 'deploy:test',
     ...overrides,
   }
@@ -37,7 +38,7 @@ function deploymentsResponse(versions = [{ version_id: VERSION, percentage: 100 
   }
 }
 
-function readbackQuery({ seen = [], failOnInsert = false, failOnReadback = false, rows = null } = {}) {
+function readbackQuery({ seen = [], failOnInsert = false, failOnReadback = false, rows = null, source = 'deploy-stamp' } = {}) {
   return async (sql, params) => {
     seen.push({ sql, params })
     if (sql.startsWith('INSERT') && failOnInsert) throw new Error('d1 insert rejected')
@@ -50,7 +51,7 @@ function readbackQuery({ seen = [], failOnInsert = false, failOnReadback = false
       database_id: DB,
       worker_name: WORKER,
       worker_version: VERSION,
-      source: 'deploy-stamp',
+      source,
       stamped_at: '2026-12-16T00:00:00.000Z',
     }))
     return { results, meta: {}, success: true }
@@ -63,12 +64,17 @@ test('parseConfig defaults and validation', () => {
   assert.deepEqual(ok.config.workers, [WORKER])
   assert.equal(ok.config.environment, 'production')
   assert.equal(ok.config.databaseId, DB)
+  assert.equal(ok.config.source, 'deploy-stamp')
   assert.equal(ok.config.stampedBy, 'deploy:unknown')
 
   assert.match(parseConfig({ CLOUDFLARE_API_TOKEN: 't' }).error, /CLOUDFLARE_ACCOUNT_ID/)
   assert.match(parseConfig({ CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: ACCOUNT, STAMP_WORKERS: 'not-json' }).error, /STAMP_WORKERS/)
   assert.match(parseConfig({ CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: ACCOUNT, STAMP_WORKERS: '[]' }).error, /STAMP_WORKERS/)
   assert.match(parseConfig({ CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: ACCOUNT, STAMP_ENVIRONMENT: 'local' }).error, /STAMP_ENVIRONMENT/)
+  assert.match(parseConfig({ CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: ACCOUNT, STAMP_SOURCE: 'manual' }).error, /STAMP_SOURCE/)
+  const observed = parseConfig({ CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_ACCOUNT_ID: ACCOUNT, STAMP_SOURCE: 'cf-api' })
+  assert.equal(observed.config.source, 'cf-api')
+  assert.equal(observed.config.stampedBy, 'stamp:unknown')
   const staging = parseConfig({
     CLOUDFLARE_API_TOKEN: 't',
     CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
@@ -90,17 +96,18 @@ test('liveVersionFromDeployment resolves only an unambiguous live version', () =
 
 test('buildStampStatement builds one atomic INSERT OR IGNORE with deterministic ids', () => {
   const rows = [
-    { id: `dep-production-${VERSION}`, environment: 'production', accountId: ACCOUNT, databaseId: DB, workerName: WORKER, versionId: VERSION, stampedBy: 'deploy:test' },
-    { id: 'dep-production-v2', environment: 'production', accountId: ACCOUNT, databaseId: DB, workerName: 'other-worker', versionId: 'v2', stampedBy: 'deploy:test' },
+    { id: `dep-production-${VERSION}`, environment: 'production', accountId: ACCOUNT, databaseId: DB, workerName: WORKER, versionId: VERSION, source: 'deploy-stamp', stampedBy: 'deploy:test' },
+    { id: 'dep-production-v2', environment: 'production', accountId: ACCOUNT, databaseId: DB, workerName: 'other-worker', versionId: 'v2', source: 'cf-api', stampedBy: 'deploy:test' },
   ]
   const { sql, params } = buildStampStatement(rows)
   assert.match(sql, /^INSERT OR IGNORE INTO deployment_identity/)
-  assert.match(sql, /'deploy-stamp'/)
-  assert.equal((sql.match(/'deploy-stamp'/g) || []).length, 2)
-  assert.equal(params.length, 14)
+  assert.equal((sql.match(/strftime/g) || []).length, 2)
+  assert.equal(params.length, 16)
   assert.equal(params[0], `dep-production-${VERSION}`)
-  assert.equal(params[6], 'deploy:test')
-  assert.equal(params[7], 'dep-production-v2')
+  assert.equal(params[6], 'deploy-stamp')
+  assert.equal(params[7], 'deploy:test')
+  assert.equal(params[8], 'dep-production-v2')
+  assert.equal(params[14], 'cf-api')
 })
 
 test('stampDeploymentIdentity reads the API, writes one INSERT OR IGNORE and reads back', async () => {
@@ -120,10 +127,23 @@ test('stampDeploymentIdentity reads the API, writes one INSERT OR IGNORE and rea
   assert.equal(seen.length, 2)
   assert.match(seen[0].sql, /^INSERT OR IGNORE INTO deployment_identity/)
   assert.equal(seen[0].params[0], `dep-production-${VERSION}`)
-  assert.deepEqual(seen[0].params.slice(1), ['production', ACCOUNT, DB, WORKER, VERSION, 'deploy:test'])
+  assert.deepEqual(seen[0].params.slice(1), ['production', ACCOUNT, DB, WORKER, VERSION, 'deploy-stamp', 'deploy:test'])
   assert.match(seen[1].sql, /^SELECT .* FROM deployment_identity WHERE id IN/)
-  assert.deepEqual(result.stamped, [{ id: `dep-production-${VERSION}`, workerName: WORKER, versionId: VERSION }])
+  assert.deepEqual(result.stamped, [{ id: `dep-production-${VERSION}`, workerName: WORKER, versionId: VERSION, source: 'deploy-stamp' }])
   assert.equal(result.observed[0].deploymentId, 'dep-1')
+})
+
+test('stampDeploymentIdentity records the configured source and stamped_by', async () => {
+  const seen = []
+  const result = await stampDeploymentIdentity({
+    config: config({ source: 'cf-api', stampedBy: 'stamp:test' }),
+    fetchImpl: async () => deploymentsResponse(),
+    queryImpl: readbackQuery({ seen, source: 'cf-api' }),
+    log: { log() {} },
+  })
+  assert.equal(seen[0].params[6], 'cf-api')
+  assert.equal(seen[0].params[7], 'stamp:test')
+  assert.equal(result.stamped[0].source, 'cf-api')
 })
 
 test('stampDeploymentIdentity writes nothing when the API read fails, returns no deployment, or is ambiguous', async () => {
