@@ -499,7 +499,8 @@
     "capability manifest has no credential-management capability",
     "Cloudflare API token today cannot list user tokens (403) and lacks Access Apps read (403)",
     "Cloudflare MCP server is not configured in the web profile",
-    "GitHub publish provider is implemented (packages/watchdog-admin/lib/github-host-adapter.js) but the DB runbook rb/watchdog-github-publish@2026-12 and skill watchdog-github-publishing are still to-create; approval routing policy unchanged (merge owner-routed)"
+    "GitHub publish provider is implemented (packages/watchdog-admin/lib/github-host-adapter.js) but the DB runbook rb/watchdog-github-publish@2026-12 and skill watchdog-github-publishing are still to-create; approval routing policy unchanged (merge owner-routed)",
+    "rule.watchdog.required_runbooks@1 enumerates seven Watchdog runbooks and requires each as a DB record; the catalog and this manifest now reference rb/watchdog-deployment-identity@2026-12 (to-create) in addition to the github-publish runbook, so the manifest lists nine runbooks against the rule's seven. The rule has not been amended; this is the recorded exception until the operational seed tier creates the runbook records (all to-create; roles and the demo project also have no migration)"
   ],
   "interfaces": {
     "plugin": {
