@@ -19,6 +19,7 @@ const SQL = [
   readFileSync(new URL('0032_approval_routing_plan_delegation.sql', ROOT), 'utf8'),
   readFileSync(new URL('0033_pm_control_plane.sql', ROOT), 'utf8'),
   readFileSync(new URL('0037_usage_events.sql', MIG), 'utf8'),
+  readFileSync(new URL('0045_model_price.sql', MIG), 'utf8'),
   readFileSync(new URL('0041_pm_stage_governance_lifecycle.sql', MIG), 'utf8'),
   readFileSync(new URL('0043_repo_authority_classification_widen.sql', MIG), 'utf8'),
   readFileSync(new URL('0044_repo_authority_released_view.sql', MIG), 'utf8'),

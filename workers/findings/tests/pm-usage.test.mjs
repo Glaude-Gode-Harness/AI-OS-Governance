@@ -20,6 +20,7 @@ const SQL = [
   readFileSync(new URL('0032_approval_routing_plan_delegation.sql', ROOT), 'utf8'),
   readFileSync(new URL('0033_pm_control_plane.sql', ROOT), 'utf8'),
   readFileSync(new URL('0037_usage_events.sql', MIG), 'utf8'),
+  readFileSync(new URL('0045_model_price.sql', MIG), 'utf8'),
 ]
 const FINDINGS = 'findings-test'
 const HOST = 'host-test'
@@ -74,11 +75,25 @@ function makeEnv() {
   return { env, db }
 }
 
-function setModelPrices(db, value) {
-  db.prepare(
-    `INSERT INTO board_automation_config (key, value_json, updated_at) VALUES ('usage_model_prices', ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-  ).run(JSON.stringify(value), AT)
+function setModelPrices(db, rows) {
+  const effectiveFrom = '2026-01-01T00:00:00.000Z'
+  for (const row of rows) {
+    db.prepare(
+      `INSERT INTO model_price (provider, model, effective_from, input_usd_per_million, output_usd_per_million,
+         cache_read_usd_per_million, cache_write_usd_per_million, source, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'test', 'test', ?, ?)
+       ON CONFLICT(provider, model, effective_from) DO UPDATE SET
+         input_usd_per_million = excluded.input_usd_per_million,
+         output_usd_per_million = excluded.output_usd_per_million,
+         cache_read_usd_per_million = excluded.cache_read_usd_per_million,
+         cache_write_usd_per_million = excluded.cache_write_usd_per_million,
+         updated_at = excluded.updated_at`,
+    ).run(
+      row.provider, row.model, row.effectiveFrom ?? effectiveFrom,
+      row.inputUsdPerMillion, row.outputUsdPerMillion, row.cacheReadUsdPerMillion, row.cacheWriteUsdPerMillion,
+      AT, AT,
+    )
+  }
 }
 
 function call(env, path, { method = 'GET', body, bearer = FINDINGS, host = HOST, headers = {} } = {}) {
@@ -437,10 +452,10 @@ test('usage record: a 64-event max-length batch exceeds the shared cap but is ac
 // ---------------------------------------------------------------------------
 test('usage read: totals, cost resolution (stored + config + unpriced), byModel/byAgent/byDay/recent and window filtering', async () => {
   const { env, db } = makeEnv()
-  setModelPrices(db, {
-    'deepseek-chat': { inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.5, cacheWriteUsdPerMillion: 0.25 },
-    'deepseek/deepseek-reasoner': { inputUsdPerMillion: 2, outputUsdPerMillion: 4, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 0.5 },
-  })
+  setModelPrices(db, [
+    { provider: 'deepseek', model: 'deepseek-chat', inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.5, cacheWriteUsdPerMillion: 0.25 },
+    { provider: 'deepseek', model: 'deepseek-reasoner', inputUsdPerMillion: 2, outputUsdPerMillion: 4, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 0.5 },
+  ])
   const e1At = daysAgo(1)
   const e2At = daysAgo(2)
   const e3At = daysAgo(3)
@@ -483,7 +498,7 @@ test('usage read: totals, cost resolution (stored + config + unpriced), byModel/
     unpricedEvents: 0, costUsd: 0.002125,
   })
   const reasoner = usage.byModel.find((group) => group.model === 'deepseek-reasoner')
-  assert.equal(reasoner.costUsd, 0.00085, 'provider/model config key resolves before bare model')
+  assert.equal(reasoner.costUsd, 0.00085, 'the provider+model row prices the event')
   assert.equal(reasoner.totalTokens, 999, 'stored total_tokens wins over computed total')
   const mystery = usage.byModel.find((group) => group.model === 'mystery-model')
   assert.equal(mystery.costUsd, null)
@@ -611,10 +626,10 @@ test('usage read: empty project is honest (tracked true, zero totals, costUsd nu
   assert.deepEqual(empty.usage.byDay, [])
   assert.deepEqual(empty.usage.recent, [])
 
-  // Stored cost 0 and a configured zero-rate model are both PRICED (costUsd 0, not null).
-  setModelPrices(db, { 'zero-rate': { inputUsdPerMillion: 0, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 0, cacheWriteUsdPerMillion: 0 } })
+  // Stored cost 0 and a zero-rate model_price row are both PRICED (costUsd 0, not null).
+  setModelPrices(db, [{ provider: 'deepseek', model: 'zero-rate', inputUsdPerMillion: 0, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 0, cacheWriteUsdPerMillion: 0 }])
   insertEvent(db, { id: 'z-1', session_id: 's-z', project_id: PILOT, model: 'stored-zero', occurred_at: daysAgo(1), input_tokens: 10, cost_usd: 0 })
-  insertEvent(db, { id: 'z-2', session_id: 's-z', project_id: PILOT, model: 'zero-rate', occurred_at: daysAgo(2), input_tokens: 10, output_tokens: 5 })
+  insertEvent(db, { id: 'z-2', session_id: 's-z', project_id: PILOT, provider: 'deepseek', model: 'zero-rate', occurred_at: daysAgo(2), input_tokens: 10, output_tokens: 5 })
   const zero = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
   assert.equal(zero.usage.totals.events, 2)
   assert.equal(zero.usage.totals.costUsd, 0)
@@ -622,25 +637,29 @@ test('usage read: empty project is honest (tracked true, zero totals, costUsd nu
   assert.equal(zero.usage.byDay.every((point) => point.costUsd === 0), true)
   assert.equal(zero.usage.recent.every((item) => item.status === 'priced' && item.costUsd === 0), true)
 
-  // Malformed / non-object price config is tolerated: events become unpriced, never a 500.
-  for (const garbled of ['"garbled"', 'null', '123', '[]', JSON.stringify({ broken: { inputUsdPerMillion: '1' }, negative: { inputUsdPerMillion: -1 }, empty: {} })]) {
-    setModelPrices(db, JSON.parse(garbled))
-    const result = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
-    assert.equal(result.usage.totals.events, 2)
-    assert.equal(result.usage.totals.costUsd, 0, 'stored cost 0 event remains priced; malformed entries are ignored')
-    assert.equal(result.usage.totals.unpricedEvents, 1, 'the zero-rate event is unpriced once its model is gone from the config')
-  }
-  // A truly unpriced event with a garbled config stays unpriced.
-  insertEvent(db, { id: 'u-1', session_id: 's-u', project_id: PILOT, model: 'broken', occurred_at: daysAgo(3), input_tokens: 10, output_tokens: 5 })
-  setModelPrices(db, { broken: { inputUsdPerMillion: '1' } })
+  // A model with no model_price row (provider+model) is unpriced, never zero-filled;
+  // the stored cost 0 event still counts as priced.
+  insertEvent(db, { id: 'u-1', session_id: 's-u', project_id: PILOT, provider: 'deepseek', model: 'no-price-row', occurred_at: daysAgo(3), input_tokens: 10, output_tokens: 5 })
   const unpriced = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
   assert.equal(unpriced.usage.totals.events, 3)
-  assert.equal(unpriced.usage.totals.unpricedEvents, 2)
-  assert.equal(Number.isFinite(unpriced.usage.totals.costUsd), true, 'priced events still contribute cost')
+  assert.equal(unpriced.usage.totals.unpricedEvents, 1)
+  assert.equal(unpriced.usage.totals.costUsd, 0)
 
-  // Bare-model price is used when no provider/model key exists (all four fields present).
-  setModelPrices(db, { 'bare-model': { inputUsdPerMillion: 3, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 0, cacheWriteUsdPerMillion: 0 } })
-  insertEvent(db, { id: 'b-1', session_id: 's-b', project_id: OTHER, model: 'bare-model', occurred_at: daysAgo(1), input_tokens: 1000000 })
+  // Removing the price row makes its event unpriced: unpriced is a join miss, not zero-filled.
+  db.prepare("DELETE FROM model_price WHERE provider = 'deepseek' AND model = 'zero-rate'").run()
+  const afterDelete = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
+  assert.equal(afterDelete.usage.totals.events, 3)
+  assert.equal(afterDelete.usage.totals.unpricedEvents, 2)
+  assert.equal(afterDelete.usage.totals.costUsd, 0, 'the stored cost 0 event remains priced')
+
+  // Provider is part of the key: a price for another provider does not price this event.
+  setModelPrices(db, [{ provider: 'other-provider', model: 'provider-bound', inputUsdPerMillion: 5, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 0, cacheWriteUsdPerMillion: 0 }])
+  insertEvent(db, { id: 'p-1', session_id: 's-p', project_id: OTHER, provider: 'deepseek', model: 'provider-bound', occurred_at: daysAgo(1), input_tokens: 1000000 })
+  const wrongProvider = expectOk(await get(env, `/api/pm/usage?projectId=${OTHER}`))
+  assert.equal(wrongProvider.usage.totals.unpricedEvents, 1)
+  assert.equal(wrongProvider.usage.totals.costUsd, null)
+  // The matching provider+model row prices it.
+  setModelPrices(db, [{ provider: 'deepseek', model: 'provider-bound', inputUsdPerMillion: 3, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 0, cacheWriteUsdPerMillion: 0 }])
   const bare = expectOk(await get(env, `/api/pm/usage?projectId=${OTHER}`))
   assert.equal(bare.usage.totals.costUsd, 3)
 })
@@ -648,35 +667,44 @@ test('usage read: empty project is honest (tracked true, zero totals, costUsd nu
 // ---------------------------------------------------------------------------
 // Partial price entries are unusable: unpriced, never silently zero-filled
 // ---------------------------------------------------------------------------
-test('usage prices: a price entry needs all four finite non-negative fields; partial entries leave events unpriced', async () => {
+test('usage prices: model_price is effective-dated; before the first effective date or with no row stays unpriced, never zero-filled', async () => {
   const { env, db } = makeEnv()
-  setModelPrices(db, {
-    'partial-no-cache': { inputUsdPerMillion: 2, outputUsdPerMillion: 4, cacheReadUsdPerMillion: 1 },
-    'partial-no-input': { outputUsdPerMillion: 1, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 1 },
-    'partial-null': { inputUsdPerMillion: 2, outputUsdPerMillion: null, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 1 },
-    'full-price': { inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.5, cacheWriteUsdPerMillion: 0.25 },
-  })
-  insertEvent(db, { id: 'p-1', session_id: 's-p', project_id: PILOT, model: 'partial-no-cache', occurred_at: daysAgo(1), input_tokens: 1000000, output_tokens: 1000000 })
-  insertEvent(db, { id: 'p-2', session_id: 's-p', project_id: PILOT, model: 'partial-no-input', occurred_at: daysAgo(2), input_tokens: 1000000 })
-  insertEvent(db, { id: 'p-3', session_id: 's-p', project_id: PILOT, model: 'partial-null', occurred_at: daysAgo(3), input_tokens: 1000000 })
-  insertEvent(db, { id: 'p-4', session_id: 's-p', project_id: PILOT, model: 'full-price', occurred_at: daysAgo(4), input_tokens: 1000000 })
-
+  const rates = { inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.5, cacheWriteUsdPerMillion: 0.25 }
+  setModelPrices(db, [{ provider: 'deepseek', model: 'dated-model', effectiveFrom: '2026-12-18T00:00:00.000Z', ...rates }])
+  insertEvent(db, { id: 'd-before', session_id: 's-d', project_id: PILOT, provider: 'deepseek', model: 'dated-model', occurred_at: '2026-12-17T00:00:00.000Z', input_tokens: 1000000 })
+  insertEvent(db, { id: 'd-after', session_id: 's-d', project_id: PILOT, provider: 'deepseek', model: 'dated-model', occurred_at: '2026-12-19T00:00:00.000Z', input_tokens: 1000000 })
   const data = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
-  assert.equal(data.usage.totals.events, 4)
-  assert.equal(data.usage.totals.unpricedEvents, 3, 'partial entries must not price events')
-  assert.equal(data.usage.totals.costUsd, 1, 'only the full entry prices its event')
-  for (const model of ['partial-no-cache', 'partial-no-input', 'partial-null']) {
-    const group = data.usage.byModel.find((entry) => entry.model === model)
-    assert.ok(group, model)
-    assert.equal(group.costUsd, null, model)
-    assert.equal(group.unpricedEvents, 1, model)
-    const recent = data.usage.recent.find((entry) => entry.model === model)
-    assert.equal(recent.status, 'unpriced', model)
-    assert.equal(recent.costUsd, null, model)
-  }
-  const full = data.usage.recent.find((entry) => entry.id === 'p-4')
-  assert.equal(full.status, 'priced')
-  assert.equal(full.costUsd, 1)
+  assert.equal(data.usage.totals.events, 2)
+  assert.equal(data.usage.totals.unpricedEvents, 1)
+  assert.equal(data.usage.totals.costUsd, 1)
+  const recent = new Map(data.usage.recent.map((item) => [item.id, item]))
+  assert.equal(recent.get('d-before').status, 'unpriced')
+  assert.equal(recent.get('d-before').costUsd, null)
+  assert.equal(recent.get('d-after').status, 'priced')
+  assert.equal(recent.get('d-after').costUsd, 1)
+
+  // A later effective row prices later events at the new rate; earlier events keep the old row.
+  setModelPrices(db, [{ provider: 'deepseek', model: 'dated-model', effectiveFrom: '2026-12-20T00:00:00.000Z', ...rates, inputUsdPerMillion: 2 }])
+  insertEvent(db, { id: 'd-new', session_id: 's-d', project_id: PILOT, provider: 'deepseek', model: 'dated-model', occurred_at: '2026-12-21T00:00:00.000Z', input_tokens: 1000000 })
+  const later = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
+  const recent2 = new Map(later.usage.recent.map((item) => [item.id, item]))
+  assert.equal(recent2.get('d-new').costUsd, 2)
+  assert.equal(recent2.get('d-after').costUsd, 1)
+  assert.equal(recent2.get('d-before').status, 'unpriced')
+  assert.equal(later.usage.totals.costUsd, 3)
+
+  // No row at all → unpriced.
+  insertEvent(db, { id: 'd-none', session_id: 's-d', project_id: PILOT, provider: 'deepseek', model: 'no-price', occurred_at: '2026-12-22T00:00:00.000Z', input_tokens: 1000000 })
+  const none = expectOk(await get(env, `/api/pm/usage?projectId=${PILOT}`))
+  assert.equal(none.usage.totals.unpricedEvents, 2)
+
+  // The table refuses a row missing a rate or with a negative rate: all four rates required, never zero-filled.
+  assert.throws(() => db.prepare(
+    "INSERT INTO model_price (provider, model, effective_from, input_usd_per_million, output_usd_per_million, cache_read_usd_per_million, source, created_at, updated_at) VALUES ('deepseek', 'partial', '2026-01-01T00:00:00.000Z', 1, 2, 3, 'x', ?, ?)",
+  ).run(AT, AT))
+  assert.throws(() => db.prepare(
+    "INSERT INTO model_price (provider, model, effective_from, input_usd_per_million, output_usd_per_million, cache_read_usd_per_million, cache_write_usd_per_million, source, created_at, updated_at) VALUES ('deepseek', 'negative', '2026-01-01T00:00:00.000Z', 1, 2, 3, -1, 'x', ?, ?)",
+  ).run(AT, AT))
 })
 
 // ---------------------------------------------------------------------------
@@ -684,7 +712,7 @@ test('usage prices: a price entry needs all four finite non-negative fields; par
 // ---------------------------------------------------------------------------
 test('bootstrap: each project item carries an all-time usage summary; projects without events stay honest zeros', async () => {
   const { env, db } = makeEnv()
-  setModelPrices(db, { 'deepseek-chat': { inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.5, cacheWriteUsdPerMillion: 0.25 } })
+  setModelPrices(db, [{ provider: 'deepseek', model: 'deepseek-chat', inputUsdPerMillion: 1, outputUsdPerMillion: 2, cacheReadUsdPerMillion: 0.5, cacheWriteUsdPerMillion: 0.25 }])
   insertEvent(db, { id: 'bst-1', session_id: 's-1', agent_id: 'agent-1', role_id: 'rt/coder', project_id: PILOT, provider: 'deepseek', model: 'deepseek-chat', occurred_at: daysAgo(100), input_tokens: 1000, output_tokens: 500, cache_read_tokens: 200, cache_write_tokens: 100 })
   insertEvent(db, { id: 'bst-2', session_id: 's-2', project_id: PILOT, provider: 'other', model: 'mystery', occurred_at: daysAgo(2), input_tokens: 100, output_tokens: 50, cost_usd: 0.25 })
   insertEvent(db, { id: 'bst-3', session_id: 's-3', project_id: OTHER, provider: 'other', model: 'mystery', occurred_at: daysAgo(1), input_tokens: 10, output_tokens: 5 })

@@ -145,7 +145,6 @@ const USAGE_MAX_TOTAL_TOKENS = 4 * USAGE_MAX_TOKEN_VALUE
 const USAGE_RECENT_LIMIT = 50
 const USAGE_BREAKDOWN_LIMIT = 20
 const USAGE_BY_DAY_LIMIT = 92
-const USAGE_PRICE_CONFIG_KEY = 'usage_model_prices'
 const DEFAULT_SAMPLE_INTERVAL_SECONDS = 30
 const MAX_LIMIT = 500
 const MAX_BODY_BYTES = 32 * 1024
@@ -342,46 +341,24 @@ function usageWindowParam(url) {
 
 const roundUsd = (value) => Math.round(Number(value) * 1e6) / 1e6
 
-const USAGE_PRICE_FIELDS = Object.freeze([
-  'inputUsdPerMillion',
-  'outputUsdPerMillion',
-  'cacheReadUsdPerMillion',
-  'cacheWriteUsdPerMillion',
+const USAGE_PRICE_ROW_FIELDS = Object.freeze([
+  'price_input_usd_per_million',
+  'price_output_usd_per_million',
+  'price_cache_read_usd_per_million',
+  'price_cache_write_usd_per_million',
 ])
 
 /**
- * Normalise the `usage_model_prices` config value: an object keyed by model id
- * (or `provider/model`) whose entries carry USD-per-million numbers. Missing,
- * garbled or non-object config yields {}. An entry is usable only when ALL four
- * price fields are finite numbers >= 0; a partial entry is unusable (unpriced),
- * never zero-filled, so an omitted field can never silently understate cost.
+ * True only when the read-time join carried a model_price row with all four
+ * finite, non-negative rates. A missing or partial price is unpriced, never
+ * zero-filled, so an omitted rate can never silently understate cost.
  */
-export function normalizeUsagePrices(rawConfig) {
-  if (!isPlainObject(rawConfig)) return {}
-  const out = {}
-  for (const [key, entry] of Object.entries(rawConfig)) {
-    if (!isPlainObject(entry)) continue
-    const price = {}
-    let valid = true
-    for (const field of USAGE_PRICE_FIELDS) {
-      const value = entry[field]
-      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) { valid = false; break }
-      price[field] = value
-    }
-    if (valid) out[key] = price
+export function hasUsagePrice(row) {
+  for (const field of USAGE_PRICE_ROW_FIELDS) {
+    const value = row?.[field]
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return false
   }
-  return out
-}
-
-/** Resolve a model price by `provider/model` first, then by bare `model`. */
-export function resolveModelPrice(prices, provider, model) {
-  if (!isPlainObject(prices) || typeof model !== 'string' || !model.trim()) return null
-  const modelId = model.trim()
-  if (typeof provider === 'string' && provider.trim()) {
-    const qualified = prices[`${provider.trim()}/${modelId}`]
-    if (qualified) return qualified
-  }
-  return prices[modelId] ?? null
+  return true
 }
 
 /**
@@ -399,21 +376,21 @@ export function effectiveTotalTokens(row) {
 
 /**
  * Resolve one event's cost: a stored cost_usd (non-null) wins; otherwise the
- * model price config computes input/output/cache-read/cache-write at USD per
- * million tokens; otherwise the event is unpriced (cost null, never invented).
+ * model_price row joined at read time (latest effective_from <= occurred_at)
+ * computes input/output/cache-read/cache-write at USD per million tokens;
+ * otherwise the event is unpriced (cost null, never invented).
  */
-export function resolveUsageCost(row, prices) {
+export function resolveUsageCost(row) {
   if (row.cost_usd !== null && row.cost_usd !== undefined) {
     const stored = Number(row.cost_usd)
     if (Number.isFinite(stored)) return { priced: true, costUsd: stored }
   }
-  const price = resolveModelPrice(prices, row.provider, row.model)
-  if (!price) return { priced: false, costUsd: null }
+  if (!hasUsagePrice(row)) return { priced: false, costUsd: null }
   const cost = (
-    Number(row.input_tokens ?? 0) * price.inputUsdPerMillion
-    + Number(row.output_tokens ?? 0) * price.outputUsdPerMillion
-    + Number(row.cache_read_tokens ?? 0) * price.cacheReadUsdPerMillion
-    + Number(row.cache_write_tokens ?? 0) * price.cacheWriteUsdPerMillion
+    Number(row.input_tokens ?? 0) * row.price_input_usd_per_million
+    + Number(row.output_tokens ?? 0) * row.price_output_usd_per_million
+    + Number(row.cache_read_tokens ?? 0) * row.price_cache_read_usd_per_million
+    + Number(row.cache_write_tokens ?? 0) * row.price_cache_write_usd_per_million
   ) / 1_000_000
   return { priced: true, costUsd: roundUsd(cost) }
 }
@@ -457,7 +434,7 @@ function finalizeUsageGroup(group) {
  *   (no zero-fill), each { day, events, totalTokens, costUsd|null }.
  * - recent: latest 50 events, newest occurred_at first, with cost status.
  */
-export function buildUsageSummary(rows, { prices = {} } = {}) {
+export function buildUsageSummary(rows) {
   const totals = makeUsageGroup()
   totals.firstOccurredAt = null
   totals.lastOccurredAt = null
@@ -466,7 +443,7 @@ export function buildUsageSummary(rows, { prices = {} } = {}) {
   const dayGroups = new Map()
   const recent = []
   for (const row of rows) {
-    const cost = resolveUsageCost(row, prices)
+    const cost = resolveUsageCost(row)
     totals.events += 1
     addRowTokens(totals, row)
     if (cost.priced) { totals.costSum += cost.costUsd; totals.pricedEvents += 1 }
@@ -563,10 +540,11 @@ export function emptyProjectUsageSummary() {
 /**
  * Build per-project all-time usage summaries from the one grouped
  * (project_id, model, provider) aggregate query. Stored cost_usd wins per event;
- * events without a stored cost use the model price config when present, else
- * count as unpriced. costUsd is null when no event in the project is priced.
+ * events without a stored cost use the model_price row joined at read time when
+ * present, else count as unpriced. costUsd is null when no event in the project
+ * is priced.
  */
-export function summarizeProjectUsage(groupedRows, prices = {}) {
+export function summarizeProjectUsage(groupedRows) {
   const accumulators = new Map()
   for (const row of groupedRows) {
     const projectId = row.project_id
@@ -584,18 +562,15 @@ export function summarizeProjectUsage(groupedRows, prices = {}) {
     acc.costSum += Number(row.stored_cost_usd ?? 0)
     acc.pricedEvents += Number(row.stored_priced_events ?? 0)
     let unpriced = Number(row.unpriced_events ?? 0)
-    if (unpriced > 0) {
-      const price = resolveModelPrice(prices, row.provider, row.model)
-      if (price) {
-        acc.costSum += (
-          Number(row.unpriced_input_tokens ?? 0) * price.inputUsdPerMillion
-          + Number(row.unpriced_output_tokens ?? 0) * price.outputUsdPerMillion
-          + Number(row.unpriced_cache_read_tokens ?? 0) * price.cacheReadUsdPerMillion
-          + Number(row.unpriced_cache_write_tokens ?? 0) * price.cacheWriteUsdPerMillion
-        ) / 1_000_000
-        acc.pricedEvents += unpriced
-        unpriced = 0
-      }
+    if (unpriced > 0 && hasUsagePrice(row)) {
+      acc.costSum += (
+        Number(row.unpriced_input_tokens ?? 0) * row.price_input_usd_per_million
+        + Number(row.unpriced_output_tokens ?? 0) * row.price_output_usd_per_million
+        + Number(row.unpriced_cache_read_tokens ?? 0) * row.price_cache_read_usd_per_million
+        + Number(row.unpriced_cache_write_tokens ?? 0) * row.price_cache_write_usd_per_million
+      ) / 1_000_000
+      acc.pricedEvents += unpriced
+      unpriced = 0
     }
     acc.unpricedEvents += unpriced
   }
@@ -912,48 +887,64 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     }
   }
 
-  async function loadUsagePrices(db) {
-    // Tolerate a missing/garbled config row: readConfig falls back to {}.
-    return normalizeUsagePrices(await readConfig(db, USAGE_PRICE_CONFIG_KEY, {}))
-  }
+  const USAGE_PRICE_COLUMNS = `mp.input_usd_per_million AS price_input_usd_per_million,
+    mp.output_usd_per_million AS price_output_usd_per_million,
+    mp.cache_read_usd_per_million AS price_cache_read_usd_per_million,
+    mp.cache_write_usd_per_million AS price_cache_write_usd_per_million`
+  const USAGE_PRICE_JOIN = `LEFT JOIN model_price mp
+      ON mp.provider = ue.provider AND mp.model = ue.model
+     AND mp.effective_from = (
+       SELECT MAX(mp2.effective_from) FROM model_price mp2
+       WHERE mp2.provider = ue.provider AND mp2.model = ue.model
+         AND mp2.effective_from <= ue.occurred_at
+     )`
 
   async function loadUsageSummary(db, projectId, windowSeconds, asOfIso) {
     const asOfMs = Date.parse(asOfIso)
     const sinceIso = new Date(asOfMs - windowSeconds * 1000).toISOString()
+    // Price is joined at read time from the effective-dated model_price table; the
+    // append-only usage_event rows are never edited. No price row (or none effective
+    // at occurred_at) leaves the event unpriced — cost null, never zero-filled.
     const rows = await db.all(
-      'SELECT * FROM usage_event WHERE project_id = ? AND occurred_at >= ? AND occurred_at <= ? ORDER BY occurred_at ASC, id ASC',
+      `SELECT ue.*, ${USAGE_PRICE_COLUMNS}
+       FROM usage_event ue
+       ${USAGE_PRICE_JOIN}
+       WHERE ue.project_id = ? AND ue.occurred_at >= ? AND ue.occurred_at <= ?
+       ORDER BY ue.occurred_at ASC, ue.id ASC`,
       [projectId, sinceIso, asOfIso],
     )
-    const prices = await loadUsagePrices(db)
-    return buildUsageSummary(rows, { prices })
+    return buildUsageSummary(rows)
   }
 
   async function loadProjectUsageSummaries(db) {
-    // One GROUP BY query for every project (never per-project queries). Token sums are
-    // split between stored-priced and unpriced events so stored cost_usd wins per event
-    // and unpriced events can still be priced from usage_model_prices when configured.
+    // One grouped query for every project. The price join is per event (by effective
+    // date), so the grouping includes the resolved price row; stored cost_usd still
+    // wins per event and unpriced events without a price row stay unpriced.
     const rows = await db.all(
-      `SELECT project_id, model, provider,
+      `SELECT ue.project_id, ue.model, ue.provider,
+              ${USAGE_PRICE_COLUMNS},
               COUNT(*) AS events,
-              SUM(input_tokens) AS input_tokens,
-              SUM(output_tokens) AS output_tokens,
-              SUM(cache_read_tokens) AS cache_read_tokens,
-              SUM(cache_write_tokens) AS cache_write_tokens,
-              SUM(reasoning_tokens) AS reasoning_tokens,
-              SUM(CASE WHEN total_tokens IS NOT NULL THEN total_tokens
-                       ELSE input_tokens + output_tokens + cache_read_tokens + cache_write_tokens END) AS total_tokens,
-              SUM(CASE WHEN cost_usd IS NOT NULL THEN 1 ELSE 0 END) AS stored_priced_events,
-              SUM(CASE WHEN cost_usd IS NOT NULL THEN cost_usd ELSE 0 END) AS stored_cost_usd,
-              SUM(CASE WHEN cost_usd IS NULL THEN 1 ELSE 0 END) AS unpriced_events,
-              SUM(CASE WHEN cost_usd IS NULL THEN input_tokens ELSE 0 END) AS unpriced_input_tokens,
-              SUM(CASE WHEN cost_usd IS NULL THEN output_tokens ELSE 0 END) AS unpriced_output_tokens,
-              SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END) AS unpriced_cache_read_tokens,
-              SUM(CASE WHEN cost_usd IS NULL THEN cache_write_tokens ELSE 0 END) AS unpriced_cache_write_tokens
-       FROM usage_event
-       GROUP BY project_id, model, provider`,
+              SUM(ue.input_tokens) AS input_tokens,
+              SUM(ue.output_tokens) AS output_tokens,
+              SUM(ue.cache_read_tokens) AS cache_read_tokens,
+              SUM(ue.cache_write_tokens) AS cache_write_tokens,
+              SUM(ue.reasoning_tokens) AS reasoning_tokens,
+              SUM(CASE WHEN ue.total_tokens IS NOT NULL THEN ue.total_tokens
+                       ELSE ue.input_tokens + ue.output_tokens + ue.cache_read_tokens + ue.cache_write_tokens END) AS total_tokens,
+              SUM(CASE WHEN ue.cost_usd IS NOT NULL THEN 1 ELSE 0 END) AS stored_priced_events,
+              SUM(CASE WHEN ue.cost_usd IS NOT NULL THEN ue.cost_usd ELSE 0 END) AS stored_cost_usd,
+              SUM(CASE WHEN ue.cost_usd IS NULL THEN 1 ELSE 0 END) AS unpriced_events,
+              SUM(CASE WHEN ue.cost_usd IS NULL THEN ue.input_tokens ELSE 0 END) AS unpriced_input_tokens,
+              SUM(CASE WHEN ue.cost_usd IS NULL THEN ue.output_tokens ELSE 0 END) AS unpriced_output_tokens,
+              SUM(CASE WHEN ue.cost_usd IS NULL THEN ue.cache_read_tokens ELSE 0 END) AS unpriced_cache_read_tokens,
+              SUM(CASE WHEN ue.cost_usd IS NULL THEN ue.cache_write_tokens ELSE 0 END) AS unpriced_cache_write_tokens
+       FROM usage_event ue
+       ${USAGE_PRICE_JOIN}
+       GROUP BY ue.project_id, ue.model, ue.provider, mp.effective_from,
+                mp.input_usd_per_million, mp.output_usd_per_million,
+                mp.cache_read_usd_per_million, mp.cache_write_usd_per_million`,
     )
-    const prices = await loadUsagePrices(db)
-    return summarizeProjectUsage(rows, prices)
+    return summarizeProjectUsage(rows)
   }
 
   async function loadPlanning(db, seats, nowIso) {
@@ -4438,7 +4429,7 @@ export const PM_TOOLS = [
   },
   {
     name: 'project_usage_get',
-    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: read project token usage and cost telemetry (usage_event rows read live from D1 via GET /api/pm/usage). Returns {projectId, windowSeconds, asOf, tracked, usage} where usage has totals (events, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, totalTokens, costUsd — null when no event is priced — and unpricedEvents, firstOccurredAt, lastOccurredAt), byModel (top 20 model/provider groups), byAgent (top 20 agent/role groups), byDay (present UTC days only, ascending, max 92) and recent (latest 50 events with costUsd and status priced|unpriced). Cost comes from a stored event cost or the usage_model_prices config; unpriced events are counted, never invented. No writes.',
+    description: 'Read-only live-D1 read for the Project Manager screen and the Project Advisor: read project token usage and cost telemetry (usage_event rows read live from D1 via GET /api/pm/usage). Returns {projectId, windowSeconds, asOf, tracked, usage} where usage has totals (events, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, totalTokens, costUsd — null when no event is priced — and unpricedEvents, firstOccurredAt, lastOccurredAt), byModel (top 20 model/provider groups), byAgent (top 20 agent/role groups), byDay (present UTC days only, ascending, max 92) and recent (latest 50 events with costUsd and status priced|unpriced). Cost comes from a stored event cost or the effective-dated model_price table (joined at read by provider, model and occurred_at); unpriced events are counted, never invented. No writes.',
     inputSchema: {
       type: 'object',
       properties: {
