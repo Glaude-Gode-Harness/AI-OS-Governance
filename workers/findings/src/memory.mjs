@@ -2,8 +2,32 @@
 // The Host is the writer for settings/health; the DB is the system of record.
 
 import { now, newId } from './lib.mjs'
+import { invalidateMemorySettings } from './hot-read-cache.mjs'
 
 const SCOPES = ['global', 'project']
+
+// Watchdog event poll watermark (per D1 binding, per isolate). The old query
+// scanned every matching row and sorted it for LIMIT 20: D1 insights showed
+// `LIMIT ?` (the insights API normalises LIMIT literals) with 78.8M rows read
+// over 7 days before migration 0034 added the index. The keyset below reads only
+// rows newer than the last seen `at`; the first poll in an isolate looks back
+// one hour. LIMIT 100 is the page size; when a full page is returned the
+// watermark advances to the oldest returned `at` (not the newest) so events that
+// fell beyond the page are re-read on the next poll instead of being skipped.
+const WATCHDOG_EVENT_LIMIT = 100
+const WATCHDOG_EVENT_LOOKBACK_MS = 60 * 60 * 1000
+const watchdogEventWatermarks = new WeakMap()
+
+function watermarkStore(env) {
+  const binding = env?.FINDINGS_DB
+  if (!binding || (typeof binding !== 'object' && typeof binding !== 'function')) return null
+  let store = watchdogEventWatermarks.get(binding)
+  if (!store) {
+    store = new Map()
+    watchdogEventWatermarks.set(binding, store)
+  }
+  return store
+}
 
 async function all(env, sql, ...params) {
   const { results } = await env.FINDINGS_DB.prepare(sql).bind(...params).all()
@@ -66,6 +90,9 @@ export async function updateMemorySettings(env, input = {}, actor = 'host') {
     env.FINDINGS_DB.prepare('INSERT INTO memory_events (id, scope, project_id, action, detail, actor, at) VALUES (?,?,?,?,?,?,?)')
       .bind(newId('mev'), scope, projectId, input.action ?? 'update', JSON.stringify({ values, revision }), actor, at),
   ])
+  // Drop the cached global race-team settings row in this isolate so the next
+  // approval-routing resolve / PM dashboard read sees the write immediately.
+  invalidateMemorySettings(env.FINDINGS_DB)
   return { ok: true, status: 200, settings: { ...values, revision, updatedAt: at, updatedBy: actor, stored: true } }
 }
 
@@ -122,13 +149,32 @@ async function respondMemoryRequest(env, id, input = {}, actor = 'memory-agent')
 }
 
 
-/** Read the watchdog projection: state, health alarms and recent events. */
-export async function getWatchdogState(env, { projectId = 'race-team' } = {}) {
+/**
+ * Read the watchdog projection: state, health alarms and events newer than the
+ * poll watermark. `since` (an ISO instant) overrides the per-binding watermark
+ * for stateless callers; otherwise the first poll looks back one hour and later
+ * polls continue from the last seen `at`. Events are newest first, at most 100.
+ */
+export async function getWatchdogState(env, { projectId = 'race-team', since } = {}) {
   const global = await getMemorySettings(env, { scope: 'global', projectId })
   const project = await getMemoryHealth(env, { scope: 'project', projectId })
   const wd = global.settings?.watchdog ?? { enabled: true, mode: 'monitor', strictness: 'moderate' }
   const alerts = (project.checks ?? []).filter(check => check.status === 'alarm')
-  const recent = await all(env, "SELECT * FROM memory_events WHERE action IN ('watchdog','health') ORDER BY at DESC LIMIT 20")
+  const store = watermarkStore(env)
+  const prior = typeof since === 'string' && since ? since : store?.get('events')
+  const watermark = prior ?? new Date(Date.now() - WATCHDOG_EVENT_LOOKBACK_MS).toISOString()
+  const recent = await all(
+    env,
+    `SELECT * FROM memory_events WHERE action IN ('watchdog','health') AND at > ? ORDER BY at DESC LIMIT ${WATCHDOG_EVENT_LIMIT}`,
+    watermark,
+  )
+  if (store && recent.length > 0) {
+    // A full page means older matching events may sit below the page; advance to
+    // the oldest returned `at` so the next poll re-reads them. A short page is
+    // fully consumed, so advance to the newest `at`.
+    const next = recent.length >= WATCHDOG_EVENT_LIMIT ? recent[recent.length - 1].at : recent[0].at
+    store.set('events', next)
+  }
   return {
     enabled: wd.enabled !== false,
     mode: wd.mode === 'enforce' ? 'enforce' : 'monitor',
@@ -138,6 +184,8 @@ export async function getWatchdogState(env, { projectId = 'race-team' } = {}) {
     alerts,
     checkedAt: project.checkedAt,
     events: recent.map(row => ({ id: row.id, action: row.action, at: row.at, detail: parse(row.detail, {}) })),
+    eventsSince: watermark,
+    eventsWatermark: store?.get('events') ?? watermark,
     projectId,
   }
 }
@@ -161,19 +209,20 @@ export async function setWatchdogState(env, patch = {}, actor = 'api') {
 export async function handleWatchdogApi(request, env, url) {
   const path = url.pathname.replace(/\/+$/, '') || '/'
   const body = request.method === 'POST' ? await request.json().catch(() => ({})) : {}
-  const read = async () => ({ status: 200, body: await getWatchdogState(env, { projectId: url.searchParams.get('projectId') ?? 'race-team' }) })
+  const since = url.searchParams.get('since') ?? undefined
+  const read = async () => ({ status: 200, body: await getWatchdogState(env, { projectId: url.searchParams.get('projectId') ?? 'race-team', since }) })
   if (path === '/watch_dog' && request.method === 'GET') return read()
   if (path === '/watch_dog/project' && request.method === 'GET') {
-    const state = await getWatchdogState(env)
-    return { status: 200, body: { projectId: state.projectId, checkedAt: state.checkedAt, alerts: state.alerts, health: await getMemoryHealth(env, { scope: 'project', projectId: state.projectId }) } }
+    const state = await getWatchdogState(env, { since })
+    return { status: 200, body: { projectId: state.projectId, checkedAt: state.checkedAt, alerts: state.alerts, health: await getMemoryHealth(env, { scope: 'project', projectId: state.projectId }), eventsSince: state.eventsSince, eventsWatermark: state.eventsWatermark } }
   }
   if (path === '/check_status' && request.method === 'GET') return read()
   if (path === '/health_check' && request.method === 'GET') {
-    return { status: 200, body: { ...(await getMemoryHealth(env, { scope: 'project', projectId: 'race-team' })), watchdog: await getWatchdogState(env) } }
+    return { status: 200, body: { ...(await getMemoryHealth(env, { scope: 'project', projectId: 'race-team' })), watchdog: await getWatchdogState(env, { since }) } }
   }
   if (path === '/request_log' && request.method === 'GET') {
-    const state = await getWatchdogState(env)
-    return { status: 200, body: { events: state.events, checkedAt: state.checkedAt } }
+    const state = await getWatchdogState(env, { since })
+    return { status: 200, body: { events: state.events, checkedAt: state.checkedAt, eventsSince: state.eventsSince, eventsWatermark: state.eventsWatermark } }
   }
   if (path === '/turn_on' && request.method === 'POST') return { status: 200, body: await setWatchdogState(env, { enabled: true }, 'watchdog') }
   if (path === '/turn_off' && request.method === 'POST') return { status: 200, body: await setWatchdogState(env, { enabled: false }, 'watchdog') }

@@ -354,8 +354,17 @@ test('owner-set watchdog mode and strictness control route resolution', async ()
   const env = makeEnv()
   await ownerApprovePolicy(env)
   const route = async (body) => (await call(env, '/api/approval-routing/resolve', { method: 'POST', body })).json()
-  env.db.prepare("INSERT INTO memory_settings (scope, project_id, values_json, revision, updated_at, updated_by) VALUES ('global','race-team',?,1,?,?)")
-    .run(JSON.stringify({ watchdog: { enabled: true, mode: 'enforce', strictness: 'strict' } }), at, 'test')
+  // Settings change through the supported Host write path (updateMemorySettings),
+  // which invalidates the per-isolate settings cache.
+  const putWatchdog = async (watchdog) => {
+    const res = await call(env, '/api/memory/settings', {
+      method: 'PUT',
+      body: { scope: 'global', projectId: 'race-team', values: { watchdog } },
+    })
+    const text = await res.text()
+    assert.equal(res.status, 200, text)
+  }
+  await putWatchdog({ enabled: true, mode: 'enforce', strictness: 'strict' })
   const strict = await route({ operation: 'deploy_worker', provider: 'cloudflare' })
   assert.equal(strict.route, 'owner')
   assert.equal(strict.mode, 'enforce')
@@ -363,18 +372,84 @@ test('owner-set watchdog mode and strictness control route resolution', async ()
   const strictInventory = await route({ operation: 'inventory', provider: 'cloudflare' })
   assert.equal(strictInventory.route, 'delegated_reviewer')
 
-  env.db.prepare("UPDATE memory_settings SET values_json=? WHERE scope='global' AND project_id='race-team'")
-    .run(JSON.stringify({ watchdog: { enabled: true, mode: 'monitor', strictness: 'moderate' } }))
+  await putWatchdog({ enabled: true, mode: 'monitor', strictness: 'moderate' })
   const moderate = await route({ operation: 'deploy_worker', provider: 'cloudflare' })
   assert.equal(moderate.route, 'delegated_reviewer')
   assert.equal(moderate.mode, 'monitor')
   assert.equal(moderate.strictness, 'moderate')
 
-  env.db.prepare("UPDATE memory_settings SET values_json=? WHERE scope='global' AND project_id='race-team'")
-    .run(JSON.stringify({ watchdog: { enabled: false, mode: 'enforce', strictness: 'strict' } }))
+  await putWatchdog({ enabled: false, mode: 'enforce', strictness: 'strict' })
   const off = await route({ operation: 'deploy_worker', provider: 'cloudflare' })
   assert.equal(off.mode, 'monitor')
   assert.equal(off.route, 'owner')
+})
+
+test('active policy and watchdog settings are cached per isolate and invalidated on write/activation', async () => {
+  const env = makeEnv()
+  await ownerApprovePolicy(env)
+
+  const counts = { policy: 0, settings: 0 }
+  const base = env.FINDINGS_DB
+  env.FINDINGS_DB = {
+    prepare(sql) {
+      if (sql.includes("FROM approval_routing_policy WHERE status = 'active'")) counts.policy += 1
+      if (sql.includes('FROM memory_settings')) counts.settings += 1
+      return base.prepare(sql)
+    },
+    batch(statements) { return base.batch(statements) },
+  }
+
+  const route = async (body) => (await call(env, '/api/approval-routing/resolve', { method: 'POST', body })).json()
+
+  const first = await route({ operation: 'inventory', provider: 'cloudflare' })
+  assert.equal(first.ok, true)
+  assert.equal(first.route, 'delegated_reviewer')
+  assert.equal(counts.policy, 1)
+  assert.equal(counts.settings, 1)
+
+  // Second request within the TTL: both rows come from the per-isolate cache.
+  const second = await route({ operation: 'inventory', provider: 'cloudflare' })
+  assert.equal(second.ok, true)
+  assert.equal(counts.policy, 1)
+  assert.equal(counts.settings, 1)
+
+  // A settings write invalidates only the settings cache; policy cache stays warm.
+  const put = await call(env, '/api/memory/settings', {
+    method: 'PUT',
+    body: { scope: 'global', projectId: 'race-team', values: { watchdog: { enabled: true, mode: 'monitor', strictness: 'moderate' } } },
+  })
+  assert.equal(put.status, 200, await put.text())
+  counts.settings = 0
+  counts.policy = 0
+  const third = await route({ operation: 'deploy_worker', provider: 'cloudflare' })
+  assert.equal(third.mode, 'monitor')
+  assert.equal(third.route, 'delegated_reviewer')
+  assert.equal(counts.settings, 1)
+  assert.equal(counts.policy, 0)
+
+  // Owner approval of a new policy auto-activates it via SQL; the board decision
+  // path invalidates the cached active policy in this isolate.
+  const rules = {
+    schema: 'approval_routing_policy@1',
+    defaultRoute: 'owner',
+    rules: [
+      { ruleId: 'owner-all', route: 'owner', match: { operations: ['deploy_worker'] } },
+      { ruleId: 'delegated-inventory', route: 'delegated_reviewer', roleId: 'rt/reviewer', requiresPlanEnvelope: true, requiresIndependentDecision: true, match: { operations: ['inventory'], noRiskFlags: ['irreversible', 'destructive', 'sensitive'] } },
+    ],
+  }
+  const created = await (await call(env, '/api/approval-routing/policy', { method: 'POST', body: { version: '2026-12.9', rules, requestedBy: 'session-lead' } })).json()
+  assert.equal(created.ok, true)
+  const approve = await call(env, '/api/board/approval-decision', {
+    method: 'POST', headers: { 'x-owner-approval': 'rt/owner' },
+    body: { approvalRequestId: created.approvalRequest.id, decisionId: 'dec-policy-owner-cache', outcome: 'approve', rationale: 'owner approves cached-policy test version' },
+  })
+  assert.equal(approve.status, 200, await approve.text())
+  counts.settings = 0
+  counts.policy = 0
+  const fourth = await route({ operation: 'inventory', provider: 'cloudflare' })
+  assert.equal(fourth.policy.id, created.policy.id)
+  assert.equal(counts.policy, 1)
+  assert.equal(counts.settings, 0)
 })
 
 test('MCP tools/list exposes approval tools; write tools refuse an agent (no host token)', async () => {
