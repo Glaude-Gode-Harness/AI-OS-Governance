@@ -8,6 +8,7 @@ const P1 = readFileSync(`${ROOT}db/0025_work_record.sql`, 'utf8')
 const P0 = readFileSync(`${ROOT}db/0026_board_archive.sql`, 'utf8')
 const P3 = readFileSync(`${ROOT}db/0028_repo_authority.sql`, 'utf8')
 const P4 = readFileSync(`${ROOT}workers/findings/migrations/0043_repo_authority_classification_widen.sql`, 'utf8')
+const P5 = readFileSync(`${ROOT}workers/findings/migrations/0044_repo_authority_released_view.sql`, 'utf8')
 const SHA = 'a'.repeat(40)
 const SHA64 = 'b'.repeat(64)
 
@@ -19,6 +20,7 @@ function makeDb({ p3 = true } = {}) {
   if (p3) {
     db.exec(P3)
     db.exec(P4)
+    db.exec(P5)
   }
   return db
 }
@@ -79,6 +81,7 @@ test('0028 plus 0043 exposes the repo-authority tables and the widened divergenc
   assert.equal(Number(row.pre_identity_capture_evidence), 0)
   assert.equal(Number(row.fixture_evidence), 0)
   assert.equal(Number(row.verified_evidence_unidentified), 0)
+  assert.equal(Number(row.released_tasks), 0)
 })
 
 test('pre-P3 tasks and evidence are explicitly classified legacy-import, not fabricated bindings', () => {
@@ -196,6 +199,7 @@ test('0043 classifies unidentified evidence as pre-identity-capture', () => {
   const db = makeDb()
   seedProject(db)
   db.exec(P4)
+  db.exec(P5)
   const div = db.prepare('SELECT * FROM v_repo_authority_divergence').get()
   assert.equal(Number(div.unbound_evidence), 0)
   assert.equal(Number(div.pre_identity_capture_evidence), 1)
@@ -203,6 +207,27 @@ test('0043 classifies unidentified evidence as pre-identity-capture', () => {
   assert.equal(Number(div.classify_tasks), 0)
   const evidence = db.prepare('SELECT * FROM v_repo_authority_evidence').get()
   assert.equal(evidence.authority_class, 'pre-identity-capture')
+})
+
+test('0044: a released binding reads released, is not active, and never reads bound', () => {
+  const db = makeDb()
+  seedProject(db)
+  addWorktree(db)
+  addTaskBinding(db)
+  addDeploymentIdentity(db)
+  addIdentity(db)
+  let task = db.prepare("SELECT * FROM v_repo_authority_task WHERE task_id = 'T-1'").get()
+  assert.equal(task.authority_class, 'bound')
+  assert.equal(task.released_at, null)
+  db.prepare("UPDATE task_binding SET released_at = '2026-12-16T01:00:00.000Z', revision = 2 WHERE task_id = 'T-1'").run()
+  task = db.prepare("SELECT * FROM v_repo_authority_task WHERE task_id = 'T-1'").get()
+  assert.equal(task.authority_class, 'released')
+  assert.equal(task.released_at, '2026-12-16T01:00:00.000Z')
+  const div = db.prepare('SELECT * FROM v_repo_authority_divergence').get()
+  assert.equal(Number(div.released_tasks), 1)
+  assert.equal(Number(div.active_task_bindings), 0)
+  assert.equal(Number(div.adoptable_tasks), 0)
+  assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM v_repo_authority_task WHERE authority_class = 'bound' AND released_at IS NOT NULL").get().n), 0)
 })
 
 test('evidence_identity refuses a deployment identity that was never stamped', () => {
