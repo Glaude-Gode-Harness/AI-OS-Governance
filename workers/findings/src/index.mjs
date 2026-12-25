@@ -346,7 +346,7 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null, aut
                           : REGISTRY_TOOLS.some((tool) => tool.name === name)
                             ? await handleRegistryTool(env, name, args)
                             : CONTAINER_INVOKE_TOOLS.some((tool) => tool.name === name)
-                              ? await handleContainerInvokeTool(env, name, args)
+                              ? await handleContainerInvokeTool(env, name, args, { hostAuthorized })
                               : await callTool(env, name, args)
     // `errors` is the legacy array used by most tools; container_invoke returns a contract-shaped
     // `error` object instead, so surface that in the text content as well (structuredContent already has it).

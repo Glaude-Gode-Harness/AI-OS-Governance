@@ -28,12 +28,21 @@
  *      claim truth), record the invocation + receipt fields, and return the
  *      structured result.
  *
+ * Access (owner decision 2026-12-24): `container_invoke` is **Host-only** and
+ * requires the legacy `FINDINGS_TOKEN` MCP path plus `x-host-token`
+ * (`hostAuthorized`, computed by `hostTokenOk` in index.mjs). The refusal is
+ * returned before envelope validation, any D1 read or any gateway fetch.
+ * OAuth `mcp:read` tokens cannot list or call it (write-scope filter); OAuth
+ * `mcp:write` tokens can list it but never receive `hostAuthorized`, so they
+ * are refused with `host_only` as well.
+ *
  * Not here: a second MCP server, a generic JSON-Schema engine, a gate engine,
  * or a tool-execution loop. Gate verdicts and independent review stay with the
  * existing runbook gates; claim truth stays with evidence re-resolution and the
  * existing planning/approval tools. Requested `capabilities` are granted-checked
- * and passed as declared context to the model; no tool is executed by this
- * handler.
+ * against the step's plugin grant (and the endpoint must declare
+ * `container_invoke`), then passed as declared context to the model; no tool is
+ * executed by this handler.
  */
 import { getRunbook } from './runbooks.mjs'
 
@@ -62,7 +71,7 @@ export const CONTAINER_INVOKE_TOOLS = [
   {
     name: CONTAINER_INVOKE_TOOL,
     description:
-      'Invoke the Pingora AI OS gateway container for one existing runbook step through the structured MCP boundary. Validates the envelope server-side; resolves the runbook, step and the pingora endpoint row from D1 (URL from D1 only); requires the Lap 0 project_payload phase 0 resource container:pingora-aios-gateway; checks requested capabilities against the step grant; calls the gateway Worker /v1/responses with the server-held x-aios-gateway-token; validates the parsed model output against the step gate output_schema; records an idempotent call receipt (container_invocation, branch-only migration 0049). Returns { ok, callId, runbookId, stepKey, outputSchema, output, receipt } or a typed error. Raw /v1/responses is never exposed and no provider secret is returned.',
+      'Host-only: invoke the Pingora AI OS gateway container for one existing runbook step through the structured MCP boundary. Requires the legacy FINDINGS_TOKEN MCP path with x-host-token (OAuth tokens are refused; OAuth mcp:read cannot see it). Validates the envelope server-side; resolves the runbook, step and the pingora endpoint row from D1 (URL from D1 only); requires the Lap 0 project_payload phase 0 resource container:pingora-aios-gateway; checks requested capabilities against the step plugin grant; calls the gateway Worker /v1/responses with the server-held x-aios-gateway-token; shape-validates the parsed model output against the step gate output_schema; records an idempotent call receipt (container_invocation, migration 0049). Returns { ok, callId, runbookId, stepKey, outputSchema, output, receipt } or a typed error (host_only, invalid_input, unknown_runbook, unknown_step, endpoint_not_container, missing_resources, idempotency_conflict, upstream_unavailable, invalid_output, internal_error). Raw /v1/responses is never exposed and no provider secret is returned.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -329,9 +338,18 @@ function storedResult(row, callId) {
   return { ...recorded, ok: true }
 }
 
-export async function handleContainerInvokeTool(env, name, args = {}, { fetchImpl = globalThis.fetch } = {}) {
+export async function handleContainerInvokeTool(env, name, args = {}, { hostAuthorized = false, fetchImpl = globalThis.fetch } = {}) {
   if (name !== CONTAINER_INVOKE_TOOL) return failure('', 'invalid_input', `unknown tool ${String(name)}`)
   const callId = isObj(args) && typeof args.callId === 'string' ? args.callId : ''
+
+  // 0. Host gate (owner decision 2026-12-24): Host-only, before any envelope
+  // processing, D1 read or gateway fetch. index.mjs passes hostAuthorized=true
+  // only on the legacy FINDINGS_TOKEN MCP path with a valid x-host-token; OAuth
+  // tokens always get false (mcp:read is already refused by the scope filter).
+  if (hostAuthorized !== true) {
+    return failure(callId, 'host_only', 'container_invoke is Host-only: the legacy FINDINGS_TOKEN MCP path plus a valid x-host-token is required')
+  }
+
   try {
     // 1. Envelope validation — before any D1 read or gateway fetch.
     const envelope = validateEnvelope(args)

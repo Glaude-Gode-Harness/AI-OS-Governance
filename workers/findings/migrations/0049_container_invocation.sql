@@ -1,11 +1,11 @@
 -- 0049_container_invocation.sql
 --
--- BRANCH-ONLY PROPOSAL — REQUIRES OWNER APPROVAL BEFORE ANY REMOTE MIGRATION
--- OR DEPLOY. This file is not applied to any D1 database by this branch; it is
--- committed so review and the owner/Host deploy route can approve one exact
--- schema. Do not run `wrangler d1 migrations apply --remote` (or deploy the
--- Worker) until the owner approves this migration and the `container_invoke`
--- tool.
+-- OWNER-APPROVED 2026-12-24 (the container_invocation table / migration 0049
+-- was approved by the owner). NOT YET APPLIED: this file is not applied to any
+-- D1 database by this branch. Apply it only through the owner/Host migration
+-- route; do not run `wrangler d1 migrations apply --remote` (or deploy the
+-- Worker) from an agent session. The SQL below is unchanged from the reviewed
+-- proposal; only this approval header was updated.
 --
 -- Why this table exists: `container_invoke` needs a per-call idempotency key
 -- (callId), a canonical input digest and a receipt reference. The existing
@@ -28,8 +28,8 @@
 -- same input_digest returns `result_json`; a different digest is refused with
 -- `idempotency_conflict` before any upstream call.
 --
--- `receipt_ref` returned by the tool is `container_invocation:<call_id>`; it
--- names this row, not an existing `receipt_reference` row.
+-- `receiptRef` returned by the tool is `container_invocation:<call_id>`; it
+-- names this row, not an existing `receipt_reference` row (owner-approved).
 
 CREATE TABLE IF NOT EXISTS container_invocation (
   call_id         TEXT PRIMARY KEY,

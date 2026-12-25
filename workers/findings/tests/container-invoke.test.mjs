@@ -25,6 +25,7 @@ const SQL = [
   readFileSync(new URL('0049_container_invocation.sql', MIG), 'utf8'),
 ]
 const FINDINGS = 'findings-test'
+const HOST = 'host-test'
 const GW_TOKEN = 'gw-token-not-a-real-secret-7f3a'
 const MODEL = 'gpt-test-model'
 const AT = '2026-12-24T00:00:00.000Z'
@@ -112,7 +113,7 @@ function buildEnv({ failD1 = false, failOn = null, overrides = {} } = {}) {
   const d1 = makeD1(db, { fail: failD1, failOn })
   return {
     FINDINGS_TOKEN: FINDINGS,
-    HOST_TOKEN: 'host-test',
+    HOST_TOKEN: HOST,
     FINDINGS_DB: d1,
     AIOS_GATEWAY_CLIENT_TOKEN: GW_TOKEN,
     AIOS_GATEWAY_MODEL: MODEL,
@@ -155,8 +156,13 @@ const textResponse = (text, status = 200) => new Response(JSON.stringify(respons
   headers: { 'content-type': 'application/json' },
 })
 
-/** Call container_invoke through the real Worker MCP endpoint with a fake fetch. */
-async function invoke(env, args, respond) {
+/**
+ * Call container_invoke through the real Worker MCP endpoint with a fake fetch.
+ * The worker MCP path is the legacy FINDINGS_TOKEN path; by default it carries
+ * the fixture x-host-token (container_invoke is Host-only). Pass `{ host: null }`
+ * or `{ host: 'wrong' }` to test the refusal without host auth.
+ */
+async function invoke(env, args, respond, { host = HOST } = {}) {
   const calls = []
   const original = globalThis.fetch
   globalThis.fetch = async (url, init) => {
@@ -165,9 +171,11 @@ async function invoke(env, args, respond) {
     return respond(url, init)
   }
   try {
+    const headers = { authorization: `Bearer ${FINDINGS}`, 'content-type': 'application/json' }
+    if (host) headers['x-host-token'] = host
     const request = new Request('https://worker.test/mcp', {
       method: 'POST',
-      headers: { authorization: `Bearer ${FINDINGS}`, 'content-type': 'application/json' },
+      headers,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'container_invoke', arguments: args } }),
     })
     const response = await worker.fetch(request, env)
@@ -220,6 +228,52 @@ test('container_invoke is registered once as a write tool and listed by tools/li
   assert.equal(tool.inputSchema.additionalProperties, false)
   assert.deepEqual(tool.inputSchema.required, ['runbookId', 'stepKey', 'callId', 'input'])
   assert.equal(tool.inputSchema.properties.input.type, 'object')
+})
+
+// ---------------------------------------------------------------------------
+// Host gate (owner decision 2026-12-24): x-host-token / hostAuthorized first
+// ---------------------------------------------------------------------------
+test('Host gate: missing/wrong x-host-token is refused as host_only before envelope, D1 or fetch', async () => {
+  // Missing x-host-token on the legacy FINDINGS_TOKEN path.
+  let env = buildEnv({ failD1: true })
+  let result = await invoke(env, baseArgs(), undefined, { host: null })
+  assert.equal(result.isError, true)
+  assert.equal(result.result.ok, false)
+  assert.equal(result.result.error.code, 'host_only')
+  assert.match(result.result.error.message, /Host-only/)
+  assert.match(String(result.text), /host_only/)
+  assert.equal(env.__d1.calls, 0, 'no D1 read before the host gate')
+  assert.equal(result.calls.length, 0, 'no gateway fetch before the host gate')
+
+  // Wrong x-host-token.
+  env = buildEnv({ failD1: true })
+  result = await invoke(env, baseArgs(), undefined, { host: 'wrong-host-token' })
+  assert.equal(result.result.error.code, 'host_only')
+  assert.equal(env.__d1.calls, 0)
+  assert.equal(result.calls.length, 0)
+
+  // HOST_TOKEN not configured: the header cannot authorize.
+  env = buildEnv({ failD1: true, overrides: { HOST_TOKEN: '' } })
+  result = await invoke(env, baseArgs(), undefined, { host: HOST })
+  assert.equal(result.result.error.code, 'host_only')
+  assert.equal(env.__d1.calls, 0)
+  assert.equal(result.calls.length, 0)
+
+  // Authorization precedes validation: a malformed envelope is still refused as host_only.
+  env = buildEnv({ failD1: true })
+  result = await invoke(env, { runbookId: 'bad', callId: 'call-host-0001' }, undefined, { host: null })
+  assert.equal(result.result.error.code, 'host_only')
+  assert.equal(env.__d1.calls, 0)
+  assert.equal(result.calls.length, 0)
+
+  // Direct handler call without hostAuthorized (default false) is refused too.
+  env = buildEnv({ failD1: true })
+  const direct = await handleContainerInvokeTool(env, 'container_invoke', baseArgs({ callId: 'call-host-0002' }), {
+    fetchImpl: () => { throw new Error('must not fetch') },
+  })
+  assert.equal(direct.ok, false)
+  assert.equal(direct.error.code, 'host_only')
+  assert.equal(env.__d1.calls, 0)
 })
 
 // ---------------------------------------------------------------------------
@@ -701,6 +755,7 @@ test('handler catches unexpected internal errors and returns a generic internal_
   // Simulate a datastore failure after validation: reads for the runbook fail.
   env.FINDINGS_DB.setFail(true)
   const result = await handleContainerInvokeTool(env, 'container_invoke', baseArgs({ callId: 'call-internal-0001' }), {
+    hostAuthorized: true,
     fetchImpl: () => { throw new Error('must not fetch') },
   })
   assert.equal(result.ok, false)

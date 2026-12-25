@@ -199,6 +199,34 @@ test('legacy FINDINGS_TOKEN path is unchanged: full tools/list and Host MCP path
   assert.match(JSON.stringify(hostOnly.data.result.structuredContent), /Host-only/)
 })
 
+test('container_invoke host gate: OAuth mcp:read is scope-refused; OAuth mcp:write is still host_only; only the legacy Host path can call it', async () => {
+  const env = oauthEnv()
+  const args = { runbookId: 'rb/test-lap', stepKey: 'G4', callId: 'call-oauth-host-0001', payloadId: 'ply_oauth1', input: {} }
+
+  // mcp:read cannot list or call container_invoke (write tool).
+  const readList = await mcp(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token: READ_TOKEN })
+  assert.equal(readList.data.result.tools.some((tool) => tool.name === 'container_invoke'), false)
+  const readCall = await mcp(env, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'container_invoke', arguments: args } }, { token: READ_TOKEN })
+  assert.equal(readCall.data.result.isError, true)
+  assert.equal(readCall.data.result.structuredContent.error, 'insufficient_scope')
+  assert.equal(readCall.data.result.structuredContent.requiredScope, 'mcp:write')
+
+  // mcp:write lists it, but OAuth tokens never get hostAuthorized — even with x-host-token.
+  const writeList = await mcp(env, { jsonrpc: '2.0', id: 3, method: 'tools/list' }, { token: WRITE_TOKEN })
+  assert.ok(writeList.data.result.tools.some((tool) => tool.name === 'container_invoke'))
+  for (const host of [null, HOST]) {
+    const call = await mcp(env, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'container_invoke', arguments: args } }, { token: WRITE_TOKEN, host })
+    assert.equal(call.data.result.isError, true)
+    assert.equal(call.data.result.structuredContent.ok, false)
+    assert.equal(call.data.result.structuredContent.error.code, 'host_only')
+  }
+
+  // The legacy shared bearer without x-host-token is refused before any D1 read (oauthEnv has no DB).
+  const legacyNoHost = await mcp(env, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'container_invoke', arguments: args } }, { token: FINDINGS })
+  assert.equal(legacyNoHost.data.result.isError, true)
+  assert.equal(legacyNoHost.data.result.structuredContent.error.code, 'host_only')
+})
+
 // ---------------------------------------------------------------------------
 // Authorization-server scope policy + consent page
 // ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@
 **Provider/API reference:** `@cloudflare/workers-oauth-provider` 1.5.0 + Cloudflare *MCP Authorization* docs, fetched 2026-12-24.  
 **Live receipts:** see [`RECEIPTS.md`](RECEIPTS.md).
 
-> **Branch update (not merged/deployed):** `container_invoke` (write tool; migration `0049_container_invocation.sql` is a branch-only proposal) was added in `workers/findings` on `feat/aios-container-invoke-20261224`. The catalogue is now **92 tools — 56 read / 36 write**. The inventory and counts below are the pre-container 91-tool (56/35) audit snapshot. `container_invoke` has no `x-host-token` gate in its handler (like the other 16 non-host-gated write tools), so the legacy shared bearer can call it and OAuth `mcp:read` cannot; it reaches the container through the server-held `AIOS_GATEWAY_CLIENT_TOKEN`.
+> **Branch update (not merged/deployed):** `container_invoke` (write tool, **Host-only**; migration `0049_container_invocation.sql`, owner-approved 2026-12-24, not applied) was added in `workers/findings` on `feat/aios-container-invoke-20261224`. The catalogue is now **92 tools — 56 read / 36 write**. The inventory and counts below are the pre-container 91-tool (56/35) audit snapshot. `container_invoke` requires `hostAuthorized` (legacy `FINDINGS_TOKEN` MCP path + valid `x-host-token`) and refuses `host_only` before any D1/fetch; OAuth `mcp:read` cannot list/call it and OAuth `mcp:write` (Host-allowlisted only) is still refused `host_only` because OAuth tokens never get `hostAuthorized`. Host-gated write tools are therefore 20 (the 19 below + `container_invoke`), and non-host-gated write tools remain 16. It reaches the container through the server-held `AIOS_GATEWAY_CLIENT_TOKEN`.
 
 ## 0. Corrected premise: the Worker was bearer-gated, not authless
 
