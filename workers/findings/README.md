@@ -231,6 +231,36 @@ cross-DB query):
   plus the owner-approved Worker deploy that sets the `BI_READ_PRINCIPAL` var
   (`bi-reader`). Until both land the read endpoints return 403/503.
 
+### BI FTS retrieval (O3, 2026-12-25)
+
+`bi_search` uses a derived D1 FTS5 index (`bi-migrations/0001_bi_search_fts.sql`) as a
+candidate prefilter, then keeps the original LIKE predicate and SQL scope/status filters
+on the base tables so the match set stays exact and ACL/citation/unknown semantics are
+unchanged.
+
+- Index: four `trigram` FTS5 tables (`bi_fts_claims`, `bi_fts_rules`, `bi_fts_evidence`,
+  `bi_fts_templates`) keyed by base-table rowid, kept in sync by ten triggers on
+  `claims`/`rules`/`evidence`/`appbuilder_template_links`, and backfilled from existing
+  rows. No second graph/store; base tables remain authoritative.
+- Query path: FTS5 phrase (the user string is quoted, so FTS operators are literal) ->
+  join base rows -> original LIKE check -> scope/status/limit. The FTS path ranks by
+  `bm25()` with the original ordering as tie-break; the LIKE-only path keeps the
+  original ordering.
+- LIKE fallback: queries shorter than 3 chars or containing non-ASCII/control
+  characters use LIKE directly (trigram minimum + exact Unicode case semantics); if the
+  FTS tables are absent/unsupported, or FTS returns no rows, the affected group(s) fall
+  back to LIKE (a stale/empty index cannot turn a match into `unknown`/`no_match`).
+- `bi_search` adds an additive `retrieval` field: `{ mode: 'fts'|'like'|'mixed',
+  groups: {claims,rules,templates,evidence}, fallbackReasons: [...] }`. Response
+  envelope, citations, scope, `unknowns` and `status` are unchanged.
+- Migration ownership: this file is for `BI_DB` (`platform-economics-bi`) only and is
+  applied through an owner-approved Watchdog `apply_migration` request, not the
+  findings `migrations/` chain and not `wrangler d1 migrations`. Expected schema counts
+  after apply are `57_tables_4_views_24_triggers`; see
+  `workers/findings/bi-migrations/README.md` for the owner map, the Host export
+  blocker (`dump_options.compatibility = sqlite3_cli_only` is required once virtual
+  tables exist) and the `0001_bi_search_fts.rollback.sql` rollback.
+
 ### Status normalization map (reviewers)
 
 The W7 staging envelopes use status labels that are not all in the live DB CHECK
