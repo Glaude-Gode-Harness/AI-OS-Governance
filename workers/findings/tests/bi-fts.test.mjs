@@ -39,6 +39,14 @@ function schemaCounts(db) {
   return { tables: out.table, views: out.view, triggers: out.trigger, indexes: out.index }
 }
 
+/** Deterministic snapshot of base-table rows (for apply/rollback base-unchanged checks). */
+function baseSnapshot(db) {
+  const tables = ['claims', 'rules', 'evidence', 'appbuilder_template_links', 'claim_citations', 'rule_sources', 'principals', 'principal_roles']
+  const out = {}
+  for (const table of tables) out[table] = db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all().map(row => ({ ...row }))
+  return out
+}
+
 const EXTRA_CLAIMS = [
   // Unique scope/ACL/status probe rows ("zqomega" appears only in these rows).
   ['claim:global-shared', 'Global zqomega claim', 'Zqomega global statement', 'global', '*', 'active', '2026-12-24T00:00:01.000Z'],
@@ -128,11 +136,25 @@ test('FTS migration applies cleanly to the BI schema, is idempotent, and backfil
   const triggers = db.prepare("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_bi_fts_%' ORDER BY name").all()
   assert.equal(triggers.length, 10)
   assert.deepEqual([...new Set(triggers.map(t => t.tbl_name))].sort(), ['appbuilder_template_links', 'claims', 'evidence', 'rules'])
-  // Re-running the migration (idempotent retry) rebuilds the index without duplicating rows or objects.
+  // FTS tables are keyed on stable TEXT ids (UNINDEXED columns), never base rowid.
+  const ftsDefs = db.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name LIKE 'bi_fts_%' AND sql LIKE 'CREATE VIRTUAL TABLE%' ORDER BY name").all()
+  assert.deepEqual(ftsDefs.map(r => r.name), ['bi_fts_claims', 'bi_fts_evidence', 'bi_fts_rules', 'bi_fts_templates'])
+  const defs = Object.fromEntries(ftsDefs.map(r => [r.name, r.sql]))
+  assert.match(defs.bi_fts_claims, /claim_id UNINDEXED/)
+  assert.match(defs.bi_fts_rules, /rule_id UNINDEXED/)
+  assert.match(defs.bi_fts_evidence, /evidence_id UNINDEXED/)
+  assert.match(defs.bi_fts_templates, /template_id UNINDEXED/)
+  // Sync triggers operate by stable id; no trigger references rowid.
+  const triggerSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_bi_fts_%'").all().map(r => r.sql).join('\n')
+  assert.ok(!/rowid/i.test(triggerSql), 'FTS sync triggers must not reference rowid')
+  // Re-running the migration (idempotent retry) rebuilds the index without duplicating rows or objects,
+  // and leaves base rows unchanged.
+  const baseBefore = baseSnapshot(db)
   const before = { claims: count('bi_fts_claims'), rules: count('bi_fts_rules'), evidence: count('bi_fts_evidence'), templates: count('bi_fts_templates'), schema: schemaCounts(db) }
   applyFts(db)
   const after = { claims: count('bi_fts_claims'), rules: count('bi_fts_rules'), evidence: count('bi_fts_evidence'), templates: count('bi_fts_templates'), schema: schemaCounts(db) }
   assert.deepEqual(after, before)
+  assert.deepEqual(baseSnapshot(db), baseBefore)
 })
 
 test('FTS-backed search matches the LIKE path exactly and reports retrieval mode', { skip: !fixtures }, async () => {
@@ -223,13 +245,14 @@ test('LIKE fallback covers short queries, missing/stale FTS indexes, and preserv
   assert.equal(noFtsMiss.unknowns[0].code, 'no_match')
   assert.equal(noFtsMiss.retrieval.mode, 'like')
 
-  // 3) Stale/empty index: FTS returns 0, LIKE finds the row, so the result is not a false unknown.
+  // 3) Partially stale index (count divergence): the count guard sees FTS count != base
+  // count and falls back to LIKE for that group, so rows are not silently dropped.
   const staleEnv = await seededEnv({ fts: 'after' })
   staleEnv._bi.exec('DELETE FROM bi_fts_claims')
   const stale = (await search(staleEnv, { q: 'reward', limit: '10' })).body
   assert.equal(stale.status, 'ok')
   assert.equal(stale.retrieval.groups.claims, 'like')
-  assert.ok(stale.retrieval.fallbackReasons.includes('fts_empty_fallback'))
+  assert.ok(stale.retrieval.fallbackReasons.includes('fts_count_mismatch'))
   assert.equal(stale.retrieval.mode, 'mixed')
   assert.deepEqual(ids(stale).claims, ids((await search(likeEnv, { q: 'reward', limit: '10' })).body).claims)
 
@@ -399,30 +422,113 @@ test('Non-ASCII and control-character queries stay on the LIKE path so Unicode c
   assert.equal(tabbed.unknowns[0].code, 'no_match')
 })
 
-test('Rollback SQL removes the derived index and restores LIKE-only behavior; re-apply is safe', { skip: !fixtures }, async () => {
+test('Rollback SQL removes the derived index and restores LIKE-only behavior; base rows unchanged; re-apply is safe', { skip: !fixtures }, async () => {
   const env = await seededEnv({ fts: 'after' })
   const likeEnv = await seededEnv({ fts: 'none' })
   const rollback = fileURLToPath(new URL('../bi-migrations/0001_bi_search_fts.rollback.sql', import.meta.url))
+  const baseBefore = baseSnapshot(env._bi)
   env._bi.exec(fs.readFileSync(rollback, 'utf8'))
   assert.deepEqual(schemaCounts(env._bi), { tables: 33, views: 4, triggers: 14, indexes: 34 })
+  assert.deepEqual(baseSnapshot(env._bi), baseBefore, 'rollback must not change base rows')
   const afterRollback = (await search(env, { q: 'reward', limit: '10' })).body
   assert.equal(afterRollback.retrieval.mode, 'like')
   assert.deepEqual(afterRollback.retrieval.fallbackReasons, ['fts_unavailable'])
   assert.equal(afterRollback.status, 'ok')
   assert.deepEqual(ids(afterRollback), ids((await search(likeEnv, { q: 'reward', limit: '10' })).body))
-  // Re-applying after a rollback rebuilds the index and turns FTS back on.
+  // Re-applying after a rollback rebuilds the index and turns FTS back on; base rows unchanged.
   applyFts(env._bi)
   assert.deepEqual(schemaCounts(env._bi), { tables: 57, views: 4, triggers: 24, indexes: 34 })
+  assert.deepEqual(baseSnapshot(env._bi), baseBefore, 're-apply must not change base rows')
   const reapplied = (await search(env, { q: 'reward', limit: '10' })).body
   assert.equal(reapplied.retrieval.mode, 'fts')
   assert.equal(reapplied.status, 'ok')
 })
 
-test('FTS query plan uses the virtual table as the candidate prefilter', { skip: !fixtures }, async () => {
+test('FTS tables are keyed on stable TEXT ids: base rowid changes do not corrupt or mis-join search', { skip: !fixtures }, async () => {
   const env = await seededEnv({ fts: 'after' })
-  const plan = env._bi.prepare("EXPLAIN QUERY PLAN SELECT c.id FROM bi_fts_claims JOIN claims c ON c.rowid = bi_fts_claims.rowid WHERE bi_fts_claims MATCH ? AND (c.title LIKE ? ESCAPE '\\' OR c.statement LIKE ? ESCAPE '\\')").all('"reward"', '%reward%', '%reward%')
+  const db = env._bi
+  db.exec("INSERT INTO claims (id, claim_kind, title, statement, scope_type, scope_id, status, created_at, updated_at) VALUES ('claim:stable-rowid','claim','Zqstablerowid marker','stable id key test statement','global','*','active','2026-12-24T00:00:30.000Z','2026-12-24T00:00:30.000Z')")
+  const before = (await search(env, { q: 'zqstablerowid', limit: '10' })).body
+  assert.deepEqual(before.results.claims.map(c => c.id), ['claim:stable-rowid'])
+  assert.equal(before.retrieval.mode, 'fts')
+  const oldRowid = Number(db.prepare("SELECT rowid AS r FROM claims WHERE id = 'claim:stable-rowid'").get().r)
+  // Simulate REPLACE/bulk-load/VACUUM rowid reassignment: base rowid moves, id and FTS row stay.
+  db.prepare("UPDATE claims SET rowid = rowid + 100000 WHERE id = 'claim:stable-rowid'").run()
+  const newRowid = Number(db.prepare("SELECT rowid AS r FROM claims WHERE id = 'claim:stable-rowid'").get().r)
+  assert.notEqual(newRowid, oldRowid)
+  const after = (await search(env, { q: 'zqstablerowid', limit: '10' })).body
+  assert.equal(after.retrieval.mode, 'fts')
+  assert.deepEqual(after.results.claims.map(c => c.id), ['claim:stable-rowid'], 'stable-id join still returns the right claim after rowid drift')
+  // The FTS row is keyed by claim_id, not by the old base rowid.
+  assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM bi_fts_claims WHERE claim_id = 'claim:stable-rowid'").get().n), 1)
+  // A stale duplicate FTS row for the same id is removed by the id-based UPDATE trigger
+  // (delete-by-id removes every row for that id, then inserts one fresh row).
+  db.exec("INSERT INTO bi_fts_claims(claim_id, title, statement) VALUES ('claim:stable-rowid','Zqstale duplicate','stale duplicate')")
+  assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM bi_fts_claims WHERE claim_id = 'claim:stable-rowid'").get().n), 2)
+  db.prepare("UPDATE claims SET title = 'Zqstablerowid updated', statement = 'updated stable id statement' WHERE id = 'claim:stable-rowid'").run()
+  assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM bi_fts_claims WHERE claim_id = 'claim:stable-rowid'").get().n), 1)
+  assert.equal((await search(env, { q: 'zqstale duplicate', limit: '10' })).body.status, 'unknown')
+  assert.deepEqual((await search(env, { q: 'zqstablerowid updated', limit: '10' })).body.results.claims.map(c => c.id), ['claim:stable-rowid'])
+})
+
+test('count guard falls back to LIKE per group when FTS counts diverge (partial staleness)', { skip: !fixtures }, async () => {
+  const ftsEnv = await seededEnv({ fts: 'after' })
+  const likeEnv = await seededEnv({ fts: 'none' })
+
+  // Unique term on an extra claim used by the missing-row case.
+  ftsEnv._bi.exec("INSERT INTO claims (id, claim_kind, title, statement, scope_type, scope_id, status, created_at, updated_at) VALUES ('claim:guard-missing','claim','Zqguardmissing marker','guard missing row test','global','*','active','2026-12-24T00:00:31.000Z','2026-12-24T00:00:31.000Z')")
+  likeEnv._bi.exec("INSERT INTO claims (id, claim_kind, title, statement, scope_type, scope_id, status, created_at, updated_at) VALUES ('claim:guard-missing','claim','Zqguardmissing marker','guard missing row test','global','*','active','2026-12-24T00:00:31.000Z','2026-12-24T00:00:31.000Z')")
+  // Case A: one FTS claim row is missing (count FTS < base) -> claims falls back to LIKE.
+  ftsEnv._bi.exec("DELETE FROM bi_fts_claims WHERE claim_id = 'claim:guard-missing'")
+  const missing = (await search(ftsEnv, { q: 'zqguardmissing', limit: '10' })).body
+  assert.equal(missing.retrieval.groups.claims, 'like')
+  assert.ok(missing.retrieval.fallbackReasons.includes('fts_count_mismatch'))
+  assert.equal(missing.retrieval.mode, 'mixed')
+  assert.deepEqual(missing.results.claims.map(c => c.id), ['claim:guard-missing'], 'row is still found via LIKE')
+  assert.deepEqual(ids(missing), ids((await search(likeEnv, { q: 'zqguardmissing', limit: '10' })).body))
+
+  // Case B: an extra bogus FTS row makes FTS count > base -> claims falls back to LIKE,
+  // so the bogus row is never returned and no_match stays unknown.
+  const extraEnv = await seededEnv({ fts: 'after' })
+  extraEnv._bi.exec("INSERT INTO bi_fts_claims(claim_id, title, statement) VALUES ('claim:bogus-only','Zqbogusonly marker','bogus fts row')")
+  const extra = (await search(extraEnv, { q: 'zqbogusonly', limit: '10' })).body
+  assert.equal(extra.retrieval.groups.claims, 'like')
+  assert.ok(extra.retrieval.fallbackReasons.includes('fts_count_mismatch'))
+  assert.equal(extra.status, 'unknown')
+  assert.equal(extra.unknowns[0].code, 'no_match')
+  assert.deepEqual(extra.results.claims, [])
+
+  // Case C: another group diverges (evidence), claims/rules stay on FTS -> mixed.
+  const evidenceEnv = await seededEnv({ fts: 'after' })
+  evidenceEnv._bi.exec('DELETE FROM bi_fts_evidence WHERE evidence_id = (SELECT evidence_id FROM bi_fts_evidence LIMIT 1)')
+  const evidenceStale = (await search(evidenceEnv, { q: 'reward', limit: '50' })).body
+  assert.equal(evidenceStale.retrieval.groups.evidence, 'like')
+  assert.equal(evidenceStale.retrieval.groups.claims, 'fts')
+  assert.ok(evidenceStale.retrieval.fallbackReasons.includes('fts_count_mismatch'))
+  assert.equal(evidenceStale.retrieval.mode, 'mixed')
+  assert.deepEqual(ids(evidenceStale), ids((await search(likeEnv, { q: 'reward', limit: '50' })).body))
+})
+
+test('empty-result fallback still applies when FTS counts match but the index text is stale', { skip: !fixtures }, async () => {
+  const env = await seededEnv({ fts: 'after' })
+  env._bi.exec("INSERT INTO claims (id, claim_kind, title, statement, scope_type, scope_id, status, created_at, updated_at) VALUES ('claim:stale-text','claim','Zqstaletext marker','stale text fallback test','global','*','active','2026-12-24T00:00:32.000Z','2026-12-24T00:00:32.000Z')")
+  // Replace the FTS row text for the same id (count stays equal), so the guard passes and
+  // FTS returns 0 for the term; LIKE must recover the row.
+  env._bi.exec("DELETE FROM bi_fts_claims WHERE claim_id = 'claim:stale-text'")
+  env._bi.exec("INSERT INTO bi_fts_claims(claim_id, title, statement) VALUES ('claim:stale-text','unrelated replacement','unrelated replacement')")
+  const body = (await search(env, { q: 'zqstaletext', limit: '10' })).body
+  assert.equal(body.retrieval.groups.claims, 'like')
+  assert.ok(body.retrieval.fallbackReasons.includes('fts_empty_fallback'))
+  assert.deepEqual(body.results.claims.map(c => c.id), ['claim:stale-text'])
+  assert.equal(body.retrieval.mode, 'mixed')
+})
+
+test('FTS query plan joins on the stable TEXT id (no rowid join) and uses the virtual table as prefilter', { skip: !fixtures }, async () => {
+  const env = await seededEnv({ fts: 'after' })
+  const plan = env._bi.prepare("EXPLAIN QUERY PLAN SELECT c.id FROM bi_fts_claims JOIN claims c ON c.id = bi_fts_claims.claim_id WHERE bi_fts_claims MATCH ? AND (c.title LIKE ? ESCAPE '\\' OR c.statement LIKE ? ESCAPE '\\')").all('"reward"', '%reward%', '%reward%')
   const detail = plan.map(row => String(row.detail ?? '')).join('\n')
   assert.match(detail, /bi_fts_claims/)
   assert.match(detail, /VIRTUAL TABLE INDEX/)
-  assert.match(detail, /SEARCH c USING INTEGER PRIMARY KEY/)
+  assert.match(detail, /SEARCH c USING INDEX sqlite_autoindex_claims_1 \(id=\?\)/)
+  assert.ok(!/INTEGER PRIMARY KEY/.test(detail), 'join must use the stable id index, not base rowid')
 })
