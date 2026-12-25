@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "predeploy": "npm test",
     "deploy": "wrangler deploy",
     "db:migrate": "wrangler d1 migrations apply race-team-findings --remote",
     "db:migrate:local": "wrangler d1 migrations apply race-team-findings --local",
