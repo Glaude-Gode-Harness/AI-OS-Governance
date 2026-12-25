@@ -1,0 +1,40 @@
+name: findings tests
+
+# The Host had no CI: merges to main landed without a single test executing, so a
+# green merge proved only that the merge applied. This runs the suite that already
+# exists (`npm test` in workers/findings, which uses the Cloudflare shim).
+#
+# Node 22 is the floor: the tests use node:sqlite (22.5+).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'workers/findings/**'
+  pull_request:
+    paths:
+      - 'workers/findings/**'
+  workflow_dispatch:
+
+concurrency:
+  group: findings-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: workers/findings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: workers/findings/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Test
+        run: npm test
