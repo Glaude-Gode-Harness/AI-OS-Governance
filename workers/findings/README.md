@@ -352,6 +352,57 @@ cross-DB query):
   plus the owner-approved Worker deploy that sets the `BI_READ_PRINCIPAL` var
   (`bi-reader`). Until both land the read endpoints return 403/503.
 
+### BI FTS retrieval (O3, 2026-12-25; stable-id re-key 2026-12-25)
+
+`bi_search` uses a derived D1 FTS5 index (`bi-migrations/0001_bi_search_fts.sql`) as a
+candidate prefilter, then keeps the original LIKE predicate and SQL scope/status filters
+on the base tables so the match set stays exact and ACL/citation/unknown semantics are
+unchanged.
+
+- Index: four `trigram` FTS5 tables (`bi_fts_claims`, `bi_fts_rules`, `bi_fts_evidence`,
+  `bi_fts_templates`) keyed on the entity's **stable TEXT id** (`claim_id UNINDEXED`,
+  `rule_id`, `evidence_id`, `template_id`) — **never base-table `rowid`**, which can
+  change on REPLACE/bulk rebuild/VACUUM and would risk returning the wrong row. Kept in
+  sync by ten triggers on `claims`/`rules`/`evidence`/`appbuilder_template_links`
+  (insert/update/delete by id; UPDATE also fires if the base id changes) and backfilled
+  from existing rows.
+- **Derived copy, not "no second store":** contentful FTS5 stores the indexed text in
+  `_content` shadow tables as a derived copy; the base tables remain the single source of
+  truth/authority. No second authoritative graph/claims/edges/ACL; contentful mode is
+  chosen for simple delete-by-id/backfill/rollback (external-content/contentless is a
+  possible later optimization).
+- **Write dependency (accepted risk):** the triggers run inside base-table write
+  transactions, so base writes on those four tables depend on FTS health; corruption or a
+  missing FTS table can make base writes fail until repaired. Rollback drops the triggers
+  first, then the FTS tables, restoring independent base writes; recovery is SQL
+  rollback + re-apply/backfill.
+- Query path: FTS5 phrase (the user string is quoted, so FTS operators are literal) ->
+  join base rows by stable id -> original LIKE check -> scope/status/limit. The FTS path
+  ranks by `bm25()` with the original ordering as tie-break; the LIKE-only path keeps the
+  original ordering.
+- Staleness/count guard: before using FTS, each group compares its FTS row count with its
+  base-table count; on divergence that group falls back to LIKE with
+  `fallbackReasons` including `fts_count_mismatch` (partial/empty staleness cannot
+  silently drop rows). A missing/unsupported FTS table yields `fts_unavailable`.
+- Other LIKE fallbacks: queries shorter than 3 chars or containing non-ASCII/control
+  characters use LIKE directly (trigram minimum + exact Unicode case semantics); if FTS
+  returns no rows, the affected group falls back to LIKE (`fts_empty_fallback`, so a
+  stale index cannot turn a match into `unknown`/`no_match`).
+- `bi_search` adds an additive `retrieval` field: `{ mode: 'fts'|'like'|'mixed',
+  groups: {claims,rules,templates,evidence}, fallbackReasons: [...] }`. Response
+  envelope, citations, scope, `unknowns` and `status` are unchanged.
+- Migration ownership: this file is for `BI_DB` (`platform-economics-bi`) only and is
+  applied through an owner-approved Watchdog `apply_migration` request, not the
+  findings `migrations/` chain and not `wrangler d1 migrations`. Expected schema counts
+  after apply are `57_tables_4_views_24_triggers`; see
+  `workers/findings/bi-migrations/README.md` for the owner map, the stable-id design, the
+  Host export prerequisite (PR #46 head `634d708`: virtual-table-safe
+  `dump_options.compatibility = sqlite3_cli_only`, post-export gating, rollback pre-apply
+  export; `sqlite3_cli_only` dumps are forensic-only, owner-accepted risk, recovery =
+  SQL rollback + re-apply; normal-table + trigram-index alternative), and the
+  `0001_bi_search_fts.rollback.sql` rollback (exercised apply→rollback→re-apply on a
+  scratch DB). PR #30 (this branch) and PR #46 (Host adapter) are a pair.
+
 ### Status normalization map (reviewers)
 
 The W7 staging envelopes use status labels that are not all in the live DB CHECK

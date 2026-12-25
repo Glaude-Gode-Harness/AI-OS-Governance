@@ -7,6 +7,19 @@
  * vertical/product/profile rows require a matching grant, and a global '*' grant
  * allows all scopes). Edges never expand a caller's scope; missing, unverified or
  * out-of-scope data returns an explicit `unknown`, never an inferred answer.
+ *
+ * Retrieval (O3, 2026-12-25): `bi_search` uses the BI D1 FTS5 index (migration
+ * `bi-migrations/0001_bi_search_fts.sql`) as a candidate prefilter, then applies the
+ * original LIKE predicate and scope/status filters on the base tables so results stay
+ * exact. FTS rows are keyed and joined on the entity's stable TEXT id (`claim_id`,
+ * `rule_id`, `evidence_id`, `template_id`), never on base-table rowid (rowids can change
+ * on REPLACE/bulk rebuild/VACUUM and a rowid join could return the wrong row). FTS5
+ * contentful tables hold a derived copy of the indexed text in `_content` shadow tables;
+ * the base tables remain the single source of truth/authority. When the FTS tables are
+ * absent/unsupported, the query is shorter than the trigram minimum, contains
+ * non-ASCII/control characters, a group's FTS row count diverges from its base count
+ * (`fts_count_mismatch`), or the index returns nothing, the search falls back to the
+ * original LIKE path. `retrieval` in the response reports which path each group used.
  */
 const SCHEMA_VERSION = 'bi.read@1'
 const MAX_LIMIT = 50
@@ -86,33 +99,131 @@ async function claimCitations(env, claimIds) {
   return out
 }
 
+const FTS_GROUPS = ['claims', 'rules', 'templates', 'evidence']
+const FTS_MIN_CHARS = 3
+/** FTS5 trigram phrase: quote the whole user string so it can never be parsed as FTS5
+ *  operators (`OR`, `NEAR`, `-`, `*`, `:`); embedded double quotes are doubled. */
+const ftsPhrase = (q) => `"${String(q).replace(/"/g, '""')}"`
+
 async function biSearch(env, auth, args) {
   const q = args?.q
   if (!isNonEmpty(q)) return { ok: false, status: 400, errors: ['q required'] }
   const limit = clampLimit(args.limit)
   const pattern = likeEscape(q)
   const scope = scopeSql('c', auth)
-  const params = [pattern, pattern]
-  let claimSql = `SELECT c.id, c.claim_kind, c.title, c.statement, c.scope_type, c.scope_id, c.status, c.updated_at FROM claims c WHERE (c.title LIKE ? ESCAPE '\\' OR c.statement LIKE ? ESCAPE '\\') AND ${scope.sql}`
-  params.push(...scope.params)
-  if (isNonEmpty(args.status)) { claimSql += ' AND c.status = ?'; params.push(args.status) }
-  if (isNonEmpty(args.verticalId)) { claimSql += " AND c.scope_type = 'vertical' AND c.scope_id IN (?, ?)"; params.push(args.verticalId, args.verticalId.replace(/^vertical:/, '')) }
-  if (isNonEmpty(args.productId)) { claimSql += " AND c.scope_type = 'product' AND c.scope_id IN (?, ?)"; params.push(args.productId, args.productId.replace(/^product:/, '')) }
-  claimSql += ' ORDER BY c.updated_at DESC LIMIT ?'; params.push(limit)
-  const claims = await all(env, claimSql, params)
+  // Trigram needs >= 3 characters. Non-printable/non-ASCII queries use LIKE directly so
+  // Unicode case-folding/normalization cannot change LIKE's exact match semantics.
+  const canFts = [...q].length >= FTS_MIN_CHARS && /^[\x20-\x7E]+$/.test(q)
+  const match = ftsPhrase(q)
+  const groups = {}
+  const fallbackReasons = []
+  /**
+   * Run one search group. FTS narrows candidates; the original LIKE predicate is
+   * applied on the joined base rows so the match set stays exact (LIKE is the
+   * declared semantics, FTS is only the index). Fallback to LIKE when:
+   *  - the query is shorter than the trigram minimum (3 chars) or contains non-ASCII /
+   *    control characters (LIKE's exact Unicode case semantics),
+   *  - the per-group count guard detects a stale/partial index: FTS row count differs
+   *    from the base-table count (`fts_count_mismatch`) — covers partial staleness where
+   *    FTS would otherwise silently return fewer rows,
+   *  - FTS throws (tables absent / FTS unsupported / query rejected), or
+   *  - FTS returns no rows (an empty index must not turn a match into no_match).
+   */
+  const runGroup = async (group, { guardSql, ftsSql, ftsParams, likeSql, likeParams }) => {
+    let rows
+    let path = 'like'
+    let fallback = null
+    if (!canFts) {
+      rows = await all(env, likeSql, likeParams)
+      fallback = [...q].length < FTS_MIN_CHARS ? 'short_query' : 'unsupported_query_chars'
+    } else {
+      try {
+        // Cheap count guard: if this FTS table's row count diverges from its base table's
+        // count, the index may be partially stale; use LIKE for this group instead.
+        // (One row: { fts_count, base_count }.)
+        const guardRows = await all(env, guardSql)
+        const guard = guardRows[0] ?? {}
+        const ftsCount = Number(guard.fts_count ?? -1)
+        const baseCount = Number(guard.base_count ?? -2)
+        if (ftsCount !== baseCount) {
+          rows = await all(env, likeSql, likeParams)
+          path = 'like'
+          fallback = 'fts_count_mismatch'
+        } else {
+          rows = await all(env, ftsSql, ftsParams)
+          path = 'fts'
+          if (rows.length === 0) {
+            const likeRows = await all(env, likeSql, likeParams)
+            if (likeRows.length > 0) { rows = likeRows; path = 'like'; fallback = 'fts_empty_fallback' }
+          }
+        }
+      } catch {
+        rows = await all(env, likeSql, likeParams)
+        path = 'like'
+        fallback = 'fts_unavailable'
+      }
+    }
+    groups[group] = path
+    if (fallback && !fallbackReasons.includes(fallback)) fallbackReasons.push(fallback)
+    return rows
+  }
+
+  const claimExtra = []
+  const claimExtraParams = []
+  if (isNonEmpty(args.status)) { claimExtra.push('c.status = ?'); claimExtraParams.push(args.status) }
+  if (isNonEmpty(args.verticalId)) { claimExtra.push("c.scope_type = 'vertical' AND c.scope_id IN (?, ?)"); claimExtraParams.push(args.verticalId, args.verticalId.replace(/^vertical:/, '')) }
+  if (isNonEmpty(args.productId)) { claimExtra.push("c.scope_type = 'product' AND c.scope_id IN (?, ?)"); claimExtraParams.push(args.productId, args.productId.replace(/^product:/, '')) }
+  const claimExtraSql = claimExtra.length > 0 ? ` AND ${claimExtra.join(' AND ')}` : ''
+  const claimLike = "(c.title LIKE ? ESCAPE '\\' OR c.statement LIKE ? ESCAPE '\\')"
+  const claimCols = 'c.id, c.claim_kind, c.title, c.statement, c.scope_type, c.scope_id, c.status, c.updated_at'
+  const claims = await runGroup('claims', {
+    guardSql: 'SELECT (SELECT COUNT(*) FROM bi_fts_claims) AS fts_count, (SELECT COUNT(*) FROM claims) AS base_count',
+    ftsSql: `SELECT ${claimCols} FROM bi_fts_claims JOIN claims c ON c.id = bi_fts_claims.claim_id WHERE bi_fts_claims MATCH ? AND ${claimLike} AND ${scope.sql}${claimExtraSql} ORDER BY bm25(bi_fts_claims), c.updated_at DESC, c.id LIMIT ?`,
+    ftsParams: [match, pattern, pattern, ...scope.params, ...claimExtraParams, limit],
+    likeSql: `SELECT ${claimCols} FROM claims c WHERE ${claimLike} AND ${scope.sql}${claimExtraSql} ORDER BY c.updated_at DESC LIMIT ?`,
+    likeParams: [pattern, pattern, ...scope.params, ...claimExtraParams, limit],
+  })
   const cites = await claimCitations(env, claims.map(c => c.id))
   const claimResults = claims.map(c => ({ ...c, citations: cites.get(c.id) ?? [] }))
 
-  const rules = await all(env, "SELECT id, code, title, statement, status, priority FROM rules WHERE (title LIKE ? ESCAPE '\\' OR statement LIKE ? ESCAPE '\\') ORDER BY priority DESC, code LIMIT ?", [pattern, pattern, limit])
-  const templates = await all(env, "SELECT template_id, name, description, family, maintenance_status, snapshot_digest, sync_status FROM appbuilder_template_links WHERE (name LIKE ? ESCAPE '\\' OR COALESCE(description, '') LIKE ? ESCAPE '\\') ORDER BY name LIMIT ?", [pattern, pattern, limit])
-  const evidence = await all(env, `SELECT id, source_url, quote, locator, quote_sha256, evidence_status, confidence FROM evidence WHERE (quote LIKE ? ESCAPE '\\' OR locator LIKE ? ESCAPE '\\') AND evidence_status <> 'rejected' ORDER BY observed_at DESC LIMIT ?`, [pattern, pattern, limit])
+  const ruleLike = "(r.title LIKE ? ESCAPE '\\' OR r.statement LIKE ? ESCAPE '\\')"
+  const ruleCols = 'r.id, r.code, r.title, r.statement, r.status, r.priority'
+  const rules = await runGroup('rules', {
+    guardSql: 'SELECT (SELECT COUNT(*) FROM bi_fts_rules) AS fts_count, (SELECT COUNT(*) FROM rules) AS base_count',
+    ftsSql: `SELECT ${ruleCols} FROM bi_fts_rules JOIN rules r ON r.id = bi_fts_rules.rule_id WHERE bi_fts_rules MATCH ? AND ${ruleLike} ORDER BY bm25(bi_fts_rules), r.priority DESC, r.code LIMIT ?`,
+    ftsParams: [match, pattern, pattern, limit],
+    likeSql: `SELECT ${ruleCols} FROM rules r WHERE ${ruleLike} ORDER BY r.priority DESC, r.code LIMIT ?`,
+    likeParams: [pattern, pattern, limit],
+  })
+
+  const templateLike = "(t.name LIKE ? ESCAPE '\\' OR COALESCE(t.description, '') LIKE ? ESCAPE '\\')"
+  const templateCols = 't.template_id, t.name, t.description, t.family, t.maintenance_status, t.snapshot_digest, t.sync_status'
+  const templates = await runGroup('templates', {
+    guardSql: 'SELECT (SELECT COUNT(*) FROM bi_fts_templates) AS fts_count, (SELECT COUNT(*) FROM appbuilder_template_links) AS base_count',
+    ftsSql: `SELECT ${templateCols} FROM bi_fts_templates JOIN appbuilder_template_links t ON t.template_id = bi_fts_templates.template_id WHERE bi_fts_templates MATCH ? AND ${templateLike} ORDER BY bm25(bi_fts_templates), t.name LIMIT ?`,
+    ftsParams: [match, pattern, pattern, limit],
+    likeSql: `SELECT ${templateCols} FROM appbuilder_template_links t WHERE ${templateLike} ORDER BY t.name LIMIT ?`,
+    likeParams: [pattern, pattern, limit],
+  })
+
+  const evidenceLike = "(e.quote LIKE ? ESCAPE '\\' OR e.locator LIKE ? ESCAPE '\\') AND e.evidence_status <> 'rejected'"
+  const evidenceCols = 'e.id, e.source_url, e.quote, e.locator, e.quote_sha256, e.evidence_status, e.confidence'
+  const evidence = await runGroup('evidence', {
+    guardSql: 'SELECT (SELECT COUNT(*) FROM bi_fts_evidence) AS fts_count, (SELECT COUNT(*) FROM evidence) AS base_count',
+    ftsSql: `SELECT ${evidenceCols} FROM bi_fts_evidence JOIN evidence e ON e.id = bi_fts_evidence.evidence_id WHERE bi_fts_evidence MATCH ? AND ${evidenceLike} ORDER BY bm25(bi_fts_evidence), e.observed_at DESC, e.id LIMIT ?`,
+    ftsParams: [match, pattern, pattern, limit],
+    likeSql: `SELECT ${evidenceCols} FROM evidence e WHERE ${evidenceLike} ORDER BY e.observed_at DESC LIMIT ?`,
+    likeParams: [pattern, pattern, limit],
+  })
+
   const citations = [
     ...claimResults.flatMap(c => c.citations.map(x => ({ ...x, claimId: c.id }))),
     ...evidence.map(e => ({ evidenceId: e.id, sourceUrl: e.source_url, quote: e.quote, quoteSha256: e.quote_sha256, locator: e.locator, evidenceStatus: e.evidence_status })),
   ]
   const unknowns = []
   if (claimResults.length === 0 && rules.length === 0 && templates.length === 0 && evidence.length === 0) unknowns.push({ code: 'no_match', reason: `no scoped BI rows match ${JSON.stringify(q)}` })
-  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { query: { q, verticalId: args.verticalId ?? null, productId: args.productId ?? null, status: args.status ?? null, limit }, results: { claims: claimResults, rules, templates, evidence }, citations, unknowns, status: unknowns.length ? 'unknown' : 'ok' }) }
+  const mode = FTS_GROUPS.every(g => groups[g] === 'fts') ? 'fts' : (FTS_GROUPS.every(g => groups[g] === 'like') ? 'like' : 'mixed')
+  return { ok: true, status: 200, ...envelope(scopeSummary(auth), { query: { q, verticalId: args.verticalId ?? null, productId: args.productId ?? null, status: args.status ?? null, limit }, retrieval: { mode, groups, fallbackReasons }, results: { claims: claimResults, rules, templates, evidence }, citations, unknowns, status: unknowns.length ? 'unknown' : 'ok' }) }
 }
 
 async function biGetClaim(env, auth, args) {
