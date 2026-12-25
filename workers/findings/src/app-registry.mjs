@@ -52,6 +52,16 @@
  * the future surface / `aios-api` Access layer owns that enforcement. Reads are
  * gated at the existing service/agent bearer boundary only.
  *
+ * Hardening (task-28; review findings RA-1..RA-7, migration 0050 unchanged):
+ *   - URL targets reject dot segments, `//` and encoded dot/slash/backslash forms
+ *     (path-scoped for absolute https URLs, whole-target for root-relative paths);
+ *   - icon is a safe key/emoji glyph run or an https URL / hardened root-relative
+ *     path (scheme-like `javascript:`/`data:` values refused); name and description
+ *     are control-free; projectId accepts existing `proj-*` and legacy `P-<n>`
+ *     project rows; `x-actor` is bounded; REST write bodies are capped at 128 KiB
+ *     before JSON parse; settings keys use an expanded name-based guard (not a DLP
+ *     scanner; secrets must never be stored regardless of key name).
+ *
  * Routes (JSON, camelCase in/out; UTC ISO timestamps):
  *   GET   /api/apps?status=&visibility=&runtime=&projectId=&q=&limit=&offset=   list
  *   GET   /api/apps/:idOrSlug                                                  one app
@@ -79,6 +89,8 @@ export const APP_REGISTRY_DEFAULT_LIMIT = 50
 
 const MAX_SETTINGS_BYTES = 64 * 1024
 const MAX_SETTINGS_DEPTH = 10
+// Raw REST write-body cap enforced before JSON parse (settings <=64 KiB is semantic, after parse).
+const MAX_BODY_BYTES = 128 * 1024
 const MAX_EVIDENCE_REFS = 32
 const MAX_EVIDENCE_REF_LENGTH = 512
 const MAX_NAME = 200
@@ -91,7 +103,18 @@ const MAX_OFFSET = 1_000_000
 const ID_RE = /^app_[A-Za-z0-9-]{8,64}$/
 // 2-64 chars, lowercase letters/digits/hyphens, starting and ending alphanumeric.
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$/
-const PROJECT_RE = /^proj-[a-z0-9][a-z0-9-]{0,62}$/
+// projectId references an existing row in `project`: PM `proj-<slug>` or legacy `P-<n>`
+// (live race-team-findings D1 has 1 proj-* and 25 P-* rows, some archived). Existence is
+// checked against `project` in the same D1; the registry never creates projects.
+const PROJECT_PROJ_RE = /^proj-[a-z0-9][a-z0-9-]{0,62}$/
+const PROJECT_LEGACY_RE = /^P-[0-9]{1,9}$/
+const isProjectId = (value) => typeof value === 'string' && (PROJECT_PROJ_RE.test(value) || PROJECT_LEGACY_RE.test(value))
+// Icon key (safe ASCII token) / emoji-symbol glyph run; URLs and root-relative paths are
+// validated by isValidAppUrl. Scheme-like values (`javascript:`, `data:`, `mailto:`) are refused.
+const ICON_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
+const ICON_GLYPH_RE = /^(?:\p{Extended_Pictographic}|\p{Emoji_Component}|\p{So}|[\u200d\ufe0f]){1,8}$/u
+// x-actor (REST writes): bounded printable label, e.g. owner / session id / rt/owner.
+const ACTOR_RE = /^[A-Za-z0-9][A-Za-z0-9@._:/-]{0,63}$/
 const TEMPLATE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,79}$/
 const TEMPLATE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$/
 const RUNBOOK_REF_RE = /^(rb\/[a-z0-9][a-z0-9-]{0,63})(?:@([A-Za-z0-9][A-Za-z0-9._-]{0,63}))?$/
@@ -114,12 +137,22 @@ const UPDATE_KEYS = new Set(['id', 'slug', 'expectedRevision', ...PATCH_KEYS])
 const LIST_KEYS = new Set(['status', 'visibility', 'runtime', 'projectId', 'q', 'limit', 'offset'])
 const NULLABLE_PATCH_KEYS = new Set(['icon', 'projectId', 'templateId', 'templateVersion', 'url', 'runbookRef', 'payloadRef'])
 
-// Credential-looking settings keys are refused (guard by key name, not a DLP scan):
-// exact/suffix match after lowercasing and stripping _/-. `maxTokens`/`tokenBudget`
-// are allowed; `token`, `apiKey`, `accessToken`, `clientSecret`, `dbPassword`,
-// `secretKey` etc. are not. Secrets must never be stored in the registry.
-const SECRET_KEY_EXACT = new Set(['authorization', 'bearer', 'cookie', 'cookies', 'credential', 'credentials', 'passwd', 'password', 'secret', 'secrets', 'token'])
-const SECRET_KEY_SUFFIXES = ['token', 'secret', 'secrets', 'secretkey', 'password', 'passwd', 'apikey', 'apikeys', 'privatekey', 'accesskey', 'credential', 'credentials', 'authorization', 'bearer', 'cookie']
+// Credential-looking settings keys are refused by a **name-based heuristic** (not a
+// DLP/secret scan; secrets must never be stored in the registry regardless of key name).
+// After lowercasing and stripping `_`/`-`, a key is rejected when it is an exact
+// credential name, ends with a credential suffix (`...Token`, `...Secret`, `...ApiKey`,
+// `...Password`, `...PrivateKey`, `...KeyPem`, ...), or contains a credential stem +
+// a sensitive qualifier (`tokenValue`, `privateKeyPem`, `authorizationHeader`,
+// `passwordFile`, `secretValue`, `clientSecretValue`, `apiKeyValue`, `credentialRef`,
+// `authHeader`, `sessionCookieValue`, `bearerValue`, ...). Numeric bounds such as
+// `maxTokens`/`minToken`/`tokenBudget`/`tokenCount` and config names such as `apiKeyId`,
+// `passwordHint`, `authMode`, `oauthClientId` are intentionally allowed.
+const SECRET_KEY_EXACT = new Set(['authorization', 'bearer', 'cookie', 'cookies', 'credential', 'credentials', 'passwd', 'password', 'pem', 'secret', 'secrets', 'token'])
+const SECRET_KEY_SUFFIXES = ['token', 'secret', 'secrets', 'secretkey', 'password', 'passwd', 'passphrase', 'passcode', 'apikey', 'apikeys', 'privatekey', 'accesskey', 'signingkey', 'encryptionkey', 'keypem', 'credential', 'credentials', 'authorization', 'bearer', 'cookie']
+const SECRET_STEMS = ['authorization', 'bearer', 'credential', 'cookie', 'secret', 'password', 'passwd', 'passphrase', 'passcode', 'privatekey', 'apikey', 'accesskey', 'signingkey', 'encryptionkey', 'token', 'auth']
+const SECRET_QUALIFIERS = ['value', 'val', 'pem', 'header', 'file', 'path', 'ref', 'string', 'raw', 'blob', 'content', 'secret', 'password', 'token', 'key', 'cookie', 'bearer', 'authorization', 'credential', 'hash', 'digest', 'jwt']
+// Token-count bounds (maxToken/maxTokens/minToken/maxOutputTokens/maxTokenBudget, ...) are not credentials.
+const TOKEN_BOUND_RE = /^(?:max|min)(?:input|output|prompt|completion)?tokens?(?:count|limit|budget)?$/
 const FORBIDDEN_SETTINGS_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const isObj = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -161,13 +194,93 @@ function isControlFree(value) {
 }
 
 // ---------------------------------------------------------------------------
-// URL / icon validation
+// URL / icon validation (hardened: RA-1 / RA-3)
 // ---------------------------------------------------------------------------
 
+const CONTROL_OR_BACKSLASH_RE = /[\u0000-\u001f\u007f\\]/
+const ENCODED_PATH_ESCAPE_RE = /%(?:2e|2f|5c)/i
+const ENCODED_DOTDOT_RE = /%2e%2e/i
+const ENCODED_BACKSLASH_RE = /%5c/i
+const MAX_DECODE_PASSES = 3
+
 /**
- * Valid app URL: absolute https:// URL (no credentials, no whitespace, no
- * backslashes, no control chars) or — only when allowPath — a root-relative
- * `/path` (single leading slash, no `//`, no `..`/`.` segments, no backslash).
+ * Decode percent-escapes repeatedly (up to MAX_DECODE_PASSES) for inspection only.
+ * Returns every intermediate decoded form + the final form, or null when the value
+ * has malformed percent-encoding or is nested deeper than the pass limit.
+ */
+function decodeStages(value) {
+  const stages = []
+  let current = value
+  for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
+    let next
+    try {
+      next = decodeURIComponent(current)
+    } catch {
+      return null
+    }
+    if (next === current) return { stages, final: current }
+    stages.push(next)
+    current = next
+  }
+  // Still changing after MAX_DECODE_PASSES: refuse rather than guess.
+  let again
+  try { again = decodeURIComponent(current) } catch { return null }
+  return again === current ? { stages, final: current } : null
+}
+
+/**
+ * Strict check for a raw path (absolute-URL path or root-relative target). `raw` is
+ * the un-normalized string so `new URL` dot-segment normalization cannot hide `..`.
+ * Rejects: `//` (leading, embedded or trailing), `.`/`..` segments (raw or decoded),
+ * percent-encoded dot/slash/backslash (`%2e`, `%2f`, `%5c`, incl. multi-encoded
+ * intermediates), control characters and backslashes. Benign escapes (e.g. `%20`,
+ * UTF-8) remain allowed.
+ */
+function isSafePath(raw, { allowEmpty = true } = {}) {
+  if (typeof raw !== 'string') return false
+  if (raw === '') return allowEmpty
+  if (!raw.startsWith('/')) return false
+  const forms = [raw]
+  const decoded = decodeStages(raw)
+  if (decoded === null) return false
+  forms.push(...decoded.stages, decoded.final)
+  for (const form of forms) {
+    if (ENCODED_PATH_ESCAPE_RE.test(form)) return false
+    if (CONTROL_OR_BACKSLASH_RE.test(form)) return false
+    if (form.startsWith('//') || form.includes('//')) return false
+    if (form.split('/').some((segment) => segment === '.' || segment === '..')) return false
+  }
+  return true
+}
+
+/** Raw (un-normalized) path of an absolute URL string, `''` when absent, or null for no authority. */
+function rawPathOfAbsoluteUrl(raw) {
+  const schemeIndex = raw.indexOf('://')
+  if (schemeIndex < 0) return null
+  let authorityEnd = raw.length
+  for (let index = schemeIndex + 3; index < raw.length; index += 1) {
+    const char = raw[index]
+    if (char === '/' || char === '?' || char === '#') { authorityEnd = index; break }
+  }
+  const rest = raw.slice(authorityEnd)
+  const queryIndex = rest.search(/[?#]/)
+  return queryIndex === -1 ? rest : rest.slice(0, queryIndex)
+}
+
+/**
+ * Valid app URL.
+ *
+ * Absolute `https://` URL: no credentials, whitespace, control characters or
+ * backslashes; the raw path (before URL normalization) must pass isSafePath, so
+ * `/a/../b`, `/..`, `/%2e%2e/x`, `/a/%2f/b`, `/a//b` and multi-encoded dot/slash
+ * forms are refused. Encoded dot-dot (`%2e%2e`) and `%5c` are refused anywhere;
+ * malformed percent-encoding and encoded control characters/backslashes are
+ * refused; other query escapes (e.g. `?next=https%3A%2F%2Fexample.test%2Fhome`)
+ * are allowed because traversal rules are path-scoped.
+ *
+ * Root-relative `/path` (only when allowPath): a single leading slash, no `//`,
+ * no `.`/`..` segments, no encoded dot/slash/backslash anywhere in the target
+ * (path, query or fragment), no control/backslash and no malformed encoding.
  */
 export function isValidAppUrl(value, { allowPath = true } = {}) {
   if (typeof value !== 'string') return false
@@ -177,7 +290,15 @@ export function isValidAppUrl(value, { allowPath = true } = {}) {
   if (value.startsWith('/')) {
     if (!allowPath) return false
     if (value.startsWith('//')) return false
-    if (value.split('/').some((segment) => segment === '..' || segment === '.')) return false
+    const pathPart = value.split(/[?#]/, 1)[0]
+    if (!isSafePath(pathPart, { allowEmpty: false })) return false
+    if (ENCODED_PATH_ESCAPE_RE.test(value)) return false
+    const whole = decodeStages(value)
+    if (whole === null) return false
+    for (const form of [value, ...whole.stages, whole.final]) {
+      if (ENCODED_PATH_ESCAPE_RE.test(form)) return false
+      if (CONTROL_OR_BACKSLASH_RE.test(form)) return false
+    }
     try {
       const parsed = new URL(value, 'https://aios.invalid')
       return parsed.origin === 'https://aios.invalid' && parsed.pathname.startsWith('/')
@@ -194,18 +315,35 @@ export function isValidAppUrl(value, { allowPath = true } = {}) {
   if (parsed.protocol !== 'https:') return false
   if (parsed.username || parsed.password) return false
   if (!parsed.hostname) return false
+  const rawPath = rawPathOfAbsoluteUrl(value)
+  if (rawPath === null || !isSafePath(rawPath)) return false
+  const whole = decodeStages(value)
+  if (whole === null) return false
+  for (const form of [value, ...whole.stages, whole.final]) {
+    if (ENCODED_DOTDOT_RE.test(form)) return false
+    if (ENCODED_BACKSLASH_RE.test(form)) return false
+    // Encoded control characters / backslashes (e.g. %00, %0a, %5c) are refused anywhere.
+    if (CONTROL_OR_BACKSLASH_RE.test(form)) return false
+  }
   return true
 }
 
+/**
+ * Icon (RA-3): a safe key (`[A-Za-z0-9][A-Za-z0-9._+-]{0,63}`), a short emoji/symbol
+ * glyph run (1-8 code points), an `https://` URL, or a hardened root-relative
+ * `/path`. Scheme-like strings (`javascript:`, `data:`, `mailto:`, `lucide:rocket`,
+ * ...), protocol-relative `//...`, whitespace and control characters are refused.
+ * The registry stores an icon key as literal text and never treats it as a URL.
+ */
 function isValidIcon(value) {
   if (typeof value !== 'string') return false
-  const icon = value.trim()
-  if (icon.length === 0 || icon.length > MAX_ICON) return false
-  if (icon !== value) return false
-  if (/[\s\u0000-\u001f\u007f]/.test(icon)) return false
-  if (icon.includes('://')) return icon.startsWith('https://') && isValidAppUrl(icon, { allowPath: false })
-  if (icon.startsWith('/')) return isValidAppUrl(icon, { allowPath: true })
-  return icon.length <= 64
+  if (value !== value.trim()) return false
+  if (value.length === 0 || value.length > MAX_ICON) return false
+  if (/[\s\u0000-\u001f\u007f\\]/.test(value)) return false
+  if (value.includes('://')) return value.startsWith('https://') && isValidAppUrl(value, { allowPath: false })
+  if (value.startsWith('/')) return isValidAppUrl(value, { allowPath: true })
+  if (value.includes(':')) return false
+  return ICON_KEY_RE.test(value) || ICON_GLYPH_RE.test(value)
 }
 
 // ---------------------------------------------------------------------------
@@ -214,8 +352,20 @@ function isValidIcon(value) {
 
 function settingsKeyLooksSecret(key) {
   const normalized = key.toLowerCase().replace(/[_-]/g, '')
+  // Token-count bounds and similar numeric settings are not credentials.
+  if (TOKEN_BOUND_RE.test(normalized)) return false
   if (SECRET_KEY_EXACT.has(normalized)) return true
-  return SECRET_KEY_SUFFIXES.some((suffix) => normalized.endsWith(suffix))
+  if (SECRET_KEY_SUFFIXES.some((suffix) => normalized.endsWith(suffix))) return true
+  // A credential stem (token/secret/password/apiKey/privateKey/credential/cookie/auth/...)
+  // combined with a sensitive qualifier (value/pem/header/file/path/ref/hash/...) is
+  // treated as credential-looking wherever the qualifier appears.
+  for (const stem of SECRET_STEMS) {
+    const index = normalized.indexOf(stem)
+    if (index === -1) continue
+    const rest = normalized.slice(0, index) + normalized.slice(index + stem.length)
+    if (SECRET_QUALIFIERS.some((qualifier) => rest.includes(qualifier))) return true
+  }
+  return false
 }
 
 function walkSettings(value, path, depth, errors) {
@@ -296,22 +446,22 @@ export function validateAppRecord(record, { creating = false } = {}) {
   else if (typeof record.slug !== 'string' || !SLUG_RE.test(record.slug)) {
     errors.push('slug must be 2-64 lowercase characters: letters, digits or hyphens, starting and ending with a letter or digit')
   }
-  // name
+  // name (printable single line: control characters are refused)
   if (isAbsent(record.name)) errors.push('name is required')
-  else if (typeof record.name !== 'string' || record.name.length < 1 || record.name.length > MAX_NAME) {
-    errors.push(`name must be a non-empty string of at most ${MAX_NAME} characters`)
+  else if (typeof record.name !== 'string' || record.name.length < 1 || record.name.length > MAX_NAME || !isControlFree(record.name)) {
+    errors.push(`name must be a non-empty printable string of at most ${MAX_NAME} characters (no control characters)`)
   }
-  // description
-  if (typeof record.description !== 'string' || record.description.length > MAX_DESCRIPTION) {
-    errors.push(`description must be a string of at most ${MAX_DESCRIPTION} characters`)
+  // description (printable single line: control characters are refused)
+  if (typeof record.description !== 'string' || record.description.length > MAX_DESCRIPTION || !isControlFree(record.description)) {
+    errors.push(`description must be a printable string of at most ${MAX_DESCRIPTION} characters (no control characters)`)
   }
-  // icon
+  // icon (safe key/emoji glyph run, https URL or hardened root-relative path; scheme-like values refused)
   if (!isAbsent(record.icon) && !isValidIcon(record.icon)) {
-    errors.push('icon must be a short icon key/emoji (max 64 chars), an https:// URL, or a root-relative /path (max 512 chars, no whitespace)')
+    errors.push('icon must be a safe icon key (letters/digits/._+-, max 64), an emoji/symbol glyph run, an https:// URL, or a hardened root-relative /path; scheme-like values (javascript:, data:, mailto:, ...), //..., whitespace and control characters are refused')
   }
-  // projectId
-  if (!isAbsent(record.projectId) && (typeof record.projectId !== 'string' || !PROJECT_RE.test(record.projectId))) {
-    errors.push('projectId must look like proj-<slug>; the registry links an existing project and does not create projects')
+  // projectId (existing project row: PM proj-<slug> or legacy P-<n>; existence is checked in D1)
+  if (!isAbsent(record.projectId) && !isProjectId(record.projectId)) {
+    errors.push('projectId must be an existing project id: proj-<slug> (PM) or P-<n> (legacy); the registry links an existing project and does not create projects')
   }
   // owner
   if (typeof record.owner !== 'string' || record.owner.length < 1 || record.owner.length > MAX_OWNER || !isControlFree(record.owner)) {
@@ -340,7 +490,7 @@ export function validateAppRecord(record, { creating = false } = {}) {
   const hasUrl = !isAbsent(record.url)
   const urlFormatOk = hasUrl && isValidAppUrl(record.url, { allowPath: true })
   if (hasUrl && !urlFormatOk) {
-    errors.push('url must be an https:// URL or a root-relative /path (no credentials, whitespace or backslashes)')
+    errors.push('url must be an https:// URL without dot segments, "//" or encoded dot/slash/backslash forms, or a strict root-relative /path (single leading "/", no "//", no "."/".." segments or encoded dot/slash/backslash forms)')
   }
   if (record.runtime === 'external') {
     if (!hasUrl) errors.push('url is required for runtime external (absolute https:// URL)')
@@ -518,8 +668,8 @@ async function performList(db, rawArgs) {
     else query[key] = value
   }
   if (!absent(rawArgs.projectId)) {
-    if (typeof rawArgs.projectId !== 'string' || !PROJECT_RE.test(rawArgs.projectId.trim())) {
-      errors.push('projectId must look like proj-<slug>')
+    if (typeof rawArgs.projectId !== 'string' || !isProjectId(rawArgs.projectId.trim())) {
+      errors.push('projectId must be an existing project id format: proj-<slug> (PM) or P-<n> (legacy)')
     } else query.projectId = rawArgs.projectId.trim()
   }
   if (!absent(rawArgs.q)) {
@@ -717,7 +867,7 @@ export const APP_REGISTRY_TOOLS = [
   {
     name: 'app_registry_list',
     description:
-      'List AI OS app registrations in the findings D1 (`app_registry`, migration 0050 — owner decision O2: app registry first, with a runtime field). Read-only, bearer/OAuth mcp:read gate. Optional filters: status (draft|active|paused|archived), visibility (private|project|authenticated|public), runtime (surface-worker|cloudflare-gadget|external|gated-node), projectId, q (literal substring over slug/name/description; LIKE wildcards escaped), limit (default 50, max 200), offset. Returns { ok, apps, count, limit, offset } ordered updatedAt desc. Each app carries the runtime discriminator, url, canvas, status, visibility, lifecycleState, templateId/templateVersion (a reference to the existing appbuilder catalog), opaque settings, and runbookRef/payloadRef/evidenceRefs (references to existing records; no node contract or lap store is stored here).',
+      'List AI OS app registrations in the findings D1 (`app_registry`, migration 0050 — owner decision O2: app registry first, with a runtime field). Read-only, bearer/OAuth mcp:read gate. Optional filters: status (draft|active|paused|archived), visibility (private|project|authenticated|public), runtime (surface-worker|cloudflare-gadget|external|gated-node), projectId (proj-<slug> or legacy P-<n>), q (literal substring over slug/name/description; LIKE wildcards escaped), limit (default 50, max 200), offset. Returns { ok, apps, count, limit, offset } ordered updatedAt desc. Each app carries the runtime discriminator, url, canvas, status, visibility, lifecycleState, templateId/templateVersion (a reference to the existing appbuilder catalog), opaque settings, and runbookRef/payloadRef/evidenceRefs (references to existing records; no node contract or lap store is stored here).',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -725,7 +875,7 @@ export const APP_REGISTRY_TOOLS = [
         status: { type: 'string', enum: [...APP_STATUSES], description: 'Filter by registry status.' },
         visibility: { type: 'string', enum: [...APP_VISIBILITIES], description: 'Filter by intended visibility (stored for the future surface Access layer; not enforced by this Worker).' },
         runtime: { type: 'string', enum: [...APP_RUNTIMES], description: 'Filter by runtime discriminator.' },
-        projectId: { type: 'string', pattern: '^proj-[a-z0-9][a-z0-9-]{0,62}$', description: 'Filter by existing project id (e.g. proj-race-team).' },
+        projectId: { type: 'string', pattern: '^(?:proj-[a-z0-9][a-z0-9-]{0,62}|P-[0-9]{1,9})$', description: 'Filter by existing project id: proj-<slug> (e.g. proj-race-team) or legacy P-<n> (e.g. P-1).' },
         q: { type: 'string', maxLength: 200, description: 'Literal substring over slug, name or description (case-insensitive; % and _ are literal).' },
         limit: { type: 'integer', minimum: 1, maximum: APP_REGISTRY_MAX_LIMIT, description: 'Page size (default 50, max 200).' },
         offset: { type: 'integer', minimum: 0, description: 'Row offset (default 0).' },
@@ -748,23 +898,23 @@ export const APP_REGISTRY_TOOLS = [
   {
     name: 'app_registry_register',
     description:
-      'Host-only: create an AI OS app registration (`app_registry`, migration 0050) with the runtime discriminator (surface-worker | cloudflare-gadget | external | gated-node). Requires the legacy FINDINGS_TOKEN MCP path plus a valid x-host-token (OAuth tokens are refused with host_only before validation/D1; OAuth mcp:read cannot list or call it). Validates fail-closed: slug/name; url rules per runtime (external = absolute https only; surface-worker = https URL or root-relative /path; gadget/gated-node optional); templateId+templateVersion must be supplied together and templateId must exist in the existing appbuilder_templates catalog (no template is created/duplicated); projectId must exist in project; runbookRef/payloadRef must exist (gated-node requires an ACTIVE runbook and a non-superseded payload; the registry stores no node_contract_json and no laps); settings must be a bounded JSON object (max 64 KiB, depth 10) without credential-looking keys; evidenceRefs are reference strings only. status defaults to draft (draft|active allowed on register); canvas defaults true; visibility defaults private; lifecycleState defaults draft. Returns { ok, app } at revision 1. Conflict: duplicate slug → 409 slug_conflict.',
+      'Host-only: create an AI OS app registration (`app_registry`, migration 0050) with the runtime discriminator (surface-worker | cloudflare-gadget | external | gated-node). Requires the legacy FINDINGS_TOKEN MCP path plus a valid x-host-token (OAuth tokens are refused with host_only before validation/D1; OAuth mcp:read cannot list or call it). Validates fail-closed: slug; name/description printable (no control characters); url rules per runtime (external = absolute https only; surface-worker = https URL or strict root-relative /path; gadget/gated-node optional) — dot segments, "//" in the path, percent-encoded dot/slash/backslash forms (%2e/%2f/%5c, incl. multi-encoded) and malformed percent-encoding are refused (path-scoped for absolute https; whole-target for root-relative paths); icon must be a safe key, emoji/symbol glyph run, https URL or hardened root-relative path (javascript:/data:/mailto: etc. refused); templateId+templateVersion must be supplied together and templateId must exist in the existing appbuilder_templates catalog (no template is created/duplicated); projectId must be an existing project row — PM proj-<slug> or legacy P-<n> (archived rows allowed); runbookRef/payloadRef must exist (gated-node requires an ACTIVE runbook and a non-superseded payload; the registry stores no node_contract_json and no laps); settings must be a bounded JSON object (max 64 KiB, depth 10) without credential-looking keys (expanded name-based guard: exact, suffix, and credential-stem+qualifier patterns; maxTokens/minToken/tokenBudget/tokenCount allowed; NOT a DLP scan); evidenceRefs are reference strings only. status defaults to draft (draft|active allowed on register); canvas defaults true; visibility defaults private; lifecycleState defaults draft. Returns { ok, app } at revision 1. Conflict: duplicate slug → 409 slug_conflict. (REST writes additionally require a bounded x-actor and a <=128 KiB raw body.)',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['slug', 'name', 'runtime'],
       properties: {
         slug: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$', description: 'Stable URL key: 2-64 lowercase letters/digits/hyphens; immutable after registration.' },
-        name: { type: 'string', minLength: 1, maxLength: MAX_NAME, description: 'Display name.' },
-        description: { type: 'string', maxLength: MAX_DESCRIPTION, description: 'Short description (default empty).' },
-        icon: { type: 'string', maxLength: MAX_ICON, description: 'Icon key/emoji (<=64 chars), https:// URL, or root-relative /path.' },
-        projectId: { type: 'string', pattern: '^proj-[a-z0-9][a-z0-9-]{0,62}$', description: 'Existing project id the app belongs to; the registry does not create projects.' },
-        owner: { type: 'string', maxLength: MAX_OWNER, description: 'Owner label (default "owner").' },
+        name: { type: 'string', minLength: 1, maxLength: MAX_NAME, description: 'Display name; printable only (no control characters).' },
+        description: { type: 'string', maxLength: MAX_DESCRIPTION, description: 'Short printable description (default empty; no control characters).' },
+        icon: { type: 'string', maxLength: MAX_ICON, description: 'Safe icon key ([A-Za-z0-9][A-Za-z0-9._+-]{0,63}), short emoji/symbol glyph run, https:// URL, or hardened root-relative /path; javascript:/data:/mailto: etc. refused.' },
+        projectId: { type: 'string', pattern: '^(?:proj-[a-z0-9][a-z0-9-]{0,62}|P-[0-9]{1,9})$', description: 'Existing project id (proj-<slug> PM or legacy P-<n>, e.g. P-1) the app belongs to; existence is checked in project; the registry does not create projects.' },
+        owner: { type: 'string', maxLength: MAX_OWNER, description: 'Owner label (default "owner"; printable, max 128).' },
         templateId: { type: 'string', maxLength: 80, description: 'Existing appbuilder_templates id (the existing 41-template catalog); must be sent with templateVersion.' },
         templateVersion: { type: 'string', maxLength: 128, description: 'Version/snapshot pin for the template (e.g. package version or catalog source_commit); sent with templateId.' },
-        settings: { type: 'object', description: 'Opaque evolving app settings object (settings_json); bounded <=64 KiB, no credential-looking keys. Not a frozen field schema.' },
+        settings: { type: 'object', description: 'Opaque evolving app settings object (settings_json); bounded <=64 KiB, depth <=10; name-based credential-key guard (tokenValue/privateKeyPem/apiKeyValue/... rejected; maxTokens/minToken/tokenBudget/tokenCount allowed; not a DLP scan). Not a frozen field schema.' },
         runtime: { type: 'string', enum: [...APP_RUNTIMES], description: 'Runtime discriminator: surface-worker | cloudflare-gadget | external | gated-node. Cloudflare OS gadget runtime integrates later; no new sandbox is created here.' },
-        url: { type: 'string', maxLength: MAX_URL, description: 'Target URL: required for external (absolute https only) and surface-worker (https or /path); optional for cloudflare-gadget and gated-node.' },
+        url: { type: 'string', maxLength: MAX_URL, description: 'Target URL: required for external (absolute https only) and surface-worker (https or strict /path); optional for cloudflare-gadget and gated-node. Dot segments, "//" in the path and encoded dot/slash/backslash forms are refused.' },
         canvas: { type: 'boolean', description: 'Whether the Apps canvas may show the app (default true).' },
         status: { type: 'string', enum: ['draft', 'active'], description: 'Registry status on register: draft (default) or active.' },
         visibility: { type: 'string', enum: [...APP_VISIBILITIES], description: 'Intended visibility (default private); stored for the future surface Access layer.' },
@@ -778,7 +928,7 @@ export const APP_REGISTRY_TOOLS = [
   {
     name: 'app_registry_update',
     description:
-      'Host-only: update an AI OS app registration by id or slug with optimistic CAS (`expectedRevision` required). Requires the legacy FINDINGS_TOKEN MCP path plus a valid x-host-token (OAuth tokens are refused with host_only before validation/D1; OAuth mcp:read cannot list or call it). Patch any of name, description, icon, projectId, owner, templateId+templateVersion (always together; both null to clear), settings (whole-object replace; {} clears), runtime, url, canvas, status, visibility, lifecycleState, runbookRef, payloadRef, evidenceRefs. Slug is immutable after registration (slug may be used as the selector only). The merged record is re-validated fail-closed (including runtime URL/runbook rules and reference existence checks). Stale expectedRevision → 409 cas_conflict with currentRevision; no write. Unknown app → 404 not_found. Returns { ok, app } with revision incremented by 1.',
+      'Host-only: update an AI OS app registration by id or slug with optimistic CAS (`expectedRevision` required). Requires the legacy FINDINGS_TOKEN MCP path plus a valid x-host-token (OAuth tokens are refused with host_only before validation/D1; OAuth mcp:read cannot list or call it). Patch any of name, description, icon, projectId, owner, templateId+templateVersion (always together; both null to clear), settings (whole-object replace; {} clears), runtime, url, canvas, status, visibility, lifecycleState, runbookRef, payloadRef, evidenceRefs. Slug is immutable after registration (slug may be used as the selector only). The merged record is re-validated fail-closed with the same hardened rules (URL/icon/projectId/settings/runtime/runbook rules and reference existence checks). Stale expectedRevision → 409 cas_conflict with currentRevision; no write. Unknown app → 404 not_found. Returns { ok, app } with revision incremented by 1. (REST writes additionally require a bounded x-actor and a <=128 KiB raw body.)',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -787,16 +937,16 @@ export const APP_REGISTRY_TOOLS = [
         id: { type: 'string', pattern: '^app_[A-Za-z0-9-]{8,64}$', description: 'App id selector (provide id or slug, not both).' },
         slug: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$', description: 'App slug selector (immutable; provide id or slug, not both).' },
         expectedRevision: { type: 'integer', minimum: 1, description: 'Current revision for optimistic CAS; required.' },
-        name: { type: 'string', minLength: 1, maxLength: MAX_NAME },
-        description: { type: 'string', maxLength: MAX_DESCRIPTION },
-        icon: { type: ['string', 'null'], description: 'Icon key/emoji/https URL//path, or null to clear.' },
-        projectId: { type: ['string', 'null'], description: 'Existing project id, or null to clear.' },
-        owner: { type: 'string', maxLength: MAX_OWNER },
+        name: { type: 'string', minLength: 1, maxLength: MAX_NAME, description: 'Display name; printable only (no control characters).' },
+        description: { type: 'string', maxLength: MAX_DESCRIPTION, description: 'Short printable description (no control characters).' },
+        icon: { type: ['string', 'null'], description: 'Safe icon key, emoji/symbol glyph run, https:// URL or hardened root-relative /path; or null to clear.' },
+        projectId: { type: ['string', 'null'], description: 'Existing project id (proj-<slug> or legacy P-<n>), or null to clear; existence checked in project.' },
+        owner: { type: 'string', maxLength: MAX_OWNER, description: 'Owner label (printable, max 128).' },
         templateId: { type: ['string', 'null'], description: 'Existing appbuilder_templates id; send together with templateVersion, or both null to clear.' },
         templateVersion: { type: ['string', 'null'], description: 'Template version pin; send together with templateId.' },
-        settings: { type: 'object', description: 'Replacement opaque settings object (whole-object replace; send {} to clear); bounded <=64 KiB, no credential-looking keys.' },
+        settings: { type: 'object', description: 'Replacement opaque settings object (whole-object replace; send {} to clear); bounded <=64 KiB, depth <=10; name-based credential-key guard (not a DLP scan; maxTokens/minToken/tokenBudget/tokenCount allowed).' },
         runtime: { type: 'string', enum: [...APP_RUNTIMES] },
-        url: { type: ['string', 'null'], description: 'Target URL, or null to clear (runtime rules still apply to the merged record).' },
+        url: { type: ['string', 'null'], description: 'Target URL, or null to clear (runtime rules and URL hardening still apply to the merged record).' },
         canvas: { type: 'boolean' },
         status: { type: 'string', enum: [...APP_STATUSES] },
         visibility: { type: 'string', enum: [...APP_VISIBILITIES] },
@@ -860,6 +1010,25 @@ function listArgsFromQuery(url) {
   return { errors: [], args }
 }
 
+function decodePathSegment(raw) {
+  try {
+    return { ok: true, value: decodeURIComponent(raw) }
+  } catch {
+    return { ok: false, error: 'malformed percent-encoding in app id/slug' }
+  }
+}
+
+/** Bounded x-actor label for REST writes (RA-6); default 'host' when absent. */
+function actorFromRequest(request) {
+  const raw = request.headers.get('x-actor')
+  if (raw === null) return { ok: true, actor: 'host' }
+  const actor = raw.trim()
+  if (!ACTOR_RE.test(actor)) {
+    return { ok: false, error: 'x-actor must be 1-64 characters: letters, digits or @ . _ : / - (starting with a letter or digit)' }
+  }
+  return { ok: true, actor }
+}
+
 export function createAppRegistryApi() {
   return async function handle(request, env) {
     try {
@@ -873,14 +1042,29 @@ export function createAppRegistryApi() {
       const itemMatch = path.match(/^\/api\/apps\/([^/]+)$/)
       const isItem = Boolean(itemMatch)
 
-      // Writes are Host-only; refuse before reading the body or touching D1.
+      // Writes are Host-only; refuse before path decoding, actor/body validation or any D1 access.
       const isWriteRoute = (method === 'POST' && isCollection) || (method === 'PATCH' && isItem)
       if (isWriteRoute && !hostTokenOk(request, env)) {
         return jsonResponse(403, errorBody('host_token_required', ['app registry writes are Host-only: a valid x-host-token is required']))
       }
 
+      // Malformed percent-encoding in an id/slug segment is a client error (400), never a 500 (RA-4).
+      let segment = null
+      if (isItem) {
+        const decoded = decodePathSegment(itemMatch[1])
+        if (!decoded.ok) return jsonResponse(400, errorBody('validation_failed', [decoded.error]))
+        segment = decoded.value
+      }
+
+      // Bounded actor label for writes, after the Host gate and before body parse / D1 (RA-6).
+      let actor = 'host'
+      if (isWriteRoute) {
+        const parsedActor = actorFromRequest(request)
+        if (!parsedActor.ok) return jsonResponse(400, errorBody('validation_failed', [parsedActor.error]))
+        actor = parsedActor.actor
+      }
+
       const db = d1Adapter(env.FINDINGS_DB)
-      const actor = request.headers.get('x-actor') || 'host'
 
       if (method === 'GET' && isCollection) {
         const parsed = listArgsFromQuery(url)
@@ -890,7 +1074,6 @@ export function createAppRegistryApi() {
       }
 
       if (method === 'GET' && isItem) {
-        const segment = decodeURIComponent(itemMatch[1])
         const args = segment.startsWith('app_') ? { id: segment } : { slug: segment }
         const result = await performGet(db, args)
         return jsonResponse(result.status, result.body)
@@ -904,7 +1087,6 @@ export function createAppRegistryApi() {
       }
 
       if (method === 'PATCH' && isItem) {
-        const segment = decodeURIComponent(itemMatch[1])
         const body = await readJsonBody(request)
         if (!body.ok) return jsonResponse(400, errorBody('validation_failed', [body.error]))
         if (!isObj(body.value)) return jsonResponse(400, errorBody('validation_failed', ['body must be a JSON object']))
@@ -937,11 +1119,45 @@ function jsonResponse(status, body) {
 }
 
 async function readJsonBody(request) {
-  let text
+  const limitMessage = 'request body exceeds the ' + MAX_BODY_BYTES + '-byte (128 KiB) limit'
+  // Fast pre-check: never read a body that declares itself over the cap.
+  const declaredHeader = request.headers.get('content-length')
+  if (declaredHeader !== null) {
+    const declared = Number(declaredHeader)
+    if (!Number.isFinite(declared) || declared < 0 || declared > MAX_BODY_BYTES) {
+      return { ok: false, error: limitMessage }
+    }
+  }
+  if (!request.body) return { ok: false, error: 'request body must be a JSON object' }
+  // Streaming cap: enforce the limit on actual bytes too (Content-Length can be absent or wrong).
+  const reader = request.body.getReader()
+  const chunks = []
+  let total = 0
   try {
-    text = await request.text()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > MAX_BODY_BYTES) {
+        try { await reader.cancel() } catch { /* already closed */ }
+        return { ok: false, error: limitMessage }
+      }
+      chunks.push(value)
+    }
   } catch {
     return { ok: false, error: 'request body could not be read' }
+  }
+  let text
+  try {
+    const bytes = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return { ok: false, error: 'request body must be valid UTF-8 JSON' }
   }
   if (!text || !text.trim()) return { ok: false, error: 'request body must be a JSON object' }
   try {

@@ -73,9 +73,12 @@ function makeD1(db, { fail = false } = {}) {
 
 /** Seed test-only fixtures for the existing tables the registry validates against. */
 function seedFixtures(db) {
-  const insertProject = db.prepare('INSERT INTO project (id, name, slug, owner, created_at, updated_at) VALUES (?,?,?,?,?,?)')
-  insertProject.run('proj-race-team', 'Race Team', 'race-team', 'owner', AT, AT)
-  insertProject.run('proj-second', 'Second Project', 'second', 'owner', AT, AT)
+  const insertProject = db.prepare('INSERT INTO project (id, name, slug, owner, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)')
+  insertProject.run('proj-race-team', 'Race Team', 'race-team', 'owner', 'active', AT, AT)
+  insertProject.run('proj-second', 'Second Project', 'second', 'owner', 'active', AT, AT)
+  // Legacy project rows: the live D1 has 25 P-<n> rows, some archived (fixtures only).
+  insertProject.run('P-1', 'Legacy P-1', 'p-1', 'owner', 'active', AT, AT)
+  insertProject.run('P-2', 'Legacy P-2', 'p-2', 'owner', 'archived', AT, AT)
 
   const insertTemplate = db.prepare(
     `INSERT INTO appbuilder_templates
@@ -150,7 +153,7 @@ async function request(env, path, { method = 'GET', bearer = FINDINGS, host = HO
   const headers = {}
   if (bearer) headers.authorization = `Bearer ${bearer}`
   if (host) headers['x-host-token'] = host
-  if (actor) headers['x-actor'] = actor
+  if (actor !== undefined) headers['x-actor'] = actor
   const init = { method, headers }
   if (rawBody !== undefined) {
     headers['content-type'] = 'application/json'
@@ -465,7 +468,7 @@ test('template, project, runbook and payload links validate against existing rec
   assert.match(errorsText(res.data), /does not exist in project/)
   res = await createApp(env, { slug: 'proj-malformed', projectId: 'race-team' })
   assert.equal(res.status, 400)
-  assert.match(errorsText(res.data), /projectId must look like/)
+  assert.match(errorsText(res.data), /projectId must be an existing project id/)
 
   // A runbook/payload reference is optional for non-gated runtimes, but still validated when supplied.
   res = await createApp(env, { slug: 'refs-ok', projectId: 'proj-second', runbookRef: 'rb/test-lap@2026-12', payloadRef: 'ply_test1' })
@@ -1036,4 +1039,364 @@ test('registering a fully linked app adds no tables and does not mutate the temp
   assert.deepEqual(tableNames(), tablesBefore, 'registering an app creates no tables')
   assert.deepEqual(counts(), countsBefore, 'the catalog/projects/runbooks/payloads are referenced, not written')
   assert.equal(env.__db.prepare('SELECT count(*) AS n FROM app_registry').get().n, 1)
+})
+
+// ---------------------------------------------------------------------------
+// Hardening regression tests (task-28 / review RA-1..RA-7, RA-9)
+// ---------------------------------------------------------------------------
+test('RA-1 URL hardening: external https and root-relative targets reject dot segments, "//" and encoded dot/slash/backslash forms', async () => {
+  const env = makeEnv()
+
+  // external: absolute https only; path traversal / encoded escapes / double slashes refused.
+  const badExternal = [
+    'https://e.test/a/../b',
+    'https://e.test/..',
+    'https://e.test/a/.',
+    'https://e.test/a/./b',
+    'https://e.test/%2e%2e/x',
+    'https://e.test/%2E%2E/x',
+    'https://e.test/a/%2f/b',
+    'https://e.test/a/%5c..%5cb',
+    'https://e.test/a//b',
+    'https://e.test//evil.test',
+    'https://e.test/a//',
+    'https://e.test/a/..%2fb',
+    'https://e.test/a/%252e%252e/admin',
+    'https://e.test/a/%252f/b',
+    'https://e.test/a/%2e./b',
+    'https://e.test/app?next=%2e%2e%2fadmin',
+    'https://e.test/app?x=%5c',
+    'https://e.test/app?bad=%zz',
+    'https://e.test/app?x=%00',
+    'https://e.test/app?x=%0a',
+    'https://e.test/a%00b',
+  ]
+  let index = 0
+  for (const url of badExternal) {
+    const res = await createApp(env, { slug: `ra1-ext-bad-${index}`, url })
+    index += 1
+    assert.equal(res.status, 400, url)
+    assert.equal(res.data.error, 'validation_failed', url)
+  }
+
+  // Accepted external forms: clean https path, trailing slash, no path, encoded query values
+  // (other than %2e%2e / %5c), encoded space in the path, explicit port.
+  const okExternal = [
+    'https://e.test/app',
+    'https://e.test/',
+    'https://e.test',
+    'https://e.test/a/b/?tab=1#top',
+    'https://e.test/app?next=https%3A%2F%2Fexample.test%2Fhome',
+    'https://e.test/app?x=1&q=a%20b',
+    'https://e.test/a%20b',
+    'https://e.test:8443/x',
+  ]
+  index = 0
+  for (const url of okExternal) {
+    const res = await createApp(env, { slug: `ra1-ext-ok-${index}`, url })
+    index += 1
+    assert.equal(res.status, 201, `${url} -> ${JSON.stringify(res.data)}`)
+  }
+
+  // Root-relative path targets: strict single slash; no //, dot segments or encoded path escapes anywhere.
+  const badPaths = [
+    '/apps//foo',
+    '/apps/./foo',
+    '/apps/../admin',
+    '/apps/%2e%2e/admin',
+    '/apps/%2E%2E/admin',
+    '/%2f%2fevil.test',
+    '/apps/%2f/foo',
+    '/apps/%5cfoo',
+    '/apps/foo//',
+    '/apps/foo/../bar',
+    '/apps/%252e%252e/admin',
+    '/apps/%252f/foo',
+    '/apps/foo?next=%2f%2fevil.test',
+    '/apps/foo?bad=%zz',
+    '/apps/foo?x=%00',
+    '/apps/%00foo',
+  ]
+  index = 0
+  for (const url of badPaths) {
+    const res = await createApp(env, { slug: `ra1-path-bad-${index}`, runtime: 'surface-worker', url })
+    index += 1
+    assert.equal(res.status, 400, url)
+    assert.equal(res.data.error, 'validation_failed', url)
+  }
+  const okPaths = ['/', '/apps/foo', '/apps/foo/bar', '/apps/foo?tab=1#top', '/apps/foo-1_bar.baz', '/apps/caf%C3%A9']
+  index = 0
+  for (const url of okPaths) {
+    const res = await createApp(env, { slug: `ra1-path-ok-${index}`, runtime: 'surface-worker', url })
+    index += 1
+    assert.equal(res.status, 201, `${url} -> ${JSON.stringify(res.data)}`)
+  }
+
+  // Runtime rules unchanged: external still refuses path-only; gadget/gated use the same hardened check.
+  let res = await createApp(env, { slug: 'ra1-ext-path-only', url: '/apps/only-path' })
+  assert.equal(res.status, 400)
+  res = await createApp(env, { slug: 'ra1-gadget-hardened', runtime: 'cloudflare-gadget', url: '/gadgets/%2e%2e/x' })
+  assert.equal(res.status, 400)
+  res = await createApp(env, { slug: 'ra1-gadget-ok', runtime: 'cloudflare-gadget', url: '/gadgets/g1' })
+  assert.equal(res.status, 201)
+
+  // PATCH re-validates the merged URL: a traversal URL is refused, a clean one is accepted.
+  res = await createApp(env, { slug: 'ra1-patch', url: 'https://e.test/ok' })
+  assert.equal(res.status, 201)
+  res = await patch(env, '/api/apps/ra1-patch', { expectedRevision: 1, url: 'https://e.test/a/../b' })
+  assert.equal(res.status, 400)
+  res = await patch(env, '/api/apps/ra1-patch', { expectedRevision: 1, url: 'https://e.test/ok2' })
+  assert.equal(res.status, 200)
+  assert.equal((await get(env, '/api/apps/ra1-patch', { host: null })).data.app.url, 'https://e.test/ok2')
+})
+
+test('RA-2 settings key guard: expanded credential-key patterns are rejected; token bounds and config names stay allowed (name heuristic, not DLP)', async () => {
+  const env = makeEnv()
+  const rejected = [
+    'token', 'apiKey', 'accessToken', 'access_token', 'clientSecret', 'dbPassword', 'db_password', 'secretKey',
+    'password', 'authorization', 'cookie', 'Authorization', 'refreshToken', 'authToken',
+    'tokenValue', 'privateKeyPem', 'authorizationHeader', 'passwordFile', 'secretValue', 'clientSecretValue',
+    'apiKeyValue', 'credentialRef', 'authHeader', 'sessionCookieValue', 'bearerValue',
+    'accessTokenHash', 'x-api-key', 'proxy-authorization', 'set-cookie', 'signingKey', 'webhookSecret',
+    'passwordHash', 'tokenSecret', 'jwtToken', 'authTokenValue', 'secretRef', 'apiKeyFile', 'passwordValue',
+    'cookieHeader', 'credentialFile', 'client_secret', 'private_key', 'githubToken', 'myTokenValue', 'maxTokenSecret',
+  ]
+  let index = 0
+  for (const key of rejected) {
+    const res = await createApp(env, { slug: `ra2-bad-${index}`, settings: { [key]: 'do-not-store' } })
+    index += 1
+    assert.equal(res.status, 400, key)
+    assert.match(errorsText(res.data), /credential key/, key)
+  }
+
+  // Nested variants are rejected too; errors name keys, never values.
+  let res = await createApp(env, { slug: 'ra2-nested', settings: { auth: { header: 'x', tokenValue: 'do-not-store' } } })
+  assert.equal(res.status, 400)
+  assert.match(errorsText(res.data), /settings\.auth\.tokenValue looks like a credential key/)
+  assert.equal(JSON.stringify(res.data).includes('do-not-store'), false, 'error output must not echo the value')
+  res = await createApp(env, { slug: 'ra2-nested2', settings: { integrations: [{ apiKeyValue: 'z' }] } })
+  assert.equal(res.status, 400)
+
+  // Allowed names (probe false-positive guards): token bounds, config identifiers, ordinary settings.
+  const allowed = {
+    maxTokens: 1024,
+    minToken: 1,
+    maxOutputTokens: 2048,
+    tokenBudget: 500,
+    tokenCount: 3,
+    tokenLimit: 10,
+    tokensPerMinute: 60,
+    apiKeyId: 'key-1',
+    passwordHint: 'ask owner',
+    authMode: 'oauth',
+    oauthClientId: 'client-1',
+    oauthProvider: 'github',
+    iconKey: 'rocket',
+    sortKey: 'name',
+    depth: 2,
+    theme: { preset: 'calm' },
+  }
+  res = await createApp(env, { slug: 'ra2-allowed', settings: allowed })
+  assert.equal(res.status, 201, JSON.stringify(res.data))
+  assert.deepEqual(res.data.app.settings, allowed)
+})
+
+test('RA-3 field hardening: control characters in name/description and scheme-like or non-key icons are refused', async () => {
+  const env = makeEnv()
+  for (const [slug, name] of [['ra3-name-nl', 'Line\nBreak'], ['ra3-name-nul', 'Nul\u0000Name'], ['ra3-name-tab', 'Tab\tName']]) {
+    const res = await createApp(env, { slug, name })
+    assert.equal(res.status, 400, JSON.stringify(name))
+    assert.match(errorsText(res.data), /name must be a non-empty printable string/)
+  }
+  for (const [slug, description] of [['ra3-desc-bell', 'desc\u0007here'], ['ra3-desc-nl', 'line\nbreak'], ['ra3-desc-del', 'del\u007fhere']]) {
+    const res = await createApp(env, { slug, description })
+    assert.equal(res.status, 400, JSON.stringify(description))
+    assert.match(errorsText(res.data), /description must be a printable string/)
+  }
+  let res = await createApp(env, { slug: 'ra3-unicode', name: 'Café ☕ App', description: 'Résumé — one line only' })
+  assert.equal(res.status, 201)
+  assert.equal(res.data.app.name, 'Café ☕ App')
+
+  const badIcons = [
+    'javascript:alert(1)', 'data:text/html,hi', 'vbscript:msgbox(1)', 'mailto:owner@example.test',
+    '//evil.test/icon.png', 'lucide:rocket', 'my icon', '!', 'x'.repeat(65),
+    'https://cdn.example.test/icons/../evil.png', 'https://cdn.example.test/%2e%2e/evil.png',
+  ]
+  let index = 0
+  for (const icon of badIcons) {
+    res = await createApp(env, { slug: `ra3-icon-bad-${index}`, icon })
+    index += 1
+    assert.equal(res.status, 400, icon)
+    assert.match(errorsText(res.data), /icon must be a safe icon key/)
+  }
+  const okIcons = ['rocket', 'app-icon_1', 'v1.2', '🚀', '🚀✨', '👩‍💻', '★', '✅', 'https://cdn.example.test/icon.png', '/icons/app.svg', '/icons/app.svg?v=2']
+  index = 0
+  for (const icon of okIcons) {
+    res = await createApp(env, { slug: `ra3-icon-ok-${index}`, icon })
+    index += 1
+    assert.equal(res.status, 201, `${icon} -> ${JSON.stringify(res.data)}`)
+    assert.equal(res.data.app.icon, icon)
+  }
+
+  // PATCH enforces the same rules on the merged record.
+  res = await createApp(env, { slug: 'ra3-patch' })
+  assert.equal(res.status, 201)
+  res = await patch(env, '/api/apps/ra3-patch', { expectedRevision: 1, name: 'bad\nname' })
+  assert.equal(res.status, 400)
+  res = await patch(env, '/api/apps/ra3-patch', { expectedRevision: 1, description: 'bad\u0007desc' })
+  assert.equal(res.status, 400)
+  res = await patch(env, '/api/apps/ra3-patch', { expectedRevision: 1, icon: 'javascript:alert(1)' })
+  assert.equal(res.status, 400)
+  res = await patch(env, '/api/apps/ra3-patch', { expectedRevision: 1, icon: 'rocket', name: 'Rocket App' })
+  assert.equal(res.status, 200)
+  assert.equal(res.data.app.icon, 'rocket')
+})
+
+test('RA-5 project linkability: existing PM proj-* and legacy P-<n> project ids are accepted with DB existence checks', async () => {
+  const env = makeEnv()
+  let res = await createApp(env, { slug: 'ra5-p1', projectId: 'P-1' })
+  assert.equal(res.status, 201)
+  assert.equal(res.data.app.projectId, 'P-1')
+  res = await createApp(env, { slug: 'ra5-p2-archived', projectId: 'P-2' })
+  assert.equal(res.status, 201, 'archived legacy project rows still exist and are linkable')
+  res = await createApp(env, { slug: 'ra5-proj', projectId: 'proj-race-team' })
+  assert.equal(res.status, 201)
+
+  // Unknown P-<n> (format ok, DB check fails) and malformed ids refused.
+  res = await createApp(env, { slug: 'ra5-p-unknown', projectId: 'P-999' })
+  assert.equal(res.status, 400)
+  assert.match(errorsText(res.data), /does not exist in project/)
+  for (const [slug, projectId] of [['ra5-bad-1', 'P-'], ['ra5-bad-2', 'P-abc'], ['ra5-bad-3', 'p-1'], ['ra5-bad-4', 'P-1-2'], ['ra5-bad-5', 'race-team']]) {
+    res = await createApp(env, { slug, projectId })
+    assert.equal(res.status, 400, projectId)
+    assert.match(errorsText(res.data), /projectId must be an existing project id/)
+  }
+
+  // List filter accepts both formats (format check only; an unknown P id returns 0 rows).
+  res = await get(env, '/api/apps?projectId=P-1', { host: null })
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.data.apps.map((app) => app.slug), ['ra5-p1'])
+  res = await get(env, '/api/apps?projectId=P-999', { host: null })
+  assert.equal(res.status, 200)
+  assert.equal(res.data.count, 0)
+  res = await get(env, '/api/apps?projectId=P-abc', { host: null })
+  assert.equal(res.status, 400)
+
+  // Update can switch to a P-<n> project and refuses unknown P ids.
+  res = await createApp(env, { slug: 'ra5-update' })
+  assert.equal(res.status, 201)
+  res = await patch(env, '/api/apps/ra5-update', { expectedRevision: 1, projectId: 'P-1' })
+  assert.equal(res.status, 200)
+  assert.equal(res.data.app.projectId, 'P-1')
+  res = await patch(env, '/api/apps/ra5-update', { expectedRevision: 2, projectId: 'P-999' })
+  assert.equal(res.status, 400)
+  assert.equal((await get(env, '/api/apps/ra5-update', { host: null })).data.app.projectId, 'P-1')
+
+  // MCP surface accepts P-<n> too.
+  const call = await toolCall(env, 'app_registry_register', { slug: 'ra5-mcp-p1', name: 'MCP P1', runtime: 'external', url: 'https://e.test/mcp', projectId: 'P-1' })
+  assert.equal(call.isError, false)
+  assert.equal(call.content.app.projectId, 'P-1')
+})
+
+test('RA-4 malformed percent-encoding in id/slug is 400 validation_failed on GET and PATCH (never 500)', async () => {
+  const env = makeEnv()
+  await createApp(env, { slug: 'ra4-app' })
+
+  for (const path of ['/api/apps/%E0%A4%A', '/api/apps/%', '/api/apps/app_%ZZ', '/api/apps/%2', '/api/apps/%C0%AF']) {
+    const res = await get(env, path, { host: null })
+    assert.equal(res.status, 400, path)
+    assert.equal(res.data.error, 'validation_failed', path)
+    assert.match(errorsText(res.data), /malformed percent-encoding in app id\/slug/, path)
+  }
+
+  // PATCH: Host gate is still first; with Host auth the malformed path is 400 before body/D1.
+  let res = await patch(env, '/api/apps/%E0%A4%A', { expectedRevision: 1, name: 'X' }, { host: null })
+  assert.equal(res.status, 403)
+  assert.equal(res.data.error, 'host_token_required')
+  const fail = makeEnv({ failD1: true })
+  res = await patch(fail, '/api/apps/%E0%A4%A', { expectedRevision: 1, name: 'X' })
+  assert.equal(res.status, 400)
+  assert.equal(res.data.error, 'validation_failed')
+  assert.equal(fail.__d1.calls, 0, 'malformed path is rejected before D1')
+
+  // A valid %-encoded slug segment still decodes and works (e.g. %2D -> '-'; not a path escape).
+  res = await get(env, '/api/apps/ra4%2Dapp', { host: null })
+  assert.equal(res.status, 200)
+  assert.equal(res.data.app.slug, 'ra4-app')
+  res = await patch(env, '/api/apps/ra4%2Dapp', { expectedRevision: 1, name: 'Decoded Patch' })
+  assert.equal(res.status, 200)
+  assert.equal(res.data.app.name, 'Decoded Patch')
+})
+
+test('RA-6/RA-7 REST hardening: x-actor is trimmed/bounded before body/D1; raw bodies over 128 KiB are refused before parse', async () => {
+  // RA-6: valid actor forms stored trimmed; default host when absent.
+  const env = makeEnv()
+  let res = await createApp(env, { slug: 'ra6-owner' }, { actor: 'owner' })
+  assert.equal(res.status, 201)
+  assert.equal(res.data.app.createdBy, 'owner')
+  res = await createApp(env, { slug: 'ra6-session' }, { actor: ' session-abc123 ' })
+  assert.equal(res.status, 201)
+  assert.equal(res.data.app.createdBy, 'session-abc123')
+  res = await createApp(env, { slug: 'ra6-role' }, { actor: 'rt/owner' })
+  assert.equal(res.status, 201)
+  assert.equal(res.data.app.createdBy, 'rt/owner')
+  res = await createApp(env, { slug: 'ra6-default' })
+  assert.equal(res.data.app.createdBy, 'host')
+
+  // Invalid x-actor -> 400 before body parse / D1; PATCH too. Host gate still wins first.
+  const fail = makeEnv({ failD1: true })
+  for (const actor of ['bad actor', 'x'.repeat(65), '<script>', 'owner;drop', '']) {
+    res = await post(fail, '/api/apps', { ...BASE_EXTERNAL, slug: 'ra6-bad' }, { actor })
+    assert.equal(res.status, 400, JSON.stringify(actor))
+    assert.equal(res.data.error, 'validation_failed')
+    assert.match(errorsText(res.data), /x-actor must be 1-64 characters/)
+  }
+  assert.equal(fail.__d1.calls, 0, 'invalid x-actor rejected before D1')
+  res = await patch(fail, '/api/apps/demo-app', { expectedRevision: 1, name: 'X' }, { actor: 'bad actor' })
+  assert.equal(res.status, 400)
+  assert.equal(fail.__d1.calls, 0)
+  const bigBody = JSON.stringify({ ...BASE_EXTERNAL, slug: 'ra7-big', settings: { big: 'x'.repeat(140 * 1024) } })
+  assert.ok(Buffer.byteLength(bigBody) > 128 * 1024)
+  res = await request(fail, '/api/apps', { method: 'POST', rawBody: bigBody, host: null, actor: 'bad actor' })
+  assert.equal(res.status, 403)
+  assert.equal(res.data.error, 'host_token_required')
+  assert.equal(fail.__d1.calls, 0)
+
+  // RA-7: raw body cap via Content-Length pre-check.
+  const failBody = makeEnv({ failD1: true })
+  res = await request(failBody, '/api/apps', { method: 'POST', rawBody: bigBody })
+  assert.equal(res.status, 400)
+  assert.equal(res.data.error, 'validation_failed')
+  assert.match(errorsText(res.data), /exceeds the 131072-byte \(128 KiB\) limit/)
+  assert.equal(failBody.__d1.calls, 0, 'oversized body rejected before D1')
+  res = await patch(failBody, '/api/apps/demo-app', { expectedRevision: 1, name: 'X' }, { rawBody: bigBody })
+  assert.equal(res.status, 400)
+  assert.match(errorsText(res.data), /exceeds the 131072-byte \(128 KiB\) limit/)
+  assert.equal(failBody.__d1.calls, 0)
+
+  // RA-7: streaming cap without Content-Length (no declared length; actual bytes over the cap).
+  const stream = new ReadableStream({
+    start(controller) {
+      const chunk = new TextEncoder().encode('x'.repeat(16 * 1024))
+      for (let i = 0; i < 9; i += 1) controller.enqueue(chunk) // 144 KiB
+      controller.close()
+    },
+  })
+  const streamReq = new Request('https://worker.test/api/apps', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${FINDINGS}`, 'x-host-token': HOST, 'content-type': 'application/json' },
+    body: stream,
+    duplex: 'half',
+  })
+  const streamRes = await worker.fetch(streamReq, failBody, ctx())
+  const streamData = await streamRes.json()
+  assert.equal(streamRes.status, 400)
+  assert.equal(streamData.error, 'validation_failed')
+  assert.match(streamData.errors.join(' '), /exceeds the 131072-byte \(128 KiB\) limit/)
+  assert.equal(failBody.__d1.calls, 0)
+
+  // A valid large body (settings 60 KiB, under both caps) still registers.
+  res = await createApp(env, { slug: 'ra7-valid-large', settings: { big: 'y'.repeat(60 * 1024) } })
+  assert.equal(res.status, 201)
+  assert.equal(res.data.app.settings.big.length, 60 * 1024)
 })

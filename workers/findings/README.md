@@ -357,7 +357,9 @@ sandbox/runtime, no duplicate template catalog, no second lap store and no
 
 **Status:** branch-only (`feat/aios-app-registry-20261225`); migration 0050 is NOT applied,
 nothing is deployed, no live D1 write. Template/project/runbook/payload fixtures exist only
-in tests. Decision note, tests and owner steps: `verification/app-registry/REPORT.md`.
+in tests. Decision note, tests and owner steps: `verification/app-registry/REPORT.md`;
+hardening follow-up (task-28, RA-1..RA-7, migration 0050 unchanged):
+`verification/app-registry-hardening/REPORT.md`.
 
 **Table (`app_registry`, migration 0050):** `id` (`app_<uuid>`), `slug` (unique, immutable),
 `name`, `description`, `icon`, `project_id`, `owner`, `template_id`/`template_version`
@@ -372,12 +374,25 @@ in tests. Decision note, tests and owner steps: `verification/app-registry/REPOR
 runtime url/runbook and JSON shape; the Worker validates the rest before any write.
 
 **Runtime rules:** `external` → `url` required, absolute `https://` only; `surface-worker`
-→ `url` required, `https://` or root-relative `/path`; `cloudflare-gadget` → `url` optional;
-`gated-node` → `runbookRef` required (existing ACTIVE runbook), optional `payloadRef`
-(non-superseded); no node contract is stored.
+→ `url` required, `https://` or hardened root-relative `/path`; `cloudflare-gadget` → `url`
+optional; `gated-node` → `runbookRef` required (existing ACTIVE runbook), optional
+`payloadRef` (non-superseded); no node contract is stored.
+
+**URL hardening (task-28 / RA-1):** absolute `https://` URLs refuse credentials, whitespace,
+control characters, backslashes, dot segments (`.`/`..`, raw or decoded), `//` in the path,
+and percent-encoded dot/slash/backslash (`%2e`, `%2f`, `%5c`, including multi-encoded
+forms) in the **path**; encoded dot-dot (`%2e%2e`), `%5c`, encoded control characters and
+malformed percent-encoding are refused anywhere in an absolute URL. Other query escapes
+(e.g. `?next=https%3A%2F%2Fexample.test%2Fhome`) are allowed because traversal rules are
+path-scoped. Root-relative `/path` targets (only `surface-worker`, or an optional
+gadget/gated-node url or icon path) require a single leading slash, no `//`, no `.`/`..`
+segments and no encoded dot/slash/backslash or encoded control characters anywhere in the
+target.
 
 **Links validated in the same D1 (fail-closed, no new store):** `templateId` must exist in
-`appbuilder_templates`; `projectId` in `project`; `runbookRef` (`rb/<id>[@<version>]`) in
+`appbuilder_templates`; `projectId` in `project` — **PM `proj-<slug>` or legacy `P-<n>`**
+(format checked, then existence; archived rows are linkable because they still exist; the
+live D1 has 1 `proj-*` and 25 `P-*` rows — RA-5); `runbookRef` (`rb/<id>[@<version>]`) in
 `runbooks` (active for gated-node; a pinned version must match); `payloadRef` (`ply_...`)
 in `project_payload` (not superseded for gated-node). The registry creates or modifies no
 template, project, runbook or payload.
@@ -391,9 +406,30 @@ template, project, runbook or payload.
 
 `settings` and `evidenceRefs` are returned parsed; DB columns stay snake_case. `q` is a
 literal, case-insensitive substring (`%`/`_` escaped). Unknown query params, body fields or
-tool arguments are rejected 400 `validation_failed`; `settings` must be an object ≤64 KiB,
-depth ≤10, and credential-looking keys (`token`, `apiKey`, `accessToken`, `clientSecret`,
-`dbPassword`, `secretKey`, …) and `__proto__`/`constructor`/`prototype` are refused.
+tool arguments are rejected 400 `validation_failed`; malformed percent-encoding in an
+`id`/`slug` path segment is 400 `validation_failed` (never 500 — RA-4). `settings` must be
+an object ≤64 KiB, depth ≤10; `__proto__`/`constructor`/`prototype` are refused. Credential-
+looking settings keys are refused by a **name-based heuristic, not a DLP/secret scanner**:
+after lowercasing and stripping `_`/`-`, exact credential names, credential suffixes
+(`…Token`, `…Secret`, `…ApiKey`, `…Password`, `…PrivateKey`, `…KeyPem`, …) and credential-
+stem + sensitive-qualifier patterns (`tokenValue`, `privateKeyPem`, `authorizationHeader`,
+`passwordFile`, `secretValue`, `clientSecretValue`, `apiKeyValue`, `credentialRef`,
+`authHeader`, `sessionCookieValue`, `bearerValue`, …) are refused; numeric bounds and config
+names such as `maxTokens`, `minToken`, `maxOutputTokens`, `tokenBudget`, `tokenCount`,
+`tokenLimit`, `apiKeyId`, `passwordHint`, `authMode`, `oauthClientId` stay allowed (RA-2).
+Secrets must never be stored in the registry regardless of key name.
+
+**Field hardening (RA-3/RA-5/RA-6/RA-7):** `name` and `description` must be printable
+(no control characters; single line); `icon` must be a safe key
+(`[A-Za-z0-9][A-Za-z0-9._+-]{0,63}`), a short emoji/symbol glyph run (1–8 code points), an
+`https://` URL or a hardened root-relative `/path` — scheme-like values (`javascript:`,
+`data:`, `mailto:`, `lucide:rocket`, …), `//…`, whitespace and control characters are
+refused, and an icon key is stored/treated as literal text, never as a URL; `projectId`
+accepts existing `proj-*` and legacy `P-<n>` project ids; `x-actor` (REST writes) is
+trimmed and bounded to 1–64 characters (`[A-Za-z0-9][A-Za-z0-9@._:/-]*`; invalid → 400
+before body parse/D1; default `host`); REST write bodies are capped at **128 KiB** before
+JSON parse (streaming cap + `Content-Length` pre-check; `settings` ≤64 KiB is enforced
+after parse).
 
 **Auth (existing gates only — no new auth system):** reads sit behind the existing
 `/api/*` findings bearer gate (REST) or the `/mcp` bearer / OAuth `mcp:read` gate (MCP
@@ -408,6 +444,13 @@ before any D1 access. No browser D1 write path and no new approval table.
 validated, stored and filterable, but per-user visibility enforcement belongs to the future
 surface / `aios-api` Access layer; this Worker enforces only the existing service/agent
 bearer read gate and the Host-only write gate.
+
+**Residual limits (RA-8/RA-11, unchanged existing conventions):** reference-existence
+checks are not transactional with the write (no SQLite FK; D1 single-writer small race —
+documented residual); token compares mirror the existing `===` gates (not constant-time);
+the settings key guard is a name heuristic (not DLP) and cannot detect a secret stored
+under an innocuous key name. **Hardening follow-up:** task-28 / review `RA-1..RA-7`;
+migration 0050 is unchanged; delta/tests: `verification/app-registry-hardening/REPORT.md`.
 
 **Migration 0050 numbering:** main ends at 0048; `0049_container_invocation.sql` is
 reserved by the unmerged `feat/aios-container-invoke-20261224` branch, so this branch uses
