@@ -50,6 +50,11 @@
  *                                                optional board transition (done requires ownerAccepted + evidence)
  *   GET  /api/pm/task-detail?taskId=             task + goal + runbook assignments + artifacts + evidence + events
  *   POST /api/pm/relay/send                      HOST-ONLY Watchdog relay send (T-694): watchdog-sourced row to an
+ *   GET  /api/pm/relay/inbox?limit=              HOST-ONLY: messages addressed to the watchdog awaiting review
+ *   GET  /api/pm/relay/thread?id=|threadId=      HOST-ONLY: one relay conversation, its messages and events
+ *   POST /api/pm/relay/review                    HOST-ONLY: clear/flag/block a message, optionally answering it
+ *                                                in the same thread (a queued watchdog row for the agent)
+ *   POST /api/pm/relay/ack                       HOST-ONLY: an agent mailbox acknowledges delivered/read
  *   POST /api/pm/task-binding               Host-only: bind one task to a repo/branch/commit (worktree authoritative; otherwise remote commit check)
  *   POST /api/pm/task-binding/rebind        Host-only: advance the binding to a new worktree/branch/commit (revision + 1)
  *   POST /api/pm/task-binding/release       Host-only: release the binding (released_at, revision + 1)
@@ -4336,6 +4341,256 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
   }
 
   // -------------------------------------------------------------------------
+  // Watchdog relay: review and delivery (0020 watchdog_relay_messages).
+  //
+  // The table was built for a conversation — status (queued/delivered/read/
+  // blocked/dropped), review_status (pending/cleared/flagged/blocked),
+  // thread_id, reviewed_by/at/note, delivered_at/read_at, and an events table
+  // the insert and update triggers fill — but only the insert was ever written.
+  // So an agent's question stayed review_status='pending' forever, a watchdog
+  // reply stayed status='queued' with nothing to acknowledge it, and no caller
+  // could read a thread. These are the missing verbs; the triggers audit them.
+  // -------------------------------------------------------------------------
+
+  const RELAY_LIMIT_DEFAULT = 50
+  const RELAY_LIMIT_MAX = 200
+  const RELAY_DECISIONS = new Set(['cleared', 'flagged', 'blocked'])
+  const RELAY_ACK_STATUSES = new Set(['delivered', 'read'])
+
+  const relayLimit = (raw) => {
+    const parsed = Number.parseInt(raw ?? '', 10)
+    if (!Number.isFinite(parsed)) return RELAY_LIMIT_DEFAULT
+    return Math.min(Math.max(parsed, 1), RELAY_LIMIT_MAX)
+  }
+
+  const relayMetadata = (raw) => {
+    if (typeof raw !== 'string' || raw === '') return {}
+    try {
+      const parsed = JSON.parse(raw)
+      return isPlainObject(parsed) ? parsed : {}
+    } catch {
+      return {}
+    }
+  }
+
+  const relayMessage = (row) => ({
+    id: row.id,
+    threadId: row.thread_id ?? null,
+    senderKind: row.sender_kind,
+    senderAgentId: row.sender_agent_id ?? null,
+    senderAddress: row.sender_address ?? null,
+    recipientKind: row.recipient_kind,
+    recipientAgentId: row.recipient_agent_id ?? null,
+    subject: row.subject ?? null,
+    body: row.body,
+    source: row.source,
+    sourceRef: row.source_ref ?? null,
+    status: row.status,
+    reviewStatus: row.review_status,
+    reviewedBy: row.reviewed_by ?? null,
+    reviewedAt: row.reviewed_at ?? null,
+    reviewNote: row.review_note ?? null,
+    createdAt: row.created_at,
+    deliveredAt: row.delivered_at ?? null,
+    readAt: row.read_at ?? null,
+    metadata: relayMetadata(row.metadata_json),
+  })
+
+  // GET /api/pm/relay/inbox — what agents asked the watchdog that still waits on a person.
+  async function handleRelayInbox(request, env, db, url) {
+    const limit = relayLimit(url.searchParams.get('limit'))
+    const rows = await db.all(
+      `SELECT * FROM watchdog_relay_messages
+        WHERE recipient_kind = 'watchdog' AND (review_status = 'pending' OR status = 'queued')
+        ORDER BY created_at, id LIMIT ?`,
+      [limit],
+    )
+    const counts = await db.first(
+      `SELECT
+         SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+         SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued
+       FROM watchdog_relay_messages WHERE recipient_kind = 'watchdog'`,
+    )
+    return json(200, {
+      ok: true,
+      limit,
+      pending: Number(counts?.pending ?? 0),
+      queued: Number(counts?.queued ?? 0),
+      messages: rows.map(relayMessage),
+    })
+  }
+
+  // GET /api/pm/relay/thread?id=|threadId= — one conversation: its messages and events.
+  async function handleRelayThread(request, env, db, url) {
+    const anchorId = url.searchParams.get('id') ?? url.searchParams.get('threadId')
+    if (!singleLine(anchorId ?? '', 200)) {
+      return fail(400, 'validation_failed', { errors: ['id or threadId is required (at most 200 characters)'] })
+    }
+    const anchor = await db.first('SELECT * FROM watchdog_relay_messages WHERE id = ?', [anchorId])
+    if (!anchor) return fail(404, 'relay_message_not_found', { id: anchorId })
+    const key = anchor.thread_id ?? anchor.id
+    const rows = await db.all(
+      `SELECT * FROM watchdog_relay_messages WHERE id = ? OR thread_id = ? ORDER BY created_at, id`,
+      [key, key],
+    )
+    const events = await db.all(
+      `SELECT e.* FROM watchdog_relay_message_events e
+         JOIN watchdog_relay_messages m ON m.id = e.message_id
+        WHERE m.id = ? OR m.thread_id = ?
+        ORDER BY e.id`,
+      [key, key],
+    )
+    return json(200, {
+      ok: true,
+      threadId: key,
+      messages: rows.map(relayMessage),
+      events: events.map((event) => ({
+        id: event.id,
+        messageId: event.message_id,
+        event: event.event,
+        actor: event.actor ?? null,
+        oldStatus: event.old_status ?? null,
+        newStatus: event.new_status ?? null,
+        oldReviewStatus: event.old_review_status ?? null,
+        newReviewStatus: event.new_review_status ?? null,
+        at: event.at,
+      })),
+    })
+  }
+
+  // POST /api/pm/relay/review — decide one message addressed to the watchdog, and
+  // optionally answer it in the same thread. A cleared or flagged message may carry a
+  // reply, which lands as a watchdog-sourced row queued for the agent that asked; a
+  // blocked one is refused and answered with nothing.
+  async function handleRelayReview(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['id', 'decision'],
+      allowed: ['id', 'decision', 'note', 'reply', 'replySubject'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.id !== undefined && !singleLine(body.id, 200)) {
+      errors.push('id must be a non-empty single-line string of at most 200 characters')
+    }
+    if (body.decision !== undefined && !RELAY_DECISIONS.has(body.decision)) {
+      errors.push(`decision must be one of: ${[...RELAY_DECISIONS].join(', ')}`)
+    }
+    if (body.note !== undefined && body.note !== null && !multiLine(body.note, 2000)) {
+      errors.push('note must be a non-empty string of at most 2000 characters or null')
+    }
+    if (body.reply !== undefined && body.reply !== null && !multiLine(body.reply, 8000)) {
+      errors.push('reply must be a non-empty string of at most 8000 characters or null')
+    }
+    if (body.replySubject !== undefined && body.replySubject !== null && !singleLine(body.replySubject, 200)) {
+      errors.push('replySubject must be a non-empty single-line string of at most 200 characters or null')
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const messageId = body.id.trim()
+    const row = await db.first('SELECT * FROM watchdog_relay_messages WHERE id = ?', [messageId])
+    if (!row) return fail(404, 'relay_message_not_found', { id: messageId })
+    if (row.recipient_kind !== 'watchdog') {
+      return fail(409, 'relay_not_reviewable', {
+        reason: 'only a message addressed to the watchdog is reviewed',
+        recipientKind: row.recipient_kind,
+      })
+    }
+    if (row.review_status !== 'pending') {
+      return fail(409, 'relay_already_reviewed', {
+        reviewStatus: row.review_status,
+        reviewedBy: row.reviewed_by ?? null,
+        reviewedAt: row.reviewed_at ?? null,
+      })
+    }
+
+    const decision = body.decision
+    const reviewer = actor || 'watchdog'
+    await db.run(
+      `UPDATE watchdog_relay_messages
+          SET review_status = ?, status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
+        WHERE id = ?`,
+      [decision, decision === 'blocked' ? 'blocked' : 'read', reviewer, nowIso, body.note ?? null, messageId],
+    )
+
+    let replyId = null
+    const replyText = typeof body.reply === 'string' ? body.reply.trim() : ''
+    if (decision !== 'blocked' && replyText && row.sender_agent_id) {
+      const threadKey = row.thread_id ?? row.id
+      const subject = body.replySubject ?? (row.subject ? `Re: ${row.subject}` : null)
+      replyId = `relay_${crypto.randomUUID()}`
+      await db.run(
+        `INSERT INTO watchdog_relay_messages
+           (id, thread_id, sender_kind, sender_agent_id, recipient_kind, recipient_agent_id,
+            subject, body, source, source_ref, status, review_status, created_at, metadata_json)
+         VALUES (?, ?, 'watchdog', NULL, 'agent', ?, ?, ?, 'owner', ?, 'queued', 'not_required', ?, ?)`,
+        [
+          replyId, threadKey, row.sender_agent_id, subject, replyText, row.id, nowIso,
+          JSON.stringify({ inReplyTo: row.id, reviewedBy: reviewer, decision }),
+        ],
+      )
+    }
+
+    const updated = await db.first('SELECT * FROM watchdog_relay_messages WHERE id = ?', [messageId])
+    return json(200, {
+      ok: true,
+      message: relayMessage(updated),
+      replyId,
+      threadId: updated.thread_id ?? updated.id,
+    })
+  }
+
+  // POST /api/pm/relay/ack — the delivery side: an agent's mailbox moves queued rows to
+  // delivered, and delivered ones to read. Forward transitions only, agent rows only.
+  async function handleRelayAck(request, env, db, url, nowIso) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, { required: ['ids'], allowed: ['ids', 'status'] })
+    const errors = [...keyCheck.errors]
+    if (body.ids !== undefined) {
+      if (!Array.isArray(body.ids) || body.ids.length === 0 || body.ids.length > 100) {
+        errors.push('ids must be an array of 1 to 100 message ids')
+      } else if (!body.ids.every((id) => typeof id === 'string' && singleLine(id, 200))) {
+        errors.push('every id must be a non-empty single-line string of at most 200 characters')
+      }
+    }
+    const status = body.status === undefined ? 'delivered' : body.status
+    if (!RELAY_ACK_STATUSES.has(status)) {
+      errors.push(`status must be one of: ${[...RELAY_ACK_STATUSES].join(', ')}`)
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const ids = [...new Set(body.ids.map((id) => id.trim()))]
+    const placeholders = ids.map(() => '?').join(', ')
+    const rows = await db.all(
+      `SELECT id, status, recipient_kind FROM watchdog_relay_messages WHERE id IN (${placeholders})`,
+      ids,
+    )
+    const acknowledged = []
+    const skipped = []
+    for (const row of rows) {
+      const forward = row.recipient_kind === 'agent' && (status === 'delivered'
+        ? row.status === 'queued'
+        : row.status === 'queued' || row.status === 'delivered')
+      if (!forward) {
+        skipped.push({ id: row.id, status: row.status, reason: 'not a forward transition for an agent mailbox' })
+        continue
+      }
+      await db.run(
+        status === 'delivered'
+          ? `UPDATE watchdog_relay_messages SET status = 'delivered', delivered_at = ? WHERE id = ?`
+          : `UPDATE watchdog_relay_messages SET status = 'read', read_at = ? WHERE id = ?`,
+        [nowIso, row.id],
+      )
+      acknowledged.push(row.id)
+    }
+    const missing = ids.filter((id) => !rows.some((row) => row.id === id))
+    return json(200, { ok: true, status, acknowledged, skipped, missing })
+  }
+
+  // -------------------------------------------------------------------------
   // Router
   // -------------------------------------------------------------------------
   const GET_ROUTES = {
@@ -4347,6 +4602,8 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/knowledge': handleKnowledgeGet,
     '/api/pm/evidence': handleEvidenceGet,
     '/api/pm/task-detail': handleTaskDetail,
+    '/api/pm/relay/inbox': handleRelayInbox,
+    '/api/pm/relay/thread': handleRelayThread,
   }
   const POST_ROUTES = {
     '/api/pm/focus': handleFocus,
@@ -4368,6 +4625,8 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/intake': handleIntake,
     '/api/pm/chat-update': handleChatUpdate,
     '/api/pm/relay/send': handleRelaySend,
+    '/api/pm/relay/review': handleRelayReview,
+    '/api/pm/relay/ack': handleRelayAck,
     '/api/pm/usage/record': handleUsageRecord,
     '/api/pm/task-binding': handleTaskBinding,
     '/api/pm/task-binding/rebind': handleTaskBindingRebind,
