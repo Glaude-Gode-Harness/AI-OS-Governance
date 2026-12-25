@@ -16,6 +16,7 @@ import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRouting
 import { createProfileApi, PROFILE_TOOLS, handleProfileTool } from './profile-api.mjs'
 import { createPayloadApi, PAYLOAD_TOOLS, handlePayloadTool } from './payload-api.mjs'
 import { REGISTRY_TOOLS, handleRegistryTool, createRegistryApi } from './registry.mjs'
+import { CONTAINER_INVOKE_TOOLS, handleContainerInvokeTool } from './container-invoke.mjs'
 import { MCP_TOOLS } from './tool-catalog.mjs'
 import { billingApi } from './billing-api.mjs'
 import {
@@ -345,8 +346,12 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null, aut
                           ? await handlePayloadTool(env, name, args)
                           : REGISTRY_TOOLS.some((tool) => tool.name === name)
                             ? await handleRegistryTool(env, name, args)
-                            : await callTool(env, name, args)
-    const text = JSON.stringify(result.ok ? result : { error: result.errors }, null, 2)
+                            : CONTAINER_INVOKE_TOOLS.some((tool) => tool.name === name)
+                              ? await handleContainerInvokeTool(env, name, args, { hostAuthorized })
+                              : await callTool(env, name, args)
+    // `errors` is the legacy array used by most tools; container_invoke returns a contract-shaped
+    // `error` object instead, so surface that in the text content as well (structuredContent already has it).
+    const text = JSON.stringify(result.ok ? result : { error: result.errors ?? result.error }, null, 2)
     return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: result, isError: !result.ok } })
   }
   return fail(-32601, `method not found: ${method}`)

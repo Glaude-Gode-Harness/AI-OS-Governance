@@ -519,6 +519,144 @@ The findings-mcp MCP read tools for this registry and the `wrangler d1 migration
 deploy step are a **separate follow-up**; this slice ships the migration file, the Worker
 routes, and the tests only.
 
+## Container invocation (`container_invoke`, migration 0049 — owner-approved, not applied)
+
+`container_invoke` is the thin structured MCP boundary from one existing runbook step to the
+Pingora AI OS gateway container (`pingora-aios-gateway`). It is one tool on this existing findings
+MCP server — no second MCP server, no gate engine, no new lap store. Raw `/v1/responses` is never
+exposed as the product contract. Design: `verification/container-engine/MCP-BOUNDARY.md`; readiness:
+`verification/lead/container-invoke-readiness.md`; approved contract: `verification/container-engine/MCP-BOUNDARY.md`.
+
+**Status:** branch-only (`feat/aios-container-invoke-20261224`; pushed, **PR #29 open, not merged**).
+Not deployed, no live D1 write, no secret set, migration 0049 not applied. The `pingora` endpoint row
+and `container:pingora-aios-gateway` Lap 0 token exist only in the test fixtures.
+
+**Owner decisions (2026-12-24):** the `container_invocation` table (migration 0049) is **approved**
+for idempotency/receipts; `container_invoke` is **Host-only**: it requires the legacy
+`FINDINGS_TOKEN` MCP path plus a valid `x-host-token` (`hostAuthorized`); production
+`race-team-findings` D1 is the source of truth for the runbooks/`project_payload`/`container_invocation`
+records; the experimental chat preview comes first. Owner-approved contract deviations below:
+`receiptRef = container_invocation:<callId>`, additive `internal_error` and `host_only` error codes,
+presence/shape-only output validation (not type or truth validation), and the capabilities wording.
+
+**Registration:** tool catalogue (`src/tool-catalog.mjs`), dispatch (`src/index.mjs`) and scope
+(`src/tool-scopes.mjs`). It is a **write** tool (it calls the model and records the idempotency /
+receipt row) and it is **Host-only**:
+
+- OAuth `mcp:read` tokens cannot list or call it (write-scope filter; `insufficient_scope`).
+- OAuth `mcp:write` tokens (Host-allowlisted clients only) can list it, but OAuth tokens never get
+  `hostAuthorized` — even if they send `x-host-token` — so the handler refuses them with `host_only`.
+- The legacy `FINDINGS_TOKEN` MCP path must send a valid `x-host-token` (`hostTokenOk` in
+  `index.mjs` sets `hostAuthorized`); without it, or with `HOST_TOKEN` unset, the call is refused
+  with `host_only` **before envelope validation, any D1 read or any gateway fetch**.
+
+**Handler (`src/container-invoke.mjs`), in order:**
+
+0. **Host gate (before everything else):** `hostAuthorized !== true` → `host_only`
+   (`container_invoke is Host-only: the legacy FINDINGS_TOKEN MCP path plus a valid x-host-token is
+   required`). No envelope processing, D1 read or gateway fetch happens for an unauthorized caller;
+   even a malformed envelope from an unauthorized caller is refused as `host_only`.
+1. Envelope validation before any D1 read or gateway fetch: `runbookId`, `stepKey`, `callId`,
+   `input` (object, not a prompt string), optional `payloadId`/`taskId` (one required), optional
+   `instruction` (≤2000), `model`, `capabilities`, `maxOutputTokens`; `additionalProperties:false`
+   (no caller URL/headers/body). Invalid → `invalid_input`, zero D1 calls, zero fetches.
+2. Config checks before D1: `AIOS_GATEWAY_CLIENT_TOKEN` (missing → `upstream_unavailable`), model
+   from `model` or `AIOS_GATEWAY_MODEL` (optional `AIOS_GATEWAY_MODELS` comma allowlist; optional
+   `AIOS_GATEWAY_TIMEOUT_MS`, default 60 s).
+3. D1 resolution: runbook active (`unknown_runbook`), active step (`unknown_step`), step's endpoint
+   must be the active `pingora` row with transport `streamable-http` and `container_invoke` in its
+   `tools` (`endpoint_not_container`); the gateway URL is built from that row only
+   (`https://…/v1/responses`; no http, credentials, query or hash). The step's gate
+   (`unknown_step` if missing) supplies `runbook_gates.output_schema` (`{ schema, required[] }`);
+   a missing/malformed output schema fails closed as `invalid_output` before any fetch.
+4. Lap 0: `project_payload` by `payloadId`, or the latest **active** payload
+   (`draft|posted|valid|invalid|blocked`) for `taskId`. `taskId` never falls back to a superseded
+   row: if the task has no active payload (missing, or only superseded rows), no row is selected
+   and the error says "no active Lap 0 record" (with `missingResources`, `missing_resources`). A
+   `payloadId` naming a superseded row is refused explicitly ("is superseded"). The selected row's
+   phase `0.resources` must include `container:pingora-aios-gateway`; otherwise
+   `missing_resources` with `missingResources`. No new lap table.
+5. Capabilities: requested `capabilities` must be a subset of the step's existing
+   `runbook_steps.plugin` grant, and the step's endpoint row must declare `container_invoke` in
+   `runbook_endpoints.tools`; extras → `invalid_input`. The grant may be the current
+   comma-separated list (`list_domains, classify_finding, bash`) or a stored JSON array of strings
+   (`["list_domains","classify_finding"]`); tokens are trimmed and empty tokens ignored. A
+   malformed JSON array or a non-string token fails closed (`invalid_input`, before any fetch;
+   even when no capabilities are requested). Granted capabilities are passed to the model as
+   declared context only; this handler does not execute a tool loop and sends no tool definitions
+   (tool execution stays control-plane/worker work).
+6. Idempotency (`container_invocation`, migration 0049): canonical input digest (SHA-256 over
+   sorted-key JSON including `callId`, payload/task ref, input, instruction, model, capabilities,
+   maxOutputTokens). Same `callId` + same digest replays the recorded result with no second gateway
+   call; same `callId` + different digest → `idempotency_conflict` before any fetch. Only validated
+   successes are recorded, so a transient failure can be retried with the same `callId`.
+7. Gateway call: `POST <D1 url>/v1/responses` with `x-aios-gateway-token` from
+   `AIOS_GATEWAY_CLIENT_TOKEN` only (no caller credentials, no `Authorization`), server-composed
+   Responses body (`model`, `instructions`, structured `input`/`output_schema`/`capabilities` as
+   JSON user content, `text.format` schema built from `{schema, required}` with each property an
+   empty schema `{}` — **no types** — `store:false`, optional `max_output_tokens`). Non-2xx →
+   `upstream_unavailable` with the HTTP status only; fetch failure/timeout → generic
+   `upstream_unavailable`; raw upstream bodies are never read/echoed.
+8. Output: extract assistant text from the Responses payload (REST `output[].content[]` or
+   `output_text`), accept optional code fencing, parse JSON, then check **presence/shape only**
+   against the gate `runbook_gates.output_schema`. That D1 value is a schema **name** plus a
+   **required-key list** (`{ schema, required[] }`), not a full JSON Schema: the check requires a
+   JSON object, every `required` key present and non-null, and `schema` to equal the gate name when
+   present; arrays/empty values are allowed. Types, nested shapes, formats, value semantics and a
+   step input-contract schema are **not** checked. `buildResponsesRequest` sends each required
+   property as `{}` (no type), so the model is not type-constrained either. This is **not**
+   JSON-Schema validation, **not** type validation and **not** claim-truth validation;
+   `outputSchema` in the result is only the gate schema name, and `output` must not be read by
+   downstream consumers as schema-validated data. They must do their own type/contract checks and
+   evidence re-resolution; gate verdicts stay with the existing runbook gates and independent
+   review (G5). Failure → `invalid_output` naming only schema/field names, never raw model text.
+9. Receipt: `{ endpointKey, transport, status, latencyMs, at, receiptRef }` with
+   `receiptRef = container_invocation:<callId>`; plus `result_json`/`receipt_json`,
+   `upstream_status`, `latency_ms`, `input_digest` and timestamps in `container_invocation`.
+
+**Errors (owner-approved contract):** the MCP-BOUNDARY codes `unknown_runbook`, `unknown_step`,
+`endpoint_not_container`, `missing_resources`, `invalid_input`, `idempotency_conflict`,
+`upstream_unavailable`, `invalid_output`, plus the additive `internal_error` (unexpected
+datastore/handler faults; generic message, e.g. missing receipt table → migration 0049 not applied)
+and `host_only` (this tool's Host-gate refusal, 403 semantics). Reported through the MCP tool result
+as `isError: true` with a contract-shaped `structuredContent` (`{ ok:false, callId, error }`) and
+matching text content. Error messages never include secrets, tokens, raw upstream/model bodies,
+stack traces or internal hosts.
+
+**Known limits (from review notes, non-blocking):** replay lookup runs after the live-state checks
+(runbook/endpoint/Lap 0/capability), so a changed live state can return a state error before a replay;
+a concurrent same-`callId` race may incur at-least-once model cost (the loser's gateway call has
+already happened; one row is kept and resolved by digest); `missingResources` always lists
+`container:pingora-aios-gateway` for `missing_resources`, including when no active payload exists
+(the message distinguishes "no active Lap 0 record", a `payloadId` naming a superseded row, and an
+active payload without the token); `callId` is echoed on `invalid_input` (bounded only by the
+message cap); no input-size/rate cap beyond `maxOutputTokens` and the gateway timeout; both
+`payloadId` and `taskId` may be supplied (`payloadId` wins); output validation is presence/shape-only
+as above — wrong-typed non-null required values pass and are not type- or truth-validated, and
+downstream consumers must validate types/contracts and re-resolve evidence themselves.
+
+**Migration `0049_container_invocation.sql` — owner-approved (2026-12-24), not yet applied.** It is
+a branch-only migration in this branch (PR #29 open) and requires the owner/Host migration path
+before any remote apply; it is not applied anywhere. The task/readiness note suggested `0040_container_invocation.sql`,
+but `0040_registry.sql` already exists and the applied chain runs through
+`0048_model_price_mai_code_2_variant.sql`, so the next free number is `0049` (renaming would need an
+owner-approved migration plan). The table is narrowly scoped to container-call idempotency and
+receipt fields; it deliberately does not reuse `receipt_reference` (approval-routing FKs) and is not
+a generic receipt or lap/gate store. `receiptRef = container_invocation:<callId>` names this table's
+row.
+
+**Owner/deploy steps (not done here):** the owner decisions are recorded (migration 0049 approved;
+Host-only `x-host-token`; production `race-team-findings` D1 is the source of truth; experimental
+chat preview first). Remaining live steps: apply migration 0049 through the owner/Host route; add
+the `pingora` endpoint row to `runbook_endpoints` and point the intended step's `endpoint_key` at it
+(or add a step) — existing steps point at `findings`/`local` and will be refused with
+`endpoint_not_container` until then; set `AIOS_GATEWAY_CLIENT_TOKEN` (+ `AIOS_GATEWAY_MODEL`,
+optionally `AIOS_GATEWAY_MODELS` / `AIOS_GATEWAY_TIMEOUT_MS`) on the findings Worker; add
+`container:pingora-aios-gateway` to the task's Lap 0 `project_payload` phase 0 resources (production
+records are G-239/T-808); deploy Pingora Worker/container then the findings Worker via the
+owner/Host route; run one live runbook-step call. The Responses request mapping and the live
+intercept/TLS path have not been exercised against a real OpenAI call.
+
 ## Deploy
 
 ```sh
@@ -590,14 +728,14 @@ validation goes over the private `AUTH_SERVER` service binding.
   **Host-only**: it is granted only to OAuth client ids in the auth Worker's `HOST_CLIENT_IDS`
   allowlist (empty by default) and is never minted for the advisor. `offline_access` is optional.
 - **Read-only guarantee:** an OAuth `mcp:read` token's `tools/list` contains only the 56 read tools;
-  `tools/call` on any of the 35 write tools returns an MCP error (`isError: true`) with
+  `tools/call` on any of the 36 write tools returns an MCP error (`isError: true`) with
   `error: "insufficient_scope"`, `requiredScope: "mcp:write"` before any handler runs. This applies
   to every write tool, including those that have no `x-host-token` gate in the legacy shared path.
 - **Legacy path unchanged:** `FINDINGS_TOKEN` (+ `x-host-token` for Host-only tools) still gets the
-  full 91-tool catalogue and the existing Host MCP path; OAuth tokens never receive `hostAuthorized`,
+  full 92-tool catalogue and the existing Host MCP path; OAuth tokens never receive `hostAuthorized`,
   so `x-host-token`-gated tools still require the Host path.
-- **Audit / receipts / operator docs:** `workers/mcp-auth/AUDIT.md` (full 91-tool read/write
-  inventory, auth gates, manifest-inert check), `workers/mcp-auth/RECEIPTS.md` (live verification),
+- **Audit / receipts / operator docs:** `workers/mcp-auth/AUDIT.md` (91-tool pre-container read/write
+  audit snapshot; the catalogue is 92 tools with `container_invoke`), `workers/mcp-auth/RECEIPTS.md` (live verification),
   `workers/mcp-auth/README.md`.
 
 ### Advisor client config
