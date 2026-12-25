@@ -418,35 +418,70 @@ test('missing gate row or unusable gate output_schema fails closed before fetch'
 // ---------------------------------------------------------------------------
 test('Lap 0: project_payload phase 0 must include container:pingora-aios-gateway', async () => {
   let env = buildEnv()
+  // Active payload without the token -> missing_resources naming the token.
   let result = await invoke(env, baseArgs({ payloadId: 'ply_noresource', callId: 'call-lap0-0001' }))
   assert.equal(result.result.error.code, 'missing_resources')
   assert.deepEqual(result.result.error.missingResources, [LAP0_CONTAINER_RESOURCE])
-  assert.match(result.result.error.message, /container:pingora-aios-gateway/)
+  assert.match(result.result.error.message, /do not include container:pingora-aios-gateway/)
   assert.equal(result.calls.length, 0)
 
   // taskId resolves the latest active payload (T-778 -> ply_noresource).
   result = await invoke(env, baseArgs({ payloadId: undefined, taskId: 'T-778', callId: 'call-lap0-0002' }))
   assert.equal(result.result.error.code, 'missing_resources')
+  assert.match(result.result.error.message, /do not include container:pingora-aios-gateway/)
   assert.equal(result.calls.length, 0)
 
-  // A superseded payload is not a usable Lap 0 record, even if it has the token.
+  // A payloadId naming a superseded row is refused explicitly (addressed by id).
   result = await invoke(env, baseArgs({ payloadId: 'ply_superseded', callId: 'call-lap0-0003' }))
   assert.equal(result.result.error.code, 'missing_resources')
-  assert.match(result.result.error.message, /superseded/)
+  assert.match(result.result.error.message, /is superseded/)
   assert.equal(result.calls.length, 0)
 
-  // taskId with only a superseded payload falls back to it and is refused too.
+  // taskId with only a superseded payload selects NO fallback row: the error says
+  // "no active Lap 0 record" rather than picking a row that can only be rejected.
   result = await invoke(env, baseArgs({ payloadId: undefined, taskId: 'T-779', callId: 'call-lap0-0004' }))
   assert.equal(result.result.error.code, 'missing_resources')
+  assert.match(result.result.error.message, /no active Lap 0 record/)
+  assert.match(result.result.error.message, /taskId T-779/)
+  assert.doesNotMatch(result.result.error.message, /ply_superseded is superseded/)
+  assert.deepEqual(result.result.error.missingResources, [LAP0_CONTAINER_RESOURCE])
   assert.equal(result.calls.length, 0)
 
-  // Unknown task / payload.
+  // taskId with no payload at all: same no-active-record error.
   result = await invoke(env, baseArgs({ payloadId: undefined, taskId: 'T-999', callId: 'call-lap0-0005' }))
   assert.equal(result.result.error.code, 'missing_resources')
+  assert.match(result.result.error.message, /no active Lap 0 record/)
+  assert.equal(result.calls.length, 0)
+
+  // payloadId that does not exist: no active Lap 0 record for that id.
   result = await invoke(env, baseArgs({ payloadId: 'ply_missing', callId: 'call-lap0-0006' }))
   assert.equal(result.result.error.code, 'missing_resources')
+  assert.match(result.result.error.message, /no active Lap 0 record/)
+  assert.match(result.result.error.message, /payloadId ply_missing/)
   assert.equal(result.calls.length, 0)
   assert.equal(rowCount(env), 0)
+
+  // taskId still prefers an active payload over a newer superseded one: the active
+  // payload lacking the token is selected (message names payload contents, not
+  // "no active record").
+  const insertPayload = env.__db.prepare(
+    `INSERT INTO project_payload (id, project_id, goal_id, task_id, title, department, level, payload_json, status, health, health_checks_json, revision, created_by, updated_by, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  )
+  insertPayload.run(
+    'ply_active_old', 'proj-race-team', null, 'T-781', 'active old', 'governance', 'feature',
+    JSON.stringify({ '0': { resources: ['repo:AI-OS-Governance'] } }), 'posted', 'healthy', '[]', 1, 'test', 'test', AT, AT,
+  )
+  insertPayload.run(
+    'ply_super_new', 'proj-race-team', null, 'T-781', 'superseded new', 'governance', 'feature',
+    JSON.stringify({ '0': { resources: ['container:pingora-aios-gateway'] } }), 'superseded', 'healthy', '[]', 2, 'test', 'test',
+    '2026-12-24T01:00:00.000Z', '2026-12-24T01:00:00.000Z',
+  )
+  result = await invoke(env, baseArgs({ payloadId: undefined, taskId: 'T-781', callId: 'call-lap0-0007' }))
+  assert.equal(result.result.error.code, 'missing_resources')
+  assert.match(result.result.error.message, /ply_active_old phase 0 resources do not include/)
+  assert.doesNotMatch(result.result.error.message, /no active Lap 0 record/)
+  assert.equal(result.calls.length, 0)
 })
 
 // ---------------------------------------------------------------------------
@@ -461,10 +496,94 @@ test('requested capabilities must be a subset of the step plugin grant', async (
   assert.equal(rowCount(env), 0)
 })
 
+test('capability grant accepts both the comma list and a JSON array of strings (tokens trimmed)', async () => {
+  const setPlugin = (env, plugin) => env.__db.prepare("UPDATE runbook_steps SET plugin = ? WHERE runbook_id = ? AND key = 'G4'").run(plugin, RUNBOOK)
+
+  // Existing comma-separated format, with whitespace around the tokens.
+  let env = buildEnv()
+  setPlugin(env, ' list_domains , classify_finding , bash ')
+  let result = await invoke(env, baseArgs({ callId: 'call-grant-0001' }), () => okResponse(VALID_OUTPUT))
+  assert.equal(result.result.ok, true, JSON.stringify(result.result?.error))
+  let structured = JSON.parse(JSON.parse(result.calls[0].init.body).input[0].content[0].text)
+  assert.deepEqual(structured.capabilities, ['list_domains', 'classify_finding'])
+
+  // Stored JSON array of strings (the format the old comma split broke on).
+  env = buildEnv()
+  setPlugin(env, JSON.stringify(['list_domains', 'classify_finding', 'bash']))
+  result = await invoke(env, baseArgs({ callId: 'call-grant-0002' }), () => okResponse(VALID_OUTPUT))
+  assert.equal(result.result.ok, true, JSON.stringify(result.result?.error))
+  structured = JSON.parse(JSON.parse(result.calls[0].init.body).input[0].content[0].text)
+  assert.deepEqual(structured.capabilities, ['list_domains', 'classify_finding'])
+
+  // JSON array with whitespace inside the strings: tokens are trimmed.
+  env = buildEnv()
+  setPlugin(env, '[" list_domains ", " classify_finding ", "bash"]')
+  result = await invoke(env, baseArgs({ callId: 'call-grant-0003' }), () => okResponse(VALID_OUTPUT))
+  assert.equal(result.result.ok, true, JSON.stringify(result.result?.error))
+
+  // A JSON array grant still denies an ungranted capability.
+  env = buildEnv()
+  setPlugin(env, JSON.stringify(['list_domains', 'classify_finding', 'bash']))
+  result = await invoke(env, baseArgs({ capabilities: ['web_search'], callId: 'call-grant-0004' }), () => okResponse(VALID_OUTPUT))
+  assert.equal(result.result.error.code, 'invalid_input')
+  assert.match(result.result.error.message, /capabilities not granted to step G4: web_search/)
+  assert.equal(result.calls.length, 0)
+  assert.equal(rowCount(env), 0)
+})
+
+test('malformed or non-string step plugin grants fail closed before fetch', async () => {
+  const cases = [
+    ['malformed JSON array (truncated)', '["list_domains", '],
+    ['malformed JSON array (bad literal)', '["list_domains", nope]'],
+    ['JSON array with number', '["list_domains", 42]'],
+    ['JSON array with null', '["list_domains", null]'],
+    ['JSON array with boolean', '["list_domains", true]'],
+    ['JSON array with object', '["list_domains", {"name":"bash"}]'],
+    ['JSON array with nested array', '["list_domains", ["bash"]]'],
+  ]
+  for (const [label, plugin] of cases) {
+    // Even when capabilities are requested, the malformed grant is refused.
+    let env = buildEnv()
+    env.__db.prepare("UPDATE runbook_steps SET plugin = ? WHERE runbook_id = ? AND key = 'G4'").run(plugin, RUNBOOK)
+    let result = await invoke(env, baseArgs({ callId: 'call-badgrant-0001' }), () => okResponse(VALID_OUTPUT))
+    assert.equal(result.result.ok, false, label)
+    assert.equal(result.result.error.code, 'invalid_input', `${label}: ${JSON.stringify(result.result)}`)
+    assert.match(result.result.error.message, /plugin grant is unusable/, label)
+    assert.equal(result.calls.length, 0, `${label}: must not call the gateway`)
+    assert.equal(rowCount(env), 0, `${label}: must not write a receipt`)
+
+    // Fail closed even when the caller requests no capabilities: a malformed
+    // stored grant is not silently treated as an empty/valid grant.
+    env = buildEnv()
+    env.__db.prepare("UPDATE runbook_steps SET plugin = ? WHERE runbook_id = ? AND key = 'G4'").run(plugin, RUNBOOK)
+    result = await invoke(env, baseArgs({ capabilities: [], callId: 'call-badgrant-0002' }), () => okResponse(VALID_OUTPUT))
+    assert.equal(result.result.ok, false, label)
+    assert.equal(result.result.error.code, 'invalid_input', label)
+    assert.match(result.result.error.message, /plugin grant is unusable/, label)
+    assert.equal(result.calls.length, 0, label)
+    assert.equal(rowCount(env), 0, label)
+  }
+
+  // An empty JSON array is a valid empty grant: no capabilities are granted.
+  let env = buildEnv()
+  env.__db.prepare("UPDATE runbook_steps SET plugin = ? WHERE runbook_id = ? AND key = 'G4'").run('[]', RUNBOOK)
+  let result = await invoke(env, baseArgs({ callId: 'call-badgrant-0003' }), () => okResponse(VALID_OUTPUT))
+  assert.equal(result.result.error.code, 'invalid_input')
+  assert.match(result.result.error.message, /capabilities not granted to step G4: list_domains, classify_finding/)
+  assert.equal(result.calls.length, 0)
+
+  // Empty plugin stays an empty grant (current behavior): a request with no
+  // capabilities is accepted.
+  env = buildEnv()
+  env.__db.prepare("UPDATE runbook_steps SET plugin = ? WHERE runbook_id = ? AND key = 'G4'").run('', RUNBOOK)
+  result = await invoke(env, baseArgs({ capabilities: [], callId: 'call-badgrant-0004' }), () => okResponse(VALID_OUTPUT))
+  assert.equal(result.result.ok, true, JSON.stringify(result.result?.error))
+})
+
 // ---------------------------------------------------------------------------
 // Success path
 // ---------------------------------------------------------------------------
-test('success: calls the D1 gateway URL with the server token, validates output, records the receipt', async () => {
+test('success: calls the D1 gateway URL with the server token, presence-checks output, records the receipt', async () => {
   const env = buildEnv()
   const args = baseArgs({ callId: 'call-success-0001' })
   const result = await invoke(env, args, () => okResponse(VALID_OUTPUT))
@@ -528,7 +647,7 @@ test('success: calls the D1 gateway URL with the server token, validates output,
   assert.equal(row.created_at, row.updated_at)
 })
 
-test('success: taskId resolves the active Lap 0 payload and the query string/path of the D1 URL are used', async () => {
+test('success: taskId resolves the active Lap 0 payload and the path of the D1 URL is used', async () => {
   const env = buildEnv()
   env.__db.prepare("UPDATE runbook_endpoints SET url = ? WHERE runbook_id = ? AND key = 'pingora'").run('https://gateway.worker.test/gw/', RUNBOOK)
   const args = baseArgs({ payloadId: undefined, taskId: 'T-777', callId: 'call-task-0001', capabilities: [] })
@@ -549,6 +668,34 @@ test('success accepts fenced JSON and the output_text helper shape', async () =>
   result = await invoke(env, baseArgs({ callId: 'call-helper-0001' }), () => helper)
   assert.equal(result.result.ok, true)
   assert.deepEqual(result.result.output, VALID_OUTPUT)
+})
+
+test('output check is presence/shape-only: no types are sent or checked, and no schema/truth validation is claimed', async () => {
+  const env = buildEnv()
+  // Every required key is present and non-null, but the values have the "wrong"
+  // types. Presence-only validation accepts them (a documented limit, not a type
+  // check): downstream consumers must do their own type/contract and truth checks.
+  const wrongTyped = { schema: 'research_findings@1', system: 42, capturedAt: { nested: true }, findings: 'not-an-array', extra: 'ignored' }
+  const result = await invoke(env, baseArgs({ callId: 'call-shape-0001' }), () => okResponse(wrongTyped))
+  assert.equal(result.isError, false)
+  assert.equal(result.result.ok, true)
+  assert.equal(result.result.outputSchema, 'research_findings@1', 'outputSchema is only the gate schema name')
+  assert.deepEqual(result.result.output, wrongTyped)
+
+  // The Responses request's structured-output hint is only a required-key list:
+  // each property is an empty schema ({}) with no type, so the model is not
+  // type-constrained either.
+  const sent = JSON.parse(result.calls[0].init.body)
+  assert.deepEqual(sent.text.format.schema.properties, { schema: {}, system: {}, capturedAt: {}, findings: {} })
+  assert.deepEqual(sent.text.format.schema.required, ['schema', 'system', 'capturedAt', 'findings'])
+  assert.equal(sent.text.format.schema.additionalProperties, true)
+
+  // Presence failures are still rejected: a null required value counts as absent.
+  const env2 = buildEnv()
+  const withNull = await invoke(env2, baseArgs({ callId: 'call-shape-0002' }), () => textResponse(JSON.stringify({ schema: 'research_findings@1', system: 'x', capturedAt: AT, findings: null })))
+  assert.equal(withNull.result.error.code, 'invalid_output')
+  assert.match(withNull.result.error.message, /missing required field: findings/)
+  assert.equal(rowCount(env2), 0)
 })
 
 // ---------------------------------------------------------------------------

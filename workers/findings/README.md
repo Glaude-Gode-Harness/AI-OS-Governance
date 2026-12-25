@@ -355,9 +355,9 @@ MCP server — no second MCP server, no gate engine, no new lap store. Raw `/v1/
 exposed as the product contract. Design: `verification/container-engine/MCP-BOUNDARY.md`; readiness:
 `verification/lead/container-invoke-readiness.md`; approved contract: `verification/container-engine/MCP-BOUNDARY.md`.
 
-**Status:** branch-only (`feat/aios-container-invoke-20261224`). Not merged, not deployed, no live
-D1 write, no secret set, migration 0049 not applied. The `pingora` endpoint row and
-`container:pingora-aios-gateway` Lap 0 token exist only in the test fixtures.
+**Status:** branch-only (`feat/aios-container-invoke-20261224`; pushed, **PR #29 open, not merged**).
+Not deployed, no live D1 write, no secret set, migration 0049 not applied. The `pingora` endpoint row
+and `container:pingora-aios-gateway` Lap 0 token exist only in the test fixtures.
 
 **Owner decisions (2026-12-24):** the `container_invocation` table (migration 0049) is **approved**
 for idempotency/receipts; `container_invoke` is **Host-only**: it requires the legacy
@@ -365,7 +365,7 @@ for idempotency/receipts; `container_invoke` is **Host-only**: it requires the l
 `race-team-findings` D1 is the source of truth for the runbooks/`project_payload`/`container_invocation`
 records; the experimental chat preview comes first. Owner-approved contract deviations below:
 `receiptRef = container_invocation:<callId>`, additive `internal_error` and `host_only` error codes,
-shape-only output validation, and the capabilities wording.
+presence/shape-only output validation (not type or truth validation), and the capabilities wording.
 
 **Registration:** tool catalogue (`src/tool-catalog.mjs`), dispatch (`src/index.mjs`) and scope
 (`src/tool-scopes.mjs`). It is a **write** tool (it calls the model and records the idempotency /
@@ -397,14 +397,22 @@ receipt row) and it is **Host-only**:
    (`https://…/v1/responses`; no http, credentials, query or hash). The step's gate
    (`unknown_step` if missing) supplies `runbook_gates.output_schema` (`{ schema, required[] }`);
    a missing/malformed output schema fails closed as `invalid_output` before any fetch.
-4. Lap 0: `project_payload` by `payloadId` (or latest active payload for `taskId`; superseded is
-   refused) phase `0.resources` must include `container:pingora-aios-gateway`; otherwise
+4. Lap 0: `project_payload` by `payloadId`, or the latest **active** payload
+   (`draft|posted|valid|invalid|blocked`) for `taskId`. `taskId` never falls back to a superseded
+   row: if the task has no active payload (missing, or only superseded rows), no row is selected
+   and the error says "no active Lap 0 record" (with `missingResources`, `missing_resources`). A
+   `payloadId` naming a superseded row is refused explicitly ("is superseded"). The selected row's
+   phase `0.resources` must include `container:pingora-aios-gateway`; otherwise
    `missing_resources` with `missingResources`. No new lap table.
 5. Capabilities: requested `capabilities` must be a subset of the step's existing
    `runbook_steps.plugin` grant, and the step's endpoint row must declare `container_invoke` in
-   `runbook_endpoints.tools`; extras → `invalid_input`. Granted capabilities are passed to the
-   model as declared context only; this handler does not execute a tool loop and sends no tool
-   definitions (tool execution stays control-plane/worker work).
+   `runbook_endpoints.tools`; extras → `invalid_input`. The grant may be the current
+   comma-separated list (`list_domains, classify_finding, bash`) or a stored JSON array of strings
+   (`["list_domains","classify_finding"]`); tokens are trimmed and empty tokens ignored. A
+   malformed JSON array or a non-string token fails closed (`invalid_input`, before any fetch;
+   even when no capabilities are requested). Granted capabilities are passed to the model as
+   declared context only; this handler does not execute a tool loop and sends no tool definitions
+   (tool execution stays control-plane/worker work).
 6. Idempotency (`container_invocation`, migration 0049): canonical input digest (SHA-256 over
    sorted-key JSON including `callId`, payload/task ref, input, instruction, model, capabilities,
    maxOutputTokens). Same `callId` + same digest replays the recorded result with no second gateway
@@ -413,16 +421,23 @@ receipt row) and it is **Host-only**:
 7. Gateway call: `POST <D1 url>/v1/responses` with `x-aios-gateway-token` from
    `AIOS_GATEWAY_CLIENT_TOKEN` only (no caller credentials, no `Authorization`), server-composed
    Responses body (`model`, `instructions`, structured `input`/`output_schema`/`capabilities` as
-   JSON user content, `text.format` JSON-schema built from `{schema, required}`, `store:false`,
-   optional `max_output_tokens`). Non-2xx → `upstream_unavailable` with the HTTP status only; fetch
-   failure/timeout → generic `upstream_unavailable`; raw upstream bodies are never read/echoed.
+   JSON user content, `text.format` schema built from `{schema, required}` with each property an
+   empty schema `{}` — **no types** — `store:false`, optional `max_output_tokens`). Non-2xx →
+   `upstream_unavailable` with the HTTP status only; fetch failure/timeout → generic
+   `upstream_unavailable`; raw upstream bodies are never read/echoed.
 8. Output: extract assistant text from the Responses payload (REST `output[].content[]` or
-   `output_text`), accept optional code fencing, parse JSON, validate the object against the gate
-   `output_schema` (`schema` must match when present; every `required` key present and non-null;
-   arrays/empty values allowed). **Shape-only validator** (owner-approved: no generic JSON-Schema
-   validator exists in the findings Worker; types/nested shapes and a step input-contract schema are
-   not checked) — no claim-truth check and no gate verdict. Failure → `invalid_output` naming only
-   schema/field names, never raw model text.
+   `output_text`), accept optional code fencing, parse JSON, then check **presence/shape only**
+   against the gate `runbook_gates.output_schema`. That D1 value is a schema **name** plus a
+   **required-key list** (`{ schema, required[] }`), not a full JSON Schema: the check requires a
+   JSON object, every `required` key present and non-null, and `schema` to equal the gate name when
+   present; arrays/empty values are allowed. Types, nested shapes, formats, value semantics and a
+   step input-contract schema are **not** checked. `buildResponsesRequest` sends each required
+   property as `{}` (no type), so the model is not type-constrained either. This is **not**
+   JSON-Schema validation, **not** type validation and **not** claim-truth validation;
+   `outputSchema` in the result is only the gate schema name, and `output` must not be read by
+   downstream consumers as schema-validated data. They must do their own type/contract checks and
+   evidence re-resolution; gate verdicts stay with the existing runbook gates and independent
+   review (G5). Failure → `invalid_output` naming only schema/field names, never raw model text.
 9. Receipt: `{ endpointKey, transport, status, latencyMs, at, receiptRef }` with
    `receiptRef = container_invocation:<callId>`; plus `result_json`/`receipt_json`,
    `upstream_status`, `latency_ms`, `input_digest` and timestamps in `container_invocation`.
@@ -439,15 +454,18 @@ stack traces or internal hosts.
 **Known limits (from review notes, non-blocking):** replay lookup runs after the live-state checks
 (runbook/endpoint/Lap 0/capability), so a changed live state can return a state error before a replay;
 a concurrent same-`callId` race may incur at-least-once model cost (the loser's gateway call has
-already happened; one row is kept and resolved by digest); `missingResources` lists
-`container:pingora-aios-gateway` even when no payload exists or it is superseded (the message says
-which); `callId` is echoed on `invalid_input` (bounded only by the message cap); no input-size/rate
-cap beyond `maxOutputTokens` and the gateway timeout; both `payloadId` and `taskId` may be supplied
-(`payloadId` wins); output validation is shape-only as above.
+already happened; one row is kept and resolved by digest); `missingResources` always lists
+`container:pingora-aios-gateway` for `missing_resources`, including when no active payload exists
+(the message distinguishes "no active Lap 0 record", a `payloadId` naming a superseded row, and an
+active payload without the token); `callId` is echoed on `invalid_input` (bounded only by the
+message cap); no input-size/rate cap beyond `maxOutputTokens` and the gateway timeout; both
+`payloadId` and `taskId` may be supplied (`payloadId` wins); output validation is presence/shape-only
+as above — wrong-typed non-null required values pass and are not type- or truth-validated, and
+downstream consumers must validate types/contracts and re-resolve evidence themselves.
 
 **Migration `0049_container_invocation.sql` — owner-approved (2026-12-24), not yet applied.** It is
-a branch-only migration in this branch and requires the owner/Host migration path before any remote
-apply; it is not applied anywhere. The task/readiness note suggested `0040_container_invocation.sql`,
+a branch-only migration in this branch (PR #29 open) and requires the owner/Host migration path
+before any remote apply; it is not applied anywhere. The task/readiness note suggested `0040_container_invocation.sql`,
 but `0040_registry.sql` already exists and the applied chain runs through
 `0048_model_price_mai_code_2_variant.sql`, so the next free number is `0049` (renaming would need an
 owner-approved migration plan). The table is narrowly scoped to container-call idempotency and

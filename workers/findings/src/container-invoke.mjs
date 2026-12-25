@@ -11,11 +11,13 @@
  *      `streamable-http` and `container_invoke` in its tool list; the gateway
  *      URL comes from that row only (never from the caller). Resolve the
  *      step's gate; the gate's `output_schema` is the output contract.
- *   3. Lap 0 check: the `project_payload` row (by payloadId or latest active
- *      taskId) phase 0 `resources` must include
- *      `container:pingora-aios-gateway`. No new lap store is added.
+ *   3. Lap 0 check: the `project_payload` row (by payloadId, or the latest
+ *      active payload for taskId; never a superseded fallback row) phase 0
+ *      `resources` must include `container:pingora-aios-gateway`. No new lap
+ *      store is added.
  *   4. Capability subset: requested `capabilities` must be granted by the
- *      step's existing `runbook_steps.plugin` list.
+ *      step's existing `runbook_steps.plugin` grant (comma-separated list or
+ *      JSON array of strings; malformed grants fail closed).
  *   5. Idempotency: look up `call_id` in `container_invocation` (branch-only
  *      migration 0049). Same callId + same canonical input digest replays the
  *      recorded result; same callId + different digest -> `idempotency_conflict`.
@@ -23,10 +25,11 @@
  *      `AIOS_GATEWAY_CLIENT_TOKEN` (`x-aios-gateway-token`); never forward
  *      caller credentials, never expose the provider key, never echo raw
  *      upstream bodies or model text in errors.
- *   7. Parse the Responses output text, validate the JSON object against the
- *      gate's `output_schema` (`schema` + `required` keys; shape only, not
- *      claim truth), record the invocation + receipt fields, and return the
- *      structured result.
+ *   7. Parse the Responses output text, check the JSON object for presence/
+ *      shape only against the gate's `output_schema` (a schema name + a
+ *      required-key list, not a full JSON Schema: required keys present and
+ *      non-null; no type, nested-shape or claim-truth validation), record the
+ *      invocation + receipt fields, and return the structured result.
  *
  * Access (owner decision 2026-12-24): `container_invoke` is **Host-only** and
  * requires the legacy `FINDINGS_TOKEN` MCP path plus `x-host-token`
@@ -71,7 +74,7 @@ export const CONTAINER_INVOKE_TOOLS = [
   {
     name: CONTAINER_INVOKE_TOOL,
     description:
-      'Host-only: invoke the Pingora AI OS gateway container for one existing runbook step through the structured MCP boundary. Requires the legacy FINDINGS_TOKEN MCP path with x-host-token (OAuth tokens are refused; OAuth mcp:read cannot see it). Validates the envelope server-side; resolves the runbook, step and the pingora endpoint row from D1 (URL from D1 only); requires the Lap 0 project_payload phase 0 resource container:pingora-aios-gateway; checks requested capabilities against the step plugin grant; calls the gateway Worker /v1/responses with the server-held x-aios-gateway-token; shape-validates the parsed model output against the step gate output_schema; records an idempotent call receipt (container_invocation, migration 0049). Returns { ok, callId, runbookId, stepKey, outputSchema, output, receipt } or a typed error (host_only, invalid_input, unknown_runbook, unknown_step, endpoint_not_container, missing_resources, idempotency_conflict, upstream_unavailable, invalid_output, internal_error). Raw /v1/responses is never exposed and no provider secret is returned.',
+      'Host-only: invoke the Pingora AI OS gateway container for one existing runbook step through the structured MCP boundary. Requires the legacy FINDINGS_TOKEN MCP path with x-host-token (OAuth tokens are refused; OAuth mcp:read cannot see it). Validates the envelope server-side; resolves the runbook, step and the pingora endpoint row from D1 (URL from D1 only); requires the Lap 0 project_payload phase 0 resource container:pingora-aios-gateway; checks requested capabilities against the step plugin grant (comma-separated list or JSON array of strings; malformed grants fail closed); calls the gateway Worker /v1/responses with the server-held x-aios-gateway-token; checks the parsed model output for presence/shape only against the step gate output_schema (required keys present and non-null; the gate value is a required-key list, not a JSON Schema, so types/nested shapes/truth are not validated); records an idempotent call receipt (container_invocation, migration 0049). Returns { ok, callId, runbookId, stepKey, outputSchema, output, receipt } or a typed error (host_only, invalid_input, unknown_runbook, unknown_step, endpoint_not_container, missing_resources, idempotency_conflict, upstream_unavailable, invalid_output, internal_error). Raw /v1/responses is never exposed and no provider secret is returned.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -208,20 +211,32 @@ function outputSchemaOf(gate) {
   return { ok: true, name: schema.schema.trim(), required: [...new Set(schema.required.map((key) => key.trim()))] }
 }
 
+/**
+ * Resolve the Lap 0 `project_payload` row.
+ * - payloadId addresses one row by id (a superseded row is still returned so
+ *   lap0Check can say specifically that it is superseded).
+ * - taskId resolves ONLY the latest active payload (draft/posted/valid/invalid/
+ *   blocked). If the task has no active payload (missing, or only superseded
+ *   rows), return null: never select a superseded fallback row that lap0Check
+ *   could only reject, so the error can say "no active Lap 0 record".
+ */
 async function resolvePayload(db, { payloadId, taskId }) {
   if (payloadId !== undefined) {
     return db.prepare('SELECT id, task_id, status, payload_json FROM project_payload WHERE id = ?').bind(payloadId).first()
   }
-  const active = await db.prepare(
+  return db.prepare(
     "SELECT id, task_id, status, payload_json FROM project_payload WHERE task_id = ? AND status IN ('draft','posted','valid','invalid','blocked') ORDER BY updated_at DESC, revision DESC LIMIT 1",
   ).bind(taskId).first()
-  if (active) return active
-  return db.prepare('SELECT id, task_id, status, payload_json FROM project_payload WHERE task_id = ? ORDER BY updated_at DESC, revision DESC LIMIT 1').bind(taskId).first()
 }
 
 /** Lap 0: project_payload phase 0 resources must include the container resource token. */
-function lap0Check(payloadRow) {
-  if (!payloadRow) return { ok: false, reason: 'no project_payload (Lap 0 record) was found for payloadId/taskId; Lap 0 must declare ' + LAP0_CONTAINER_RESOURCE }
+function lap0Check(payloadRow, selector = {}) {
+  if (!payloadRow) {
+    const which = selector.payloadId !== undefined
+      ? `payloadId ${selector.payloadId}`
+      : `taskId ${selector.taskId} (missing, or the task has only superseded payloads)`
+    return { ok: false, reason: `no active Lap 0 record was found for ${which}; Lap 0 must declare ${LAP0_CONTAINER_RESOURCE}` }
+  }
   if (payloadRow.status === 'superseded') return { ok: false, reason: `project_payload ${payloadRow.id} is superseded; use the live Lap 0 record that declares ${LAP0_CONTAINER_RESOURCE}` }
   const payload = parseJson(payloadRow.payload_json)
   const phase0 = isObj(payload) && isObj(payload['0']) ? payload['0'] : null
@@ -232,23 +247,57 @@ function lap0Check(payloadRow) {
   return { ok: true, payloadId: payloadRow.id }
 }
 
-function stepGrant(step) {
+/** Normalize already-parsed grant tokens: strings only; trim; ignore empty tokens. */
+function tokensToGrant(tokens) {
   const granted = new Set()
-  for (const token of String(step.plugin ?? '').split(',')) {
+  for (const token of tokens) {
+    if (typeof token !== 'string') return { ok: false, reason: 'contains a non-string token' }
     const name = token.trim()
     if (name) granted.add(name)
   }
-  return granted
+  return { ok: true, granted }
+}
+
+/**
+ * Parse a step's existing `runbook_steps.plugin` grant into a capability set.
+ * Current rows use a comma-separated list (`list_domains, classify_finding, bash`).
+ * A stored JSON array of strings (`["list_domains","classify_finding"]`) is also
+ * accepted, so a row stored in that form is not split into broken tokens.
+ * Tokens are trimmed. A malformed JSON array, a non-array JSON value, a
+ * non-string raw value or a non-string array item fails closed (`ok:false`),
+ * never silently granting or denying a capability.
+ */
+function stepGrant(step) {
+  const raw = step?.plugin
+  if (raw === null || raw === undefined) return { ok: true, granted: new Set() }
+  if (Array.isArray(raw)) return tokensToGrant(raw)
+  if (typeof raw !== 'string') return { ok: false, reason: 'is not a string or JSON array of strings' }
+  const text = raw.trim()
+  if (!text) return { ok: true, granted: new Set() }
+  if (text.startsWith('[')) {
+    let parsed
+    try { parsed = JSON.parse(text) } catch { return { ok: false, reason: 'malformed JSON array' } }
+    if (!Array.isArray(parsed)) return { ok: false, reason: 'starts with [ but is not a JSON array' }
+    return tokensToGrant(parsed)
+  }
+  return tokensToGrant(text.split(','))
 }
 
 function checkCapabilities(requested, step) {
+  const grant = stepGrant(step)
+  if (!grant.ok) return { ok: false, malformed: true, reason: grant.reason }
   if (!Array.isArray(requested) || requested.length === 0) return { ok: true }
-  const granted = stepGrant(step)
-  const missing = requested.filter((capability) => !granted.has(capability))
+  const missing = requested.filter((capability) => !grant.granted.has(capability))
   return missing.length ? { ok: false, missing } : { ok: true }
 }
 
-/** Shape validation against the gate output_schema (not a claim-truth check). */
+/**
+ * Presence/shape check against the gate output_schema — not a schema engine and
+ * not a claim-truth check. The gate's `output_schema` is only a schema name plus
+ * a required-key list; this checks that the output is a JSON object, every
+ * required key is present and non-null, and `schema` matches when present.
+ * Types, nested shapes, formats and value truth are NOT checked.
+ */
 function validateOutput(output, spec) {
   if (!isObj(output)) return { ok: false, issues: ['output must be a JSON object'] }
   const issues = []
@@ -293,11 +342,16 @@ function stripCodeFence(text) {
 /**
  * Compose the internal OpenAI Responses request. The caller never supplies a
  * raw /v1/responses body, URL, headers or model key; default instructions ask
- * for one JSON object matching the gate's output schema. The structured input
- * and declared capabilities are sent as JSON in the user content. This mapping
- * is a proposal: no live OpenAI call is made by the branch tests.
+ * for one JSON object for the gate's output contract. The gate's `output_schema`
+ * is only a name + required-key list, so `text.format.schema` sends each
+ * required key as an empty schema (`properties: { key: {} }`, no types): the
+ * model is not type-constrained and output validation is presence/shape only.
+ * The structured input and declared capabilities are sent as JSON in the user
+ * content. This mapping is a proposal: no live OpenAI call is made by the
+ * branch tests.
  */
 function buildResponsesRequest({ model, args, spec }) {
+  // Required-key list, not a JSON Schema: each property is {} with no type.
   const properties = {}
   for (const key of spec.required) properties[key] = {}
   const formatName = spec.name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'structured_output'
@@ -384,15 +438,20 @@ export async function handleContainerInvokeTool(env, name, args = {}, { hostAuth
     const spec = outputSchemaOf(gate)
     if (!spec.ok) return failure(callId, 'invalid_output', `runbook gate ${gate.key} has no usable output_schema; refusing to call the container`)
 
-    // 3. Lap 0 resource check (reuses project_payload; no new lap store).
+    // 3. Lap 0 resource check (reuses project_payload; no new lap store; taskId
+    // resolves active payloads only and never falls back to a superseded row).
     const payloadRow = await resolvePayload(db, args)
-    const lap0 = lap0Check(payloadRow)
+    const lap0 = lap0Check(payloadRow, args)
     if (!lap0.ok) return failure(callId, 'missing_resources', lap0.reason, { missingResources: [LAP0_CONTAINER_RESOURCE] })
 
-    // 4. Capability subset of the step's existing plugin grant.
+    // 4. Capability subset of the step's existing plugin grant (comma list or
+    // JSON array of strings; a malformed stored grant fails closed).
     const capabilities = Array.isArray(args.capabilities) ? args.capabilities : []
     const capabilityResult = checkCapabilities(capabilities, step)
     if (!capabilityResult.ok) {
+      if (capabilityResult.malformed) {
+        return failure(callId, 'invalid_input', `step ${step.key} plugin grant is unusable: ${capabilityResult.reason}`)
+      }
       return failure(callId, 'invalid_input', `capabilities not granted to step ${step.key}: ${capabilityResult.missing.join(', ')}`)
     }
 
@@ -439,7 +498,8 @@ export async function handleContainerInvokeTool(env, name, args = {}, { hostAuth
       return failure(callId, 'upstream_unavailable', `gateway returned HTTP ${status || 'error'}`)
     }
 
-    // 7. Parse + validate the model output at the MCP boundary.
+    // 7. Parse + presence/shape-check the model output at the MCP boundary
+    // (required keys present and non-null; no type, nested-shape or truth check).
     let payload
     try { payload = await response.json() } catch { return failure(callId, 'invalid_output', 'gateway response was not valid JSON') }
     const text = extractOutputText(payload)
