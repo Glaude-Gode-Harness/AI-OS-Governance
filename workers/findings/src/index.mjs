@@ -17,6 +17,7 @@ import { createProfileApi, PROFILE_TOOLS, handleProfileTool } from './profile-ap
 import { createPayloadApi, PAYLOAD_TOOLS, handlePayloadTool } from './payload-api.mjs'
 import { REGISTRY_TOOLS, handleRegistryTool, createRegistryApi } from './registry.mjs'
 import { MCP_TOOLS } from './tool-catalog.mjs'
+import { billingApi } from './billing-api.mjs'
 import {
   READ_SCOPE, filterToolsForScopes, scopeAllowsTool, writeScopeRefusal, hasReadScope,
 } from './tool-scopes.mjs'
@@ -25,7 +26,7 @@ import { OAuthResourceServer, insufficientScope } from '@cloudflare/workers-oaut
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-  'access-control-allow-headers': 'authorization,content-type,x-actor,x-host-token,x-owner-approval',
+  'access-control-allow-headers': 'authorization,content-type,x-actor,x-host-token,x-owner-approval,idempotency-key,x-api-key,x-admin-token',
   'access-control-max-age': '86400',
 }
 
@@ -355,8 +356,12 @@ async function handleApi(request, env, url) {
   const path = url.pathname.replace(/\/+$/, '') || '/'
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
   if (path === '/health') return json({ ok: true, service: 'race-team-findings', time: now() })
-  if (path === '/' && request.method === 'GET') {
-    return json({ service: 'race-team-findings', schema: 'research_findings@1', endpoints: ['GET /api/approval-routing/policy', 'POST /api/approval-routing/policy', 'POST /api/approval-routing/resolve', 'GET/POST /api/approval-routing/plan-envelopes', 'GET /api/approval-routing/steps/by-request', 'POST /api/approval-routing/independent-decisions', 'POST /api/approval-routing/gate-results', 'POST /api/approval-routing/receipts', 'GET /api/approval-routing/readback', 'GET /api/findings', 'POST /api/findings', 'GET /api/findings/:id', 'PATCH /api/findings/:id', 'DELETE /api/findings/:id', 'POST /api/findings/:id/classify', 'GET /api/stats', 'GET /api/domains', 'POST /api/import', 'GET /api/agents', 'POST /api/agents', 'GET /api/agents/:id', 'POST /api/agents/:id/runs', 'GET /api/leaderboard', 'GET /api/messages', 'POST /api/messages', 'GET /api/agents/:id/history', 'GET /api/agents/:id/peers', 'GET /api/planning/assignments', 'POST /api/planning/assignments', 'POST /api/planning/assignments/:id/claim', 'POST /api/planning/assignments/:id/complete', 'GET /api/planning/artifacts', 'POST /api/planning/artifacts', 'GET /api/roles', 'POST /api/roles', 'GET /api/roles/:id', 'POST /api/roles/:id/components', 'DELETE /api/roles/:id/components/:componentId', 'GET /api/runbooks', 'POST /api/runbooks', 'GET /api/runbooks/:id', 'PATCH /api/runbooks/:id', 'GET /api/runbooks/:id/events', 'GET /api/memory/settings', 'PUT /api/memory/settings', 'GET /api/memory/health', 'POST /api/memory/health', 'POST /mcp'] })
+  // Pre-determined deployment subdomains: `/` on admin.glaudegode.com / billing.glaudegode.com is
+  // routed to the billing control plane below (admin/customer page), not the findings root JSON.
+  const requestHost = (url.hostname || '').toLowerCase()
+  const billingHostRoot = path === '/' && (requestHost === 'admin.glaudegode.com' || requestHost === 'billing.glaudegode.com')
+  if (path === '/' && request.method === 'GET' && !billingHostRoot) {
+    return json({ service: 'race-team-findings', schema: 'research_findings@1', endpoints: ['GET /api/approval-routing/policy', 'POST /api/approval-routing/policy', 'POST /api/approval-routing/resolve', 'GET/POST /api/approval-routing/plan-envelopes', 'GET /api/approval-routing/steps/by-request', 'POST /api/approval-routing/independent-decisions', 'POST /api/approval-routing/gate-results', 'POST /api/approval-routing/receipts', 'GET /api/approval-routing/readback', 'GET /api/findings', 'POST /api/findings', 'GET /api/findings/:id', 'PATCH /api/findings/:id', 'DELETE /api/findings/:id', 'POST /api/findings/:id/classify', 'GET /api/stats', 'GET /api/domains', 'POST /api/import', 'GET /api/agents', 'POST /api/agents', 'GET /api/agents/:id', 'POST /api/agents/:id/runs', 'GET /api/leaderboard', 'GET /api/messages', 'POST /api/messages', 'GET /api/agents/:id/history', 'GET /api/agents/:id/peers', 'GET /api/planning/assignments', 'POST /api/planning/assignments', 'POST /api/planning/assignments/:id/claim', 'POST /api/planning/assignments/:id/complete', 'GET /api/planning/artifacts', 'POST /api/planning/artifacts', 'GET /api/roles', 'POST /api/roles', 'GET /api/roles/:id', 'POST /api/roles/:id/components', 'DELETE /api/roles/:id/components/:componentId', 'GET /api/runbooks', 'POST /api/runbooks', 'GET /api/runbooks/:id', 'PATCH /api/runbooks/:id', 'GET /api/runbooks/:id/events', 'GET /api/memory/settings', 'PUT /api/memory/settings', 'GET /api/memory/health', 'POST /api/memory/health', 'GET /admin', 'GET /billing', 'GET /admin/api/config', 'POST /admin/api/config', 'GET /admin/api/config/audit', 'GET/POST /admin/api/orgs', 'GET/POST /admin/api/seats', 'GET/POST /admin/api/request-classes', 'GET/POST /admin/api/keys', 'POST /admin/api/keys/:keyId/revoke', 'GET /admin/api/ledger', 'GET /admin/api/ledger/:requestId', 'GET /admin/api/ledger/export.csv', 'GET /admin/api/ledger/export.json', 'POST /admin/api/ledger/:requestId/reconcile', 'GET /admin/api/routing', 'GET /admin/api/audit', 'GET/POST /admin/api/credential-references', 'GET/POST /admin/api/egress-dispositions', 'POST /v1/requests', 'GET /v1/requests', 'GET /v1/requests/:requestId', 'POST /v1/requests/:requestId/call-plan', 'POST /v1/requests/:requestId/calls', 'POST /v1/requests/:requestId/accept', 'POST /v1/requests/:requestId/reject', 'POST /v1/requests/:requestId/close', 'POST /v1/requests/:requestId/class-change', 'GET /v1/usage', 'GET /v1/usage/export.csv', 'GET /v1/usage/export.json', 'POST /mcp'] })
   }
   if (path === '/mcp') {
     if (request.method !== 'POST') return json({ error: 'MCP uses POST JSON-RPC (streamable HTTP)' }, 405)
@@ -370,6 +375,16 @@ async function handleApi(request, env, url) {
     if (request.method !== 'GET' && !hostTokenOk(request, env)) return unauthorized()
     const watchdogResponse = await handleWatchdogApi(request, env, url)
     return watchdogResponse ? json(watchdogResponse.body, watchdogResponse.status) : json({ error: 'not found' }, 404)
+  }
+  // Billing control plane (migration 0052): separate auth boundaries mounted BEFORE the
+  // /api/* FINDINGS_TOKEN guard. `/admin` and `/admin/api/*` require ADMIN_TOKEN (never
+  // FINDINGS_TOKEN, HOST_TOKEN or a tenant key); `/billing` and `/v1/*` authenticate ONLY
+  // issued per-org/env API keys. Existing `/api/*` routes are unchanged.
+  // Billing control plane pages/APIs, plus the pre-determined deployment subdomains:
+  // admin.glaudegode.com/ -> admin page, billing.glaudegode.com/ -> customer page (same HTML as
+  // /admin and /billing). /admin, /billing, /admin/api/* and /v1/* work on every host.
+  if (billingHostRoot || path === '/admin' || path.startsWith('/admin/') || path === '/billing' || path.startsWith('/v1/')) {
+    return billingApi(request, env, url)
   }
   if (!path.startsWith('/api/')) return json({ error: 'not found' }, 404)
   if (!tokenOk(request, env)) return unauthorized()
