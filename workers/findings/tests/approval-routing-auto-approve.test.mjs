@@ -71,7 +71,13 @@ test('a covered low-risk operation is decided by the policy', () => {
 test('any set risk flag falls closed to the owner, whatever the rule says', () => {
   for (const flag of ['sensitive', 'destructive', 'irreversible']) {
     const resolved = resolvePolicyRoute(
-      policyRow(policy([{ ...SAFE_RULE, match: { operations: ['planning_assignment_create'] } }])),
+      // Well-formed rule: it declares the flags it excludes, so the policy validates and
+      // is active. The guard must still fire on a *set* flag at resolution time — that is
+      // the defence in depth, not the validator.
+      policyRow(policy([{
+        ...SAFE_RULE,
+        match: { operations: ['planning_assignment_create'], noRiskFlags: ['irreversible', 'destructive', 'sensitive'] },
+      }])),
       { operation: 'planning_assignment_create', provider: 'race_team_findings', risk: { [flag]: true }, scopeClasses: [] },
       { mode: 'enforce', strictness: 'moderate', enabled: true },
     )
@@ -83,7 +89,10 @@ test('any set risk flag falls closed to the owner, whatever the rule says', () =
 test('a privileged provider mutation never auto-approves', () => {
   for (const operation of ['deploy_worker', 'apply_migration', 'create_resource']) {
     const resolved = resolvePolicyRoute(
-      policyRow(policy([{ ...SAFE_RULE, match: { operations: [operation] } }])),
+      policyRow(policy([{
+        ...SAFE_RULE,
+        match: { operations: [operation], noRiskFlags: ['irreversible', 'destructive', 'sensitive'] },
+      }])),
       { operation, provider: 'cloudflare', risk: {}, scopeClasses: [] },
       { mode: 'enforce', strictness: 'moderate', enabled: true },
     )
