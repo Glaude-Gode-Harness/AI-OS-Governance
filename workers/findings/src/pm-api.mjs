@@ -4592,6 +4592,156 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
 
   // -------------------------------------------------------------------------
   // Router
+  // GET /api/pm/watchdog/status — one read for the Watchdog command view: the owner's posture,
+  // what waits on a person (approvals and the relay inbox), and how much is queued for agents.
+  // The view used to call a route nothing served; this is that route.
+  async function handleWatchdogStatus(request, env, db, url, nowIso) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (url.searchParams.get('projectId') || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID).trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    clockIso = nowIso
+    const posture = await loadWatch(db)
+    const approvals = await loadApprovals(db, projectId)
+    const toWatchdog = await db.first(
+      `SELECT SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued
+         FROM watchdog_relay_messages WHERE recipient_kind = 'watchdog'`,
+    )
+    const toAgents = await db.first(
+      `SELECT SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+              SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
+              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+         FROM watchdog_relay_messages WHERE recipient_kind = 'agent'`,
+    )
+    return json(200, {
+      ok: true,
+      projectId,
+      posture,
+      approvals,
+      relay: {
+        awaitingReview: Number(toWatchdog?.pending ?? 0),
+        queuedToWatchdog: Number(toWatchdog?.queued ?? 0),
+        queuedToAgents: Number(toAgents?.queued ?? 0),
+        deliveredToAgents: Number(toAgents?.delivered ?? 0),
+        blockedToAgents: Number(toAgents?.blocked ?? 0),
+      },
+      resolvedAt: nowIso,
+    })
+  }
+
+  // POST /api/pm/watchdog/chat — the Watchdog command view's question, answered from live data.
+  //
+  // The view could show posture but had no transport to ask anything, so it said so. This is the
+  // transport, and it is deliberately not a model call: the Host holds no model binding, and its
+  // own rule is that no metric is invented. Every sentence below comes from a read in this
+  // request, and the reply names what it cannot do (rule changes, approvals, credentials) rather
+  // than pretending. The exchange is recorded in memory_events, where getWatchdogState reads the
+  // watchdog's history, so the owner can see afterwards what was asked and answered.
+  async function handleWatchdogChat(request, env, db, url, nowIso, actor) {
+    const parsed = await parseBody(request)
+    if (parsed.error) return parsed.error
+    const body = parsed.body
+    const keyCheck = checkKeys(body, {
+      required: ['message'],
+      allowed: ['message', 'projectId', 'threadId'],
+    })
+    const errors = [...keyCheck.errors]
+    if (body.message !== undefined && !multiLine(body.message, 2000)) {
+      errors.push('message must be a non-empty string of at most 2000 characters')
+    }
+    if (body.projectId !== undefined && body.projectId !== null && !singleLine(body.projectId, 120)) {
+      errors.push('projectId must be a single-line string of at most 120 characters or null')
+    }
+    if (body.threadId !== undefined && body.threadId !== null && !singleLine(body.threadId, 200)) {
+      errors.push('threadId must be a single-line string of at most 200 characters or null')
+    }
+    if (errors.length > 0) return fail(400, 'validation_failed', { errors })
+
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (body.projectId || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID).trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    clockIso = nowIso
+
+    const posture = await loadWatch(db)
+    const approvals = await loadApprovals(db, projectId)
+    const toWatchdog = await db.first(
+      `SELECT SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued
+         FROM watchdog_relay_messages WHERE recipient_kind = 'watchdog'`,
+    )
+    const toAgents = await db.first(
+      `SELECT SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+              SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered
+         FROM watchdog_relay_messages WHERE recipient_kind = 'agent'`,
+    )
+    // The rule store is the governance table; a deployment without it reports that, never zero.
+    let activeRules = null
+    try {
+      const row = await db.first(`SELECT COUNT(*) AS n FROM governance_rules WHERE status = 'active'`)
+      activeRules = Number(row?.n ?? 0)
+    } catch {
+      activeRules = null
+    }
+
+    const relay = {
+      awaitingReview: Number(toWatchdog?.pending ?? 0),
+      queuedToWatchdog: Number(toWatchdog?.queued ?? 0),
+      queuedToAgents: Number(toAgents?.queued ?? 0),
+      deliveredToAgents: Number(toAgents?.delivered ?? 0),
+    }
+    const pendingApprovals = Number(approvals?.pending ?? 0)
+    const postureLine = posture.available
+      ? `Posture: ${posture.enabled ? 'enabled' : 'disabled'}, mode ${posture.mode ?? 'unknown'}, strictness ${posture.strictness ?? 'unknown'} (revision ${posture.revision ?? 'unknown'}).`
+      : `Posture: unavailable — ${posture.reason ?? 'not reported'}.`
+    const approvalLine = `Approvals: ${pendingApprovals} awaiting an owner decision.`
+    const relayLine = `Relay: ${relay.awaitingReview} message(s) awaiting review, ${relay.queuedToWatchdog} queued to the watchdog, ${relay.queuedToAgents} queued to agents, ${relay.deliveredToAgents} delivered.`
+    const ruleLine = activeRules === null
+      ? 'Rules: the governance_rules table is not readable on this deployment.'
+      : `Rules: ${activeRules} active.`
+
+    // Lead with what was asked; report everything if the question is open-ended.
+    const asked = body.message.trim().toLowerCase()
+    const lead = /approv|decision|pending/.test(asked) ? approvalLine
+      : /relay|agent|message|reply|stuck|block/.test(asked) ? relayLine
+        : /rule|policy/.test(asked) ? ruleLine
+          : /posture|mode|enforce|observe|watchdog/.test(asked) ? postureLine
+            : postureLine
+    const rest = [postureLine, approvalLine, relayLine, ruleLine].filter((line) => line !== lead)
+    const reply = [
+      lead,
+      ...rest,
+      'This chat reports live state only. Rule changes, approvals, worker pauses and credential actions are not executed here — they go through the owner approval route.',
+    ].join('\n')
+
+    const toolsUsed = ['watch_posture', 'approvals', 'relay_counts', ...(activeRules === null ? [] : ['rule_count'])]
+    try {
+      await db.run(
+        `INSERT INTO memory_events (id, scope, project_id, action, detail, actor, at) VALUES (?,?,?,?,?,?,?)`,
+        [
+          `evt_${crypto.randomUUID()}`, 'project', projectId, 'watchdog',
+          JSON.stringify({ question: body.message.trim().slice(0, 500), toolsUsed, pendingApprovals, relay }),
+          actor || 'watchdog-chat', nowIso,
+        ],
+      )
+    } catch {
+      // The audit row is best-effort: an unreadable memory_events table must not swallow the reply.
+    }
+
+    return json(200, {
+      ok: true,
+      projectId,
+      threadId: body.threadId ?? null,
+      reply,
+      toolsUsed,
+      posture,
+      approvals: { pending: pendingApprovals, items: approvals?.items ?? [] },
+      relay,
+      answeredAt: nowIso,
+    })
+  }
+
   // -------------------------------------------------------------------------
   const GET_ROUTES = {
     '/api/pm/bootstrap': handleBootstrap,
@@ -4604,6 +4754,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/task-detail': handleTaskDetail,
     '/api/pm/relay/inbox': handleRelayInbox,
     '/api/pm/relay/thread': handleRelayThread,
+    '/api/pm/watchdog/status': handleWatchdogStatus,
   }
   const POST_ROUTES = {
     '/api/pm/focus': handleFocus,
@@ -4625,6 +4776,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/intake': handleIntake,
     '/api/pm/chat-update': handleChatUpdate,
     '/api/pm/relay/send': handleRelaySend,
+    '/api/pm/watchdog/chat': handleWatchdogChat,
     '/api/pm/relay/review': handleRelayReview,
     '/api/pm/relay/ack': handleRelayAck,
     '/api/pm/usage/record': handleUsageRecord,
