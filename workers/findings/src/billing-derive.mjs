@@ -65,11 +65,24 @@ export async function sha256Hex(value) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/** Round a USD amount to 6 decimals (micro-dollar precision) for stable ledger sums. */
+/** Upper bound for a reconciled internal-cost actual (USD) — also bounds overflow (m3). */
+export const MAX_RECONCILED_COST_USD = 1_000_000
+
+/** Upper bound for tokens on one internal call (keeps cost math finite and bounded). */
+export const MAX_CALL_TOKENS = 10_000_000
+
+/**
+ * Round a USD amount to 6 decimals (micro-dollar precision) for stable ledger sums.
+ * Returns null for non-finite values or values whose micro-dollar scaling would overflow
+ * (e.g. 1e308 -> Infinity), so a huge number can never be stored/returned as Infinity.
+ */
 export function roundUsd(value) {
   const n = Number(value)
   if (!Number.isFinite(n)) return null
-  return Math.round((n + Number.EPSILON) * 1e6) / 1e6
+  if (Math.abs(n) > 1e12) return null
+  const scaled = Math.round((n + Math.sign(n) * Number.EPSILON) * 1e6)
+  if (!Number.isFinite(scaled)) return null
+  return scaled / 1e6
 }
 
 export function isHex64(value) {
@@ -322,13 +335,16 @@ export function computeCallCosts(
       cacheWrite * Number(priceRow.cache_write_usd_per_million) +
       tokensOut * Number(priceRow.output_usd_per_million)) /
     1_000_000
+  if (!Number.isFinite(cost)) return { list_cost_usd: null, rate_actual_usd: null }
   return { list_cost_usd: roundUsd(cost), rate_actual_usd: roundUsd(cost) }
 }
 
 function sumNullable(values) {
   if (values.length === 0) return 0
   if (values.some((value) => value === null || value === undefined || !Number.isFinite(Number(value)))) return null
-  return roundUsd(values.reduce((total, value) => total + Number(value), 0))
+  const total = values.reduce((sum, value) => sum + Number(value), 0)
+  if (!Number.isFinite(total)) return null
+  return roundUsd(total)
 }
 
 /**
@@ -633,11 +649,21 @@ export function buildCustomerUsageView({ orgId, ledgerRows, generatedAt }) {
 // CSV
 // ---------------------------------------------------------------------------
 
+/**
+ * Neutralize spreadsheet formula injection (m6): a text cell beginning with `=`, `+`, `-`,
+ * `@`, tab or CR is prefixed with a single quote so spreadsheet apps treat it as literal
+ * text. Numeric cells are numbers (a negative amount stays a number, not a formula).
+ */
+export function neutralizeCsvFormula(value) {
+  const text = String(value)
+  return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
+}
+
 export function csvCell(value) {
   if (value === null || value === undefined) return ''
   if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'number') return String(value)
-  const text = String(value)
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
+  const text = neutralizeCsvFormula(value)
   if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`
   return text
 }

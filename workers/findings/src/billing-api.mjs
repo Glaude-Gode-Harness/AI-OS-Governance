@@ -39,6 +39,8 @@ import {
 } from './billing-config.mjs'
 import {
   EGRESS_ALLOWLIST,
+  MAX_CALL_TOKENS,
+  MAX_RECONCILED_COST_USD,
   customerExportCsv,
   buildCustomerUsageView,
   customerRequestView,
@@ -64,6 +66,13 @@ import { resolveAdminToken, resolveHostTokens } from './billing-secrets.mjs'
 
 const ALLOWED_SCOPES_SET = new Set(ALLOWED_SCOPES)
 const ROLE_SET = new Set(ROLES)
+/** Pre-determined deployment subdomains: `/` serves the admin or customer page (same HTML). */
+const ADMIN_HOST = 'admin.glaudegode.com'
+const BILLING_HOST = 'billing.glaudegode.com'
+const BILLING_NETWORK_HOSTS = new Set([ADMIN_HOST, BILLING_HOST])
+/** Admin exports are never silently truncated: all matching rows are returned or the call
+ *  fails explicitly with 413 when above this hard safety bound. */
+const EXPORT_HARD_LIMIT = 100_000
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -350,9 +359,11 @@ async function effectiveLedger(env, requestId) {
   return dbFirst(env, 'SELECT * FROM request_ledger_effective WHERE request_id=?', requestId)
 }
 
-async function loadScopedRequest(env, requestId, orgId) {
+async function loadScopedRequest(env, requestId, orgId, envName) {
   const row = await dbFirst(env, 'SELECT * FROM billing_request WHERE request_id=?', requestId)
-  if (!row || row.org_id !== orgId) return null
+  // A key is scoped to its org AND its env (test|live): a test key can never read, report on,
+  // accept or reject a live request (and vice versa).
+  if (!row || row.org_id !== orgId || row.env !== envName) return null
   return row
 }
 
@@ -446,9 +457,10 @@ async function closeRequest(env, request, calls, spec) {
   })
   const quotedPriceUsd = roundUsd(Number(spec.quotedPriceUsd ?? request.quoted_price_usd))
   const customerPriceUsd = billableResult.billable ? quotedPriceUsd : 0
-  const acceptedAt = acceptanceResult === 'accepted' || acceptanceResult === 'rejected'
-    ? (spec.acceptedAt || closedAt)
-    : null
+  // accepted_at / accepted_by only exist for an accepted result. A rejection still records the
+  // deciding acceptance-authority seat (seat_id) and the rejecting key in request_event, but
+  // it was not an acceptance. closed_at / created_at are set below.
+  const acceptedAt = acceptanceResult === 'accepted' ? (spec.acceptedAt || closedAt) : null
   const latencyMs = deriveLatencyMs(calls, request.created_at, closedAt)
   const internalCalls = calls.map((call) => ({
     seq: call.seq,
@@ -460,6 +472,7 @@ async function closeRequest(env, request, calls, spec) {
     tokens_out: call.tokens_out,
     cache_read_tokens: call.cache_read_tokens,
     cache_write_tokens: call.cache_write_tokens,
+    context_tokens: call.context_tokens ?? call.tokens_in ?? 0,
     gateway_log_id: call.gateway_log_id ?? null,
     cost_estimate_usd: call.cost_estimate_usd ?? null,
     cost_actual_usd: call.cost_actual_usd ?? null,
@@ -484,8 +497,10 @@ async function closeRequest(env, request, calls, spec) {
     org_id: request.org_id,
     env: request.env,
     key_id: request.key_id,
-    seat_id: spec.seatId ?? null,
-    accepted_by: spec.acceptedBy ?? null,
+    // seat_id is the acceptance-authority seat that decided the result (accepted or rejected);
+    // accepted_by / accepted_at below are populated only for an accepted result (m4).
+    seat_id: (acceptanceResult === 'accepted' || acceptanceResult === 'rejected') ? (spec.seatId ?? null) : null,
+    accepted_by: acceptanceResult === 'accepted' ? (spec.acceptedBy ?? null) : null,
     request_class: request.request_class,
     request_class_version: request.request_class_version,
     config_version: request.config_version,
@@ -509,8 +524,9 @@ async function closeRequest(env, request, calls, spec) {
     internal_cost_estimate: costs.estimate,
     internal_cost_actual: costs.actual,
     reconciliation_delta: costs.delta,
-    reconciled_at: costs.actual !== null ? closedAt : null,
-    reconciliation_source: costs.source,
+    // Zero-call held/failed rows have nothing to reconcile: reconciled_at stays null (m4).
+    reconciled_at: calls.length > 0 && costs.actual !== null ? closedAt : null,
+    reconciliation_source: calls.length > 0 ? costs.source : null,
     provider_invoice_ref: null,
     equivalent_list_price: costs.list,
     quoted_price_usd: quotedPriceUsd,
@@ -605,10 +621,14 @@ async function holdRequest(env, request, calls, blockerInfo, { actor = null, ext
     eventType: 'held',
     eventPayload: { blocker: blockerInfo.blocker, dimension: blockerInfo.dimension, limit: blockerInfo.limit, requested: blockerInfo.requested, ...extraPayload },
   })
+  // "No fake 200s": a held result is a non-success. The HTTP status is 409 (not 2xx) and
+  // ok:false, while the body keeps the structured held disposition: named blocker, block
+  // details, billable:false, customer_price_usd:0, ledger id/revision and customer request.
   return {
-    status: 200,
+    status: 409,
     body: {
-      ok: true,
+      ok: false,
+      error: 'held_at_class_ceiling',
       held: true,
       request_id: request.request_id,
       acceptance_result: 'held',
@@ -764,10 +784,9 @@ async function handleAdminConfigPost(request, env, actor) {
     env.FINDINGS_DB.prepare(
       'INSERT INTO middleware_config_version (version, created_at, created_by, reason, change_count) VALUES (?,?,?,?,?)',
     ).bind(newVersion, at, actor, reason.trim(), 1),
-    env.FINDINGS_DB.prepare(
-      `INSERT INTO middleware_config (key, scope, value, version, updated_at, updated_by) VALUES (?,?,?,?,?,?)
-       ON CONFLICT(key, scope) DO UPDATE SET value=excluded.value, version=excluded.version, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
-    ).bind(key, scope, checked.raw, newVersion, at, actor),
+    previousRow
+      ? env.FINDINGS_DB.prepare('UPDATE middleware_config SET value=?, version=?, updated_at=?, updated_by=? WHERE key=? AND scope=?').bind(checked.raw, newVersion, at, actor, key, scope)
+      : env.FINDINGS_DB.prepare('INSERT INTO middleware_config (key, scope, value, version, updated_at, updated_by) VALUES (?,?,?,?,?,?)').bind(key, scope, checked.raw, newVersion, at, actor),
     env.FINDINGS_DB.prepare(
       'INSERT INTO middleware_config_audit (audit_id, version, key, scope, previous_value, new_value, actor, reason, at) VALUES (?,?,?,?,?,?,?,?,?)',
     ).bind(auditId, newVersion, key, scope, previousRaw, checked.raw, actor, reason.trim(), at),
@@ -1057,6 +1076,7 @@ function parseLedgerFilters(url) {
   return {
     org_id: url.searchParams.get('org_id'),
     request_id: url.searchParams.get('request_id'),
+    env: url.searchParams.get('env'),
     request_class: url.searchParams.get('request_class'),
     acceptance_result: url.searchParams.get('acceptance_result'),
     billable,
@@ -1071,6 +1091,7 @@ async function loadLedgerRows(env, filters, { limit = 50, offset = 0 } = {}) {
   const where = []
   const params = []
   if (filters.org_id) { where.push('org_id=?'); params.push(filters.org_id) }
+  if (filters.env) { where.push('env=?'); params.push(filters.env) }
   if (filters.request_id) { where.push('request_id=?'); params.push(filters.request_id) }
   if (filters.request_class) { where.push('request_class=?'); params.push(filters.request_class) }
   if (filters.acceptance_result) { where.push('acceptance_result=?'); params.push(filters.acceptance_result) }
@@ -1128,10 +1149,39 @@ async function handleAdminLedger(request, env, url) {
   })
 }
 
+/**
+ * Fetch EVERY matching ledger row in pages. Never silently truncates: if the match exceeds the
+ * hard safety bound the export fails explicitly (413 export_too_large) instead of returning a
+ * partial file (m5).
+ */
+async function loadAllLedgerRows(env, filters) {
+  const pageSize = 1000
+  const first = await loadLedgerRows(env, filters, { limit: pageSize, offset: 0 })
+  const total = first.count
+  if (total > EXPORT_HARD_LIMIT) return { tooLarge: true, total, limit: EXPORT_HARD_LIMIT }
+  const rows = [...first.rows]
+  let offset = rows.length
+  while (rows.length < total) {
+    const page = await loadLedgerRows(env, filters, { limit: pageSize, offset })
+    if (page.rows.length === 0) break
+    rows.push(...page.rows)
+    offset += page.rows.length
+  }
+  return { rows, total }
+}
+
 async function handleAdminLedgerExport(request, env, url, format) {
   if (request.method !== 'GET') return fail(405, 'method_not_allowed', { allow: 'GET' })
   const filters = parseLedgerFilters(url)
-  const { rows } = await loadLedgerRows(env, filters, { limit: 10000, offset: 0 })
+  const loaded = await loadAllLedgerRows(env, filters)
+  if (loaded.tooLarge) {
+    return fail(413, 'export_too_large', {
+      total: loaded.total,
+      limit: loaded.limit,
+      message: `The admin export matches ${loaded.total} rows, above the ${loaded.limit}-row safety bound; narrow the filters with org_id/env/request_class/from/to. Nothing was truncated or returned.`,
+    })
+  }
+  const rows = loaded.rows
   if (format === 'csv') {
     const csv = toCsv(ADMIN_LEDGER_CSV_COLUMNS, rows.map(adminLedgerCsvRow))
     return new Response(csv, {
@@ -1140,10 +1190,13 @@ async function handleAdminLedgerExport(request, env, url, format) {
         'content-type': 'text/csv; charset=utf-8',
         'content-disposition': 'attachment; filename="billing-ledger.csv"',
         'cache-control': 'no-store',
+        'x-export-rows': String(rows.length),
+        'x-export-total': String(loaded.total),
+        'x-export-truncated': 'false',
       },
     })
   }
-  return jsonResponse({ ok: true, effective: !filters.include_superseded, count: rows.length, rows: rows.map(decodeLedgerRow) })
+  return jsonResponse({ ok: true, effective: !filters.include_superseded, count: rows.length, total: loaded.total, truncated: false, rows: rows.map(decodeLedgerRow) })
 }
 
 async function handleAdminLedgerOne(request, env, requestId) {
@@ -1192,8 +1245,8 @@ async function handleAdminReconcile(request, env, requestId, actor) {
     const bySeq = new Map()
     for (const entry of body.actuals) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return fail(400, 'validation_failed', { errors: ['each actual entry must be an object {seq, cost_actual_usd}'] })
-      if (!isInt(entry.seq) || !isFiniteNumber(entry.cost_actual_usd) || entry.cost_actual_usd < 0) {
-        return fail(400, 'validation_failed', { errors: ['each actual entry needs an integer seq and a non-negative finite cost_actual_usd'] })
+      if (!isInt(entry.seq) || !isFiniteNumber(entry.cost_actual_usd) || entry.cost_actual_usd < 0 || entry.cost_actual_usd > MAX_RECONCILED_COST_USD) {
+        return fail(400, 'validation_failed', { errors: [`each actual entry needs an integer seq and a finite cost_actual_usd between 0 and ${MAX_RECONCILED_COST_USD} USD`] })
       }
       if (bySeq.has(entry.seq)) return fail(400, 'validation_failed', { errors: [`duplicate actuals entry for seq ${entry.seq}`] })
       bySeq.set(entry.seq, roundUsd(entry.cost_actual_usd))
@@ -1210,13 +1263,19 @@ async function handleAdminReconcile(request, env, requestId, actor) {
         ],
       })
     }
-    newActual = roundUsd([...bySeq.values()].reduce((total, value) => total + value, 0))
+    const sum = [...bySeq.values()].reduce((total, value) => total + value, 0)
+    if (!Number.isFinite(sum) || sum > MAX_RECONCILED_COST_USD) {
+      return fail(400, 'validation_failed', { errors: [`the summed per-call actuals must be finite and <= ${MAX_RECONCILED_COST_USD} USD`] })
+    }
+    newActual = roundUsd(sum)
+    if (newActual === null) return fail(400, 'validation_failed', { errors: ['the summed per-call actuals could not be rounded to a finite USD amount'] })
     updatedCalls = calls.map((call) => ({ ...call, cost_actual_usd: bySeq.get(call.seq), cost_actual_source: 'provider_invoice' }))
   } else {
-    if (!isFiniteNumber(body.internal_cost_actual_usd) || body.internal_cost_actual_usd < 0) {
-      return fail(400, 'validation_failed', { errors: ['internal_cost_actual_usd must be a non-negative finite number'] })
+    if (!isFiniteNumber(body.internal_cost_actual_usd) || body.internal_cost_actual_usd < 0 || body.internal_cost_actual_usd > MAX_RECONCILED_COST_USD) {
+      return fail(400, 'validation_failed', { errors: [`internal_cost_actual_usd must be a finite number between 0 and ${MAX_RECONCILED_COST_USD} USD`] })
     }
     newActual = roundUsd(body.internal_cost_actual_usd)
+    if (newActual === null) return fail(400, 'validation_failed', { errors: ['internal_cost_actual_usd could not be rounded to a finite USD amount'] })
   }
   const at = nowIso()
   const newRevision = prev.revision + 1
@@ -1227,7 +1286,10 @@ async function handleAdminReconcile(request, env, requestId, actor) {
     revision: newRevision,
     supersedes_ledger_id: prev.ledger_id,
     internal_calls_json: prev.internal_calls_json,
-    reconciliation_calls_json: hasActuals ? JSON.stringify(updatedCalls) : (prev.reconciliation_calls_json ?? null),
+    // A total-only reconciliation clears any prior per-call invoice actuals so the row's total
+    // and its per-call reconciliation detail can never disagree (m4). Per-call actuals replace
+    // both together (their sum is newActual).
+    reconciliation_calls_json: hasActuals ? JSON.stringify(updatedCalls) : null,
     internal_cost_actual: newActual,
     reconciliation_delta: prev.internal_cost_estimate !== null && prev.internal_cost_estimate !== undefined
       ? roundUsd(newActual - Number(prev.internal_cost_estimate))
@@ -1236,7 +1298,9 @@ async function handleAdminReconcile(request, env, requestId, actor) {
     reconciliation_source: 'provider_invoice',
     provider_invoice_ref: providerInvoiceRef,
     correction_reason: reason,
-    created_at: at,
+    // created_at identifies the ledger row's first close and is stable across superseding
+    // revisions (also enforced by the supersede trigger); reconciled_at carries revision time.
+    created_at: prev.created_at,
   }
   const auditId = newId('aud')
   const seq = await nextEventSeq(env, requestId)
@@ -1417,6 +1481,9 @@ async function handleAdminRouting(env) {
     if (row.acceptance_result === 'accepted') classEntry.accepted += 1
     if (row.billable === 1) classEntry.billable += 1
     byClass.set(row.request_class, classEntry)
+    // A request may call the same model more than once; accepted_requests counts distinct
+    // accepted requests per model, never calls (m7).
+    const modelsInRequest = new Set()
     for (const call of safeJson(row.internal_calls_json, [])) {
       const key = call.resolved_model || call.model
       const entry = byModel.get(key) || { model: key, calls: 0, tokens_in: 0, tokens_out: 0, cache_hits: 0, accepted_requests: 0 }
@@ -1424,8 +1491,14 @@ async function handleAdminRouting(env) {
       entry.tokens_in += Number(call.tokens_in || 0)
       entry.tokens_out += Number(call.tokens_out || 0)
       if (call.cache_hit) entry.cache_hits += 1
-      if (row.acceptance_result === 'accepted') entry.accepted_requests += 1
       byModel.set(key, entry)
+      modelsInRequest.add(key)
+    }
+    if (row.acceptance_result === 'accepted') {
+      for (const modelKey of modelsInRequest) {
+        const entry = byModel.get(modelKey)
+        if (entry) entry.accepted_requests += 1
+      }
     }
   }
   return jsonResponse({
@@ -1592,7 +1665,9 @@ async function handleCreateRequest(request, env, url, auth) {
   const declaredAgentSlots = body.agent_slots_peak ?? 0
 
   const fingerprint = { stage, request_class: requestClass, predicate_text: predicate.text, predicate_spec: predicateCheck.specRaw, predicate_version: predicate.version }
-  const existing = await dbFirst(env, 'SELECT * FROM billing_request WHERE org_id=? AND idempotency_key=?', auth.orgId, idempotencyKey)
+  // Idempotency is scoped to (org_id, env, idempotency_key): the same key in test and live is
+  // two independent requests, and a key can never replay/read across envs (M1).
+  const existing = await dbFirst(env, 'SELECT * FROM billing_request WHERE org_id=? AND env=? AND idempotency_key=?', auth.orgId, auth.env, idempotencyKey)
   if (existing) return replayOrConflict(env, existing, fingerprint, auth)
 
   const version = await currentConfigVersion(env)
@@ -1662,9 +1737,10 @@ async function handleCreateRequest(request, env, url, auth) {
       }),
     ])
   } catch (error) {
-    // Concurrent replay: unique(org_id, idempotency_key). Re-read and treat as replay.
-    if (/UNIQUE constraint failed: billing_request/.test(String(error?.message || ''))) {
-      const raced = await dbFirst(env, 'SELECT * FROM billing_request WHERE org_id=? AND idempotency_key=?', auth.orgId, idempotencyKey)
+    // Concurrent replay: unique(org_id, env, idempotency_key) (or the no-replace guard).
+    // Re-read within the same org+env and treat as replay.
+    if (/UNIQUE constraint failed: billing_request|billing_request_no_replace/.test(String(error?.message || ''))) {
+      const raced = await dbFirst(env, 'SELECT * FROM billing_request WHERE org_id=? AND env=? AND idempotency_key=?', auth.orgId, auth.env, idempotencyKey)
       if (raced) return replayOrConflict(env, raced, fingerprint, auth)
     }
     throw error
@@ -1704,7 +1780,7 @@ async function replayOrConflict(env, existing, fingerprint, auth) {
 async function handleRequestCallPlan(request, env, url, auth) {
   const requestId = url.pathname.replace(/\/+$/, '').match(/^\/v1\/requests\/([^/]+)\/call-plan$/)?.[1]
   const scopedId = decodeURIComponent(requestId || '')
-  const row = await loadScopedRequest(env, scopedId, auth.orgId)
+  const row = await loadScopedRequest(env, scopedId, auth.orgId, auth.env)
   if (!row) return fail(404, 'request_not_found', { request_id: scopedId })
   if (row.status !== 'open') {
     return fail(409, 'request_closed', { request_id: row.request_id, acceptance_result: row.acceptance_result, message: 'The request is closed; no further calls can be planned.' })
@@ -1784,11 +1860,8 @@ async function handleRequestCallPlan(request, env, url, auth) {
 
 async function handleRequestCall(request, env, url, auth) {
   const requestId = decodeURIComponent(url.pathname.replace(/\/+$/, '').match(/^\/v1\/requests\/([^/]+)\/calls$/)?.[1] || '')
-  const row = await loadScopedRequest(env, requestId, auth.orgId)
+  const row = await loadScopedRequest(env, requestId, auth.orgId, auth.env)
   if (!row) return fail(404, 'request_not_found', { request_id: requestId })
-  if (row.status !== 'open') {
-    return fail(409, 'request_closed', { request_id: row.request_id, acceptance_result: row.acceptance_result, message: 'The request is closed; no further calls can be recorded.' })
-  }
   const parsed = await readJsonBody(request)
   if (!parsed.ok) return fail(400, 'invalid_json')
   const body = parsed.body
@@ -1804,6 +1877,14 @@ async function handleRequestCall(request, env, url, auth) {
   if (!isInt(cacheWrite) || cacheWrite < 0) errors.push('cache_write_tokens must be a non-negative integer')
   if (isInt(body.tokens_in) && isInt(cacheRead) && isInt(cacheWrite) && cacheRead + cacheWrite > body.tokens_in) {
     errors.push('cache_read_tokens + cache_write_tokens must not exceed tokens_in (tokens_in is inclusive of cached tokens)')
+  }
+  if (isInt(body.tokens_in) && body.tokens_in > MAX_CALL_TOKENS) errors.push(`tokens_in must be <= ${MAX_CALL_TOKENS}`)
+  if (isInt(body.tokens_out) && body.tokens_out > MAX_CALL_TOKENS) errors.push(`tokens_out must be <= ${MAX_CALL_TOKENS}`)
+  // B1: the context ceiling is enforced on max(context_tokens, tokens_in), and an explicit
+  // context_tokens below tokens_in is rejected outright. An explicit 0 can therefore never
+  // hide a large tokens_in from the ceiling check.
+  if (body.context_tokens !== undefined && body.context_tokens !== null && isInt(body.context_tokens) && isInt(body.tokens_in) && body.context_tokens < body.tokens_in) {
+    errors.push('context_tokens must be >= tokens_in: tokens_in is the input context of the call and the ceiling is enforced on max(context_tokens, tokens_in)')
   }
   let outcome = body.outcome
   if (!['ok', 'error', 'timeout'].includes(outcome)) errors.push('outcome is required and must be one of: ok, error, timeout')
@@ -1852,18 +1933,26 @@ async function handleRequestCall(request, env, url, auth) {
   }
   if (errors.length > 0) return fail(400, 'validation_failed', { errors })
 
-  const resolved = await loadPinnedConfig(env, row.config_version, { requestClass: row.request_class, orgId: row.org_id })
-  if (!resolved) return fail(500, 'config_unavailable', { message: `Pinned config version ${row.config_version} is unavailable.` })
-  const routedModel = resolved.models[body.role]
-  if (routedModel === MOE_MODEL && !body.resolved_model) {
-    return fail(400, 'resolved_model_required', {
-      errors: [`The pinned config routes role "${body.role}" through the MoE route ${MOE_MODEL}; report resolved_model (the model that answered, e.g. deepseek-account/deepseek-v4-pro) so provider rates can be resolved.`],
-    })
-  }
-  const cacheKey = cacheKeyFor(auth.orgId, row.request_class, body.prompt_hash)
-
   const calls = await loadCalls(env, row.request_id)
-  // Idempotent call replay by call_ref: identical report -> replay; different -> 409.
+  // B1: effective context is the larger of the declared context_tokens and tokens_in.
+  const effectiveContextTokens = Math.max(isInt(body.context_tokens) ? body.context_tokens : 0, isInt(body.tokens_in) ? body.tokens_in : 0)
+  const proposedContainers = body.containers_used ?? 0
+  const proposedAgentSlots = body.agent_slots_peak ?? 0
+  const storedOutcome = cacheHit ? 'cached' : outcome
+  const expectedFailureOrigin = storedOutcome === 'error' || storedOutcome === 'timeout' ? (body.failure_origin ?? 'provider') : null
+  const expectedFailureReason = storedOutcome === 'error' || storedOutcome === 'timeout' ? (body.failure_reason ?? null) : null
+  const expectedExplicitActual = body.cost_actual_usd !== undefined && body.cost_actual_usd !== null
+  const sameNullableNumber = (left, right) => {
+    const lhs = left === null || left === undefined ? null : roundUsd(left)
+    const rhs = right === null || right === undefined ? null : roundUsd(right)
+    return lhs === rhs
+  }
+  // Idempotent call replay by call_ref: an identical report replays; a different report is a
+  // conflict. This runs BEFORE the open/closed check so a retried report of an already
+  // recorded call still replays after the request closed or was held (m1). The fingerprint
+  // covers every semantic call field: role, prompt hash, tokens in/out, cache read/write,
+  // effective context, containers, agent slots, gateway_log_id, outcome, cache hit,
+  // resolved model, failure origin/reason, cost estimate, explicit cost actual, latency (m2).
   if (body.call_ref) {
     const existingCall = calls.find((call) => call.call_ref === body.call_ref)
     if (existingCall) {
@@ -1874,21 +1963,41 @@ async function handleRequestCall(request, env, url, auth) {
         existingCall.tokens_out === body.tokens_out &&
         existingCall.cache_read_tokens === cacheRead &&
         existingCall.cache_write_tokens === cacheWrite &&
-        (existingCall.gateway_log_id ?? null) === (body.gateway_log_id ?? null) &&
-        existingCall.outcome === (cacheHit ? 'cached' : outcome) &&
-        (existingCall.resolved_model ?? null) === (body.resolved_model ?? null)
+        existingCall.context_tokens === effectiveContextTokens &&
+        existingCall.containers_used === proposedContainers &&
+        existingCall.agent_slots_peak === proposedAgentSlots &&
+        (existingCall.gateway_log_id ?? null) === body.gateway_log_id.trim() &&
+        existingCall.outcome === storedOutcome &&
+        existingCall.cache_hit === (cacheHit ? 1 : 0) &&
+        (existingCall.resolved_model ?? null) === (body.resolved_model ?? null) &&
+        (existingCall.failure_origin ?? null) === expectedFailureOrigin &&
+        (existingCall.failure_reason ?? null) === expectedFailureReason &&
+        sameNullableNumber(existingCall.cost_estimate_usd, body.cost_estimate_usd ?? null) &&
+        (expectedExplicitActual ? sameNullableNumber(existingCall.cost_actual_usd, body.cost_actual_usd) : existingCall.cost_actual_source !== 'explicit') &&
+        sameNullableNumber(existingCall.latency_ms, body.latency_ms ?? null)
       if (!same) return fail(409, 'call_conflict', { call_ref: body.call_ref, seq: existingCall.seq, message: 'call_ref was already used for a different call report.' })
       return jsonResponse({ ok: true, replayed: true, call: { seq: existingCall.seq, call_id: existingCall.call_id, role: existingCall.role, outcome: existingCall.outcome, cache_hit: existingCall.cache_hit === 1 }, request: await requestStateView(env, row) })
     }
   }
+  if (row.status !== 'open') {
+    return fail(409, 'request_closed', { request_id: row.request_id, acceptance_result: row.acceptance_result, message: 'The request is closed; no further calls can be recorded.' })
+  }
 
-  const proposedContainers = body.containers_used ?? 0
-  const proposedAgentSlots = body.agent_slots_peak ?? 0
+  const resolved = await loadPinnedConfig(env, row.config_version, { requestClass: row.request_class, orgId: row.org_id })
+  if (!resolved) return fail(500, 'config_unavailable', { message: `Pinned config version ${row.config_version} is unavailable.` })
+  const routedModel = resolved.models[body.role]
+  if (routedModel === MOE_MODEL && !body.resolved_model) {
+    return fail(400, 'resolved_model_required', {
+      errors: [`The pinned config routes role "${body.role}" through the MoE route ${MOE_MODEL}; report resolved_model (the model that answered, e.g. deepseek-account/deepseek-v4-pro) so provider rates can be resolved.`],
+    })
+  }
+  const cacheKey = cacheKeyFor(auth.orgId, row.request_class, body.prompt_hash)
+
   const breach = evaluateCeilings({
     request: row,
     calls,
     resolved,
-    proposed: { isNewCall: true, contextTokens: body.context_tokens ?? body.tokens_in, containersUsed: proposedContainers, agentSlotsPeak: proposedAgentSlots },
+    proposed: { isNewCall: true, contextTokens: effectiveContextTokens, containersUsed: proposedContainers, agentSlotsPeak: proposedAgentSlots },
   })
   if (!breach.ok) {
     // A call that would breach a ceiling is not executed/recorded; the request is held with
@@ -1915,7 +2024,6 @@ async function handleRequestCall(request, env, url, auth) {
   const explicitActual = body.cost_actual_usd !== undefined && body.cost_actual_usd !== null
   const costActual = explicitActual ? roundUsd(body.cost_actual_usd) : cost.rate_actual_usd
   const costActualSource = explicitActual ? 'explicit' : (costActual !== null ? 'provider_rate' : null)
-  const storedOutcome = cacheHit ? 'cached' : outcome
   const seq = calls.length + 1
   const callRow = {
     call_id: newId('call'),
@@ -1929,7 +2037,9 @@ async function handleRequestCall(request, env, url, auth) {
     tokens_out: body.tokens_out,
     cache_read_tokens: cacheRead,
     cache_write_tokens: cacheWrite,
-    context_tokens: body.context_tokens ?? body.tokens_in,
+    context_tokens: effectiveContextTokens,
+    containers_used: proposedContainers,
+    agent_slots_peak: proposedAgentSlots,
     gateway_log_id: body.gateway_log_id.trim(),
     cost_estimate_usd: body.cost_estimate_usd !== undefined && body.cost_estimate_usd !== null ? roundUsd(body.cost_estimate_usd) : null,
     cost_actual_usd: costActual,
@@ -1939,8 +2049,8 @@ async function handleRequestCall(request, env, url, auth) {
     cache_key: cacheKey,
     cache_hit: cacheHit ? 1 : 0,
     outcome: storedOutcome,
-    failure_origin: storedOutcome === 'error' || storedOutcome === 'timeout' ? (body.failure_origin ?? 'provider') : null,
-    failure_reason: storedOutcome === 'error' || storedOutcome === 'timeout' ? (body.failure_reason ?? null) : null,
+    failure_origin: expectedFailureOrigin,
+    failure_reason: expectedFailureReason,
     latency_ms: body.latency_ms ?? null,
     created_at: at,
   }
@@ -1953,12 +2063,13 @@ async function handleRequestCall(request, env, url, auth) {
   await dbBatch(env, [
     env.FINDINGS_DB.prepare(
       `INSERT INTO request_call (call_id, request_id, seq, call_ref, role, model, resolved_model, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens,
-         context_tokens, gateway_log_id, cost_estimate_usd, cost_actual_usd, cost_actual_source, list_cost_usd, prompt_hash, cache_key, cache_hit, outcome,
+         context_tokens, containers_used, agent_slots_peak, gateway_log_id, cost_estimate_usd, cost_actual_usd, cost_actual_source, list_cost_usd, prompt_hash, cache_key, cache_hit, outcome,
          failure_origin, failure_reason, latency_ms, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).bind(
       callRow.call_id, callRow.request_id, callRow.seq, callRow.call_ref, callRow.role, callRow.model, callRow.resolved_model,
       callRow.tokens_in, callRow.tokens_out, callRow.cache_read_tokens, callRow.cache_write_tokens, callRow.context_tokens,
+      callRow.containers_used, callRow.agent_slots_peak,
       callRow.gateway_log_id, callRow.cost_estimate_usd, callRow.cost_actual_usd, callRow.cost_actual_source, callRow.list_cost_usd,
       callRow.prompt_hash, callRow.cache_key, callRow.cache_hit, callRow.outcome, callRow.failure_origin, callRow.failure_reason,
       callRow.latency_ms, callRow.created_at,
@@ -2021,7 +2132,7 @@ async function handleRequestCall(request, env, url, auth) {
 
 async function handleAccept(request, env, url, auth, authority) {
   const requestId = decodeURIComponent(url.pathname.replace(/\/+$/, '').match(/^\/v1\/requests\/([^/]+)\/accept$/)?.[1] || '')
-  const row = await loadScopedRequest(env, requestId, auth.orgId)
+  const row = await loadScopedRequest(env, requestId, auth.orgId, auth.env)
   if (!row) return fail(404, 'request_not_found', { request_id: requestId })
   if (row.status === 'closed') {
     if (row.acceptance_result === 'accepted') {
@@ -2073,7 +2184,12 @@ async function handleAccept(request, env, url, auth, authority) {
   const containers = Math.max(row.containers_used ?? 0, extraContainers)
   const agentSlots = Math.max(row.agent_slots_peak ?? 0, extraAgentSlots)
   const effectiveRow = { ...row, containers_used: containers, agent_slots_peak: agentSlots }
-  const breach = evaluateCeilings({ request: effectiveRow, calls, resolved, proposed: { containersUsed: containers, agentSlotsPeak: agentSlots, contextTokens: 0, isNewCall: false } })
+  // M2: recheck the largest context any recorded call actually used against the FINAL class
+  // ceiling at accept. A request that ran above a ceiling under an approved class change and
+  // was then changed back to a lower-ceiling class cannot be accepted billable: it is held
+  // with a named blocker and zero bill (no per-call class snapshot can make this billable).
+  const maxCallContext = calls.reduce((max, call) => Math.max(max, Number.isInteger(call.context_tokens) ? call.context_tokens : Number(call.tokens_in || 0)), 0)
+  const breach = evaluateCeilings({ request: effectiveRow, calls, resolved, proposed: { containersUsed: containers, agentSlotsPeak: agentSlots, contextTokens: maxCallContext, isNewCall: false } })
   if (!breach.ok) {
     const held = await holdRequest(env, effectiveRow, calls, breach, { actor: auth.keyId, extraPayload: { phase: 'accept' } })
     return jsonResponse(held.body, held.status)
@@ -2097,7 +2213,7 @@ async function handleAccept(request, env, url, auth, authority) {
       },
     })
   } catch (error) {
-    if (/UNIQUE constraint failed: request_ledger/.test(String(error?.message || ''))) {
+    if (/UNIQUE constraint failed: request_ledger|request_ledger_no_replace/.test(String(error?.message || ''))) {
       const raced = await dbFirst(env, 'SELECT * FROM billing_request WHERE request_id=?', row.request_id)
       if (raced && raced.acceptance_result === 'accepted') {
         const ledger = await effectiveLedger(env, row.request_id)
@@ -2125,7 +2241,7 @@ async function handleAccept(request, env, url, auth, authority) {
 
 async function handleReject(request, env, url, auth, authority) {
   const requestId = decodeURIComponent(url.pathname.replace(/\/+$/, '').match(/^\/v1\/requests\/([^/]+)\/reject$/)?.[1] || '')
-  const row = await loadScopedRequest(env, requestId, auth.orgId)
+  const row = await loadScopedRequest(env, requestId, auth.orgId, auth.env)
   if (!row) return fail(404, 'request_not_found', { request_id: requestId })
   if (row.status === 'closed') {
     if (row.acceptance_result === 'rejected') {
@@ -2170,7 +2286,7 @@ async function handleReject(request, env, url, auth, authority) {
 
 async function handleClose(request, env, url, auth) {
   const requestId = decodeURIComponent(url.pathname.replace(/\/+$/, '').match(/^\/v1\/requests\/([^/]+)\/close$/)?.[1] || '')
-  const row = await loadScopedRequest(env, requestId, auth.orgId)
+  const row = await loadScopedRequest(env, requestId, auth.orgId, auth.env)
   if (!row) return fail(404, 'request_not_found', { request_id: requestId })
   const parsed = await readJsonBody(request)
   if (!parsed.ok) return fail(400, 'invalid_json')
@@ -2214,7 +2330,7 @@ async function handleClose(request, env, url, auth) {
 
 async function handleClassChange(request, env, url, auth, authority) {
   const requestId = decodeURIComponent(url.pathname.replace(/\/+$/, '').match(/^\/v1\/requests\/([^/]+)\/class-change$/)?.[1] || '')
-  const row = await loadScopedRequest(env, requestId, auth.orgId)
+  const row = await loadScopedRequest(env, requestId, auth.orgId, auth.env)
   if (!row) return fail(404, 'request_not_found', { request_id: requestId })
   if (row.status !== 'open') return fail(409, 'request_closed', { request_id: row.request_id, acceptance_result: row.acceptance_result, message: 'A closed request cannot change class.' })
   const parsed = await readJsonBody(request)
@@ -2296,10 +2412,11 @@ function parseUsageFilters(url) {
   }
 }
 
-async function loadCustomerLedgerRows(env, orgId, url) {
+async function loadCustomerLedgerRows(env, orgId, envName, url) {
   const filters = parseUsageFilters(url)
-  const where = ['org_id=?']
-  const params = [orgId]
+  // Tenant usage is scoped to the key's org AND env: a test key never sees live rows (M1).
+  const where = ['org_id=?', 'env=?']
+  const params = [orgId, envName]
   if (filters.request_class) { where.push('request_class=?'); params.push(filters.request_class) }
   if (filters.acceptance_result) { where.push('acceptance_result=?'); params.push(filters.acceptance_result) }
   if (filters.request_id) { where.push('request_id=?'); params.push(filters.request_id) }
@@ -2311,12 +2428,12 @@ async function loadCustomerLedgerRows(env, orgId, url) {
 }
 
 async function handleUsageView(env, url, auth) {
-  const rows = await loadCustomerLedgerRows(env, auth.orgId, url)
+  const rows = await loadCustomerLedgerRows(env, auth.orgId, auth.env, url)
   return buildCustomerUsageView({ orgId: auth.orgId, ledgerRows: rows, generatedAt: new Date().toISOString() })
 }
 
 async function handleUsageExport(request, env, url, auth, format) {
-  const rows = await loadCustomerLedgerRows(env, auth.orgId, url)
+  const rows = await loadCustomerLedgerRows(env, auth.orgId, auth.env, url)
   const view = buildCustomerUsageView({ orgId: auth.orgId, ledgerRows: rows, generatedAt: new Date().toISOString() })
   if (format === 'csv') {
     const csv = customerExportCsv(view)
@@ -2333,14 +2450,14 @@ async function handleUsageExport(request, env, url, auth, format) {
 }
 
 async function handleTenantListRequests(env, auth) {
-  const rows = await dbAll(env, 'SELECT * FROM billing_request WHERE org_id=? ORDER BY created_at ASC, request_id ASC', auth.orgId)
+  const rows = await dbAll(env, 'SELECT * FROM billing_request WHERE org_id=? AND env=? ORDER BY created_at ASC, request_id ASC', auth.orgId, auth.env)
   const requests = []
   for (const row of rows) requests.push(await requestStateView(env, row))
   return jsonResponse({ ok: true, count: requests.length, requests })
 }
 
 async function handleTenantRequestGet(env, auth, requestId) {
-  const row = await loadScopedRequest(env, requestId, auth.orgId)
+  const row = await loadScopedRequest(env, requestId, auth.orgId, auth.env)
   if (!row) return fail(404, 'request_not_found', { request_id: requestId })
   return jsonResponse({ ok: true, request: await requestStateView(env, row) })
 }
@@ -2442,6 +2559,13 @@ async function handleTenantApi(request, env, url, auth) {
 export async function billingApi(request, env, url) {
   const path = url.pathname.replace(/\/+$/, '') || '/'
   try {
+    // Pre-determined deployment subdomains: `admin.glaudegode.com/` serves the admin page and
+    // `billing.glaudegode.com/` serves the customer page (same HTML as /admin and /billing).
+    // Admin Access is external (Cloudflare Access in front of the admin host); tenant auth is
+    // unchanged. /admin, /billing, /admin/api/* and /v1/* keep working on every host.
+    const host = (url.hostname || '').toLowerCase()
+    if (path === '/' && host === ADMIN_HOST) return serveAdminPage(request)
+    if (path === '/' && host === BILLING_HOST) return serveBillingPage(request)
     if (path === '/admin') return serveAdminPage(request)
     if (path.startsWith('/admin/')) return handleAdminApi(request, env, url)
     if (path === '/billing') return serveBillingPage(request)
@@ -2540,16 +2664,19 @@ async function handleAdminCredentialReferences(request, env, actor) {
     created_at: createdAt,
     updated_at: at,
   }
-  // Metadata-only upsert. The SQL has no column for a credential value, and the audit detail
-  // records only reference fields — never a secret.
-  const statements = [
-    env.FINDINGS_DB.prepare(
+  // Metadata-only insert/update. The SQL has no column for a credential value, and the audit
+  // detail records only reference fields — never a secret. An explicit UPDATE/INSERT (not
+  // INSERT OR REPLACE / ON CONFLICT) keeps the no-replace guard and audit trail intact.
+  const referenceStatement = existing
+    ? env.FINDINGS_DB.prepare(
+      `UPDATE credential_reference SET provider=?, account=?, secret_name=?, store_name=?, store_id=?, scopes=?, status=?, last_used_at=?, flow=?, expires_at=?, remote=?, notes=?, updated_at=? WHERE reference_id=?`,
+    ).bind(provider, row.account, secretName, storeName, storeId, row.scopes, status, row.last_used_at, row.flow, row.expires_at, row.remote, row.notes, at, referenceId)
+    : env.FINDINGS_DB.prepare(
       `INSERT INTO credential_reference (reference_id, provider, account, secret_name, store_name, store_id, scopes, status, last_used_at, flow, expires_at, remote, notes, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(reference_id) DO UPDATE SET provider=excluded.provider, account=excluded.account, secret_name=excluded.secret_name, store_name=excluded.store_name,
-         store_id=excluded.store_id, scopes=excluded.scopes, status=excluded.status, last_used_at=excluded.last_used_at, flow=excluded.flow, expires_at=excluded.expires_at,
-         remote=excluded.remote, notes=excluded.notes, updated_at=excluded.updated_at`,
-    ).bind(referenceId, provider, row.account, secretName, storeName, storeId, row.scopes, status, row.last_used_at, row.flow, row.expires_at, row.remote, row.notes, createdAt, at),
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(referenceId, provider, row.account, secretName, storeName, storeId, row.scopes, status, row.last_used_at, row.flow, row.expires_at, row.remote, row.notes, createdAt, at)
+  const statements = [
+    referenceStatement,
     auditStatement(env, {
       auditId,
       actor,
@@ -2567,6 +2694,7 @@ async function handleAdminCredentialReferences(request, env, actor) {
 
 /** Exposed for tests: the HTTP surface of the control plane. */
 export const BILLING_ROUTES = {
+  hosts: { admin: ADMIN_HOST, billing: BILLING_HOST, root_path: '/' },
   admin_pages: ['GET /admin'],
   admin_api: [
     'GET /admin/api/config',

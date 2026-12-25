@@ -23,8 +23,12 @@
 -- admin_audit and egress_disposition reject UPDATE and DELETE. request_ledger rejects
 -- supersession that does not point at the same request's previous revision, and a
 -- superseding revision may only change reconciliation fields (never billable, prices,
--- acceptance, attempts, predicate or ceiling fields). Corrections are NEW rows, never
--- UPDATEs. api_key rejects updates to immutable identity fields and makes revocation final.
+-- acceptance, attempts, predicate, ceiling or created_at fields). Corrections are NEW rows,
+-- never UPDATEs. api_key rejects updates to immutable identity fields and makes revocation
+-- final. BEFORE INSERT no-replace guards on every append-only/identity table also stop
+-- INSERT OR REPLACE from bypassing those triggers when recursive_triggers=0 (SQLite/D1
+-- default): REPLACE deletes the conflicting row without firing DELETE triggers, so the
+-- guard aborts whenever a conflicting row already exists.
 --
 -- All timestamps are UTC ISO-8601 TEXT instants. Money is USD REAL rounded to 6 decimals by
 -- the Worker; NULL cost means "unpriced / not reconciled", never 0-by-default.
@@ -206,7 +210,7 @@ CREATE TABLE IF NOT EXISTS billing_request (
   quoted_price_usd REAL NOT NULL CHECK (quoted_price_usd >= 0),
   created_at TEXT NOT NULL,
   closed_at TEXT,
-  UNIQUE (org_id, idempotency_key),
+  UNIQUE (org_id, env, idempotency_key),
   FOREIGN KEY (request_class, request_class_version) REFERENCES request_class(id, version)
 );
 
@@ -238,6 +242,8 @@ CREATE TABLE IF NOT EXISTS request_call (
   cache_read_tokens INTEGER NOT NULL DEFAULT 0 CHECK (cache_read_tokens >= 0),
   cache_write_tokens INTEGER NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
   context_tokens INTEGER NOT NULL DEFAULT 0 CHECK (context_tokens >= 0),
+  containers_used INTEGER NOT NULL DEFAULT 0 CHECK (containers_used >= 0),
+  agent_slots_peak INTEGER NOT NULL DEFAULT 0 CHECK (agent_slots_peak >= 0),
   gateway_log_id TEXT,
   cost_estimate_usd REAL CHECK (cost_estimate_usd IS NULL OR cost_estimate_usd >= 0),
   cost_actual_usd REAL CHECK (cost_actual_usd IS NULL OR cost_actual_usd >= 0),
@@ -450,6 +456,7 @@ BEGIN
           OR prev.blocker IS NOT NEW.blocker
           OR prev.reason IS NOT NEW.reason
           OR prev.closed_at IS NOT NEW.closed_at
+          OR prev.created_at IS NOT NEW.created_at
         )
     )
       THEN RAISE(ABORT, 'request_ledger_supersede_changes_billing_truth')
@@ -596,30 +603,166 @@ BEGIN
   SELECT RAISE(ABORT, 'billing_request_no_delete');
 END;
 
+
+-- 6.8 INSERT OR REPLACE conflict guards.
+-- SQLite's REPLACE conflict resolution deletes the conflicting row and inserts a new one;
+-- with recursive_triggers=0 (the SQLite/D1 default) DELETE triggers do NOT fire during that
+-- delete, so REPLACE could bypass the append-only/no-delete/immutability triggers above.
+-- Each BEFORE INSERT guard aborts when a conflicting row already exists. A normal INSERT of
+-- a new row is unaffected; a REPLACE of an existing row is refused (use the explicit update
+-- paths for api_key.revoked_at/last_used_at, middleware_config, billing_request state and
+-- credential_reference metadata; append-only tables accept only new rows).
+CREATE TRIGGER IF NOT EXISTS trg_request_ledger_no_replace
+BEFORE INSERT ON request_ledger
+WHEN EXISTS (
+  SELECT 1 FROM request_ledger AS existing
+  WHERE existing.ledger_id = NEW.ledger_id
+     OR (existing.request_id = NEW.request_id AND existing.revision = NEW.revision)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'request_ledger_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_request_call_no_replace
+BEFORE INSERT ON request_call
+WHEN EXISTS (
+  SELECT 1 FROM request_call AS existing
+  WHERE existing.call_id = NEW.call_id
+     OR (existing.request_id = NEW.request_id AND existing.seq = NEW.seq)
+     OR (NEW.call_ref IS NOT NULL AND existing.request_id = NEW.request_id AND existing.call_ref = NEW.call_ref)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'request_call_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_request_event_no_replace
+BEFORE INSERT ON request_event
+WHEN EXISTS (
+  SELECT 1 FROM request_event AS existing
+  WHERE existing.event_id = NEW.event_id
+     OR (existing.request_id = NEW.request_id AND existing.seq = NEW.seq)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'request_event_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_middleware_config_audit_no_replace
+BEFORE INSERT ON middleware_config_audit
+WHEN EXISTS (SELECT 1 FROM middleware_config_audit AS existing WHERE existing.audit_id = NEW.audit_id)
+BEGIN
+  SELECT RAISE(ABORT, 'middleware_config_audit_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_middleware_config_snapshot_no_replace
+BEFORE INSERT ON middleware_config_snapshot
+WHEN EXISTS (
+  SELECT 1 FROM middleware_config_snapshot AS existing
+  WHERE existing.version = NEW.version AND existing.key = NEW.key AND existing.scope = NEW.scope
+)
+BEGIN
+  SELECT RAISE(ABORT, 'middleware_config_snapshot_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_middleware_config_version_no_replace
+BEFORE INSERT ON middleware_config_version
+WHEN EXISTS (SELECT 1 FROM middleware_config_version AS existing WHERE existing.version = NEW.version)
+BEGIN
+  SELECT RAISE(ABORT, 'middleware_config_version_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_admin_audit_no_replace
+BEFORE INSERT ON admin_audit
+WHEN EXISTS (SELECT 1 FROM admin_audit AS existing WHERE existing.audit_id = NEW.audit_id)
+BEGIN
+  SELECT RAISE(ABORT, 'admin_audit_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_egress_disposition_no_replace
+BEFORE INSERT ON egress_disposition
+WHEN EXISTS (SELECT 1 FROM egress_disposition AS existing WHERE existing.disposition_id = NEW.disposition_id)
+BEGIN
+  SELECT RAISE(ABORT, 'egress_disposition_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_api_key_no_replace
+BEFORE INSERT ON api_key
+WHEN EXISTS (
+  SELECT 1 FROM api_key AS existing
+  WHERE existing.key_id = NEW.key_id OR existing.hash = NEW.hash
+)
+BEGIN
+  SELECT RAISE(ABORT, 'api_key_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_billing_request_no_replace
+BEFORE INSERT ON billing_request
+WHEN EXISTS (
+  SELECT 1 FROM billing_request AS existing
+  WHERE existing.request_id = NEW.request_id
+     OR (existing.org_id = NEW.org_id AND existing.env = NEW.env AND existing.idempotency_key = NEW.idempotency_key)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'billing_request_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_middleware_config_no_replace
+BEFORE INSERT ON middleware_config
+WHEN EXISTS (
+  SELECT 1 FROM middleware_config AS existing
+  WHERE existing.key = NEW.key AND existing.scope = NEW.scope
+)
+BEGIN
+  SELECT RAISE(ABORT, 'middleware_config_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_org_no_replace
+BEFORE INSERT ON org
+WHEN EXISTS (SELECT 1 FROM org AS existing WHERE existing.org_id = NEW.org_id OR existing.slug = NEW.slug)
+BEGIN
+  SELECT RAISE(ABORT, 'org_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_acceptance_seat_no_replace
+BEFORE INSERT ON acceptance_seat
+WHEN EXISTS (SELECT 1 FROM acceptance_seat AS existing WHERE existing.seat_id = NEW.seat_id)
+BEGIN
+  SELECT RAISE(ABORT, 'acceptance_seat_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_request_class_no_replace
+BEFORE INSERT ON request_class
+WHEN EXISTS (SELECT 1 FROM request_class AS existing WHERE existing.id = NEW.id AND existing.version = NEW.version)
+BEGIN
+  SELECT RAISE(ABORT, 'request_class_no_replace');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_credential_reference_no_replace
+BEFORE INSERT ON credential_reference
+WHEN EXISTS (SELECT 1 FROM credential_reference AS existing WHERE existing.reference_id = NEW.reference_id)
+BEGIN
+  SELECT RAISE(ABORT, 'credential_reference_no_replace');
+END;
+
 -- ---------------------------------------------------------------------------
 -- 7. Shipped defaults (fresh install)
 -- ---------------------------------------------------------------------------
 
 -- Default org and acceptance-authority seat. A key still has to be issued by the operator
--- (ADMIN_TOKEN); no API key is seeded.
-INSERT OR IGNORE INTO org (org_id, name, slug, created_at, created_by)
-VALUES (
-  'org_default', 'Default org', 'default',
-  strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'
-);
+-- (ADMIN_TOKEN); no API key is seeded. Seeds use INSERT ... SELECT ... WHERE NOT EXISTS so a
+-- replay of this migration inserts 0 rows and never hits the no-replace guards.
+INSERT INTO org (org_id, name, slug, created_at, created_by)
+SELECT 'org_default', 'Default org', 'default', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'
+WHERE NOT EXISTS (SELECT 1 FROM org WHERE org_id = 'org_default' OR slug = 'default');
 
-INSERT OR IGNORE INTO acceptance_seat (seat_id, org_id, holder_ref, is_acceptance_authority, created_at)
-VALUES (
-  'seat_default', 'org_default', 'owner', 1,
-  strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-);
+INSERT INTO acceptance_seat (seat_id, org_id, holder_ref, is_acceptance_authority, created_at)
+SELECT 'seat_default', 'org_default', 'owner', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE NOT EXISTS (SELECT 1 FROM acceptance_seat WHERE seat_id = 'seat_default');
 
-INSERT OR IGNORE INTO request_class (id, version, display_name, description, active, created_at)
-VALUES (
-  'standard', 1, 'Standard request',
+INSERT INTO request_class (id, version, display_name, description, active, created_at)
+SELECT 'standard', 1, 'Standard request',
   'Shipped default request class. Ceilings and price live in the versioned middleware config (scope request_class:standard).',
   1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-);
+WHERE NOT EXISTS (SELECT 1 FROM request_class WHERE id = 'standard' AND version = 1);
 
 -- Known credential references (metadata only, no values). Cloudflare Secrets Store is the
 -- source of truth: store `glaude-gode` id 069bb93326014bbfb1de15fefd410972. The existing
@@ -627,46 +770,57 @@ VALUES (
 -- gatekeepers that read string env secrets need an async `.get()` adapter before binding.
 -- Own Worker tokens (ADMIN_TOKEN / FINDINGS_TOKEN / HOST_TOKEN) resolve from a plain env
 -- string or a `*_SECRET` Secrets Store binding; their rows below are `planned`.
-INSERT OR IGNORE INTO credential_reference (reference_id, provider, account, secret_name, store_name, store_id, scopes, status, last_used_at, flow, expires_at, remote, notes, created_at, updated_at) VALUES
-  ('ref_gh_token', 'github', 'Glaude-Gode-Harness', 'GH_TOKEN', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'active', NULL, 'github-pat-or-oauth', NULL, 'github.com', 'Metadata reference only. The value lives in Cloudflare Secrets Store (glaude-gode) and is never stored in D1 or this Worker.', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  ('ref_ai_gateway_byok', 'cloudflare-ai-gateway', '6ebd6fd405000633fd2129468f69c9da', 'provider BYOK keys (store-level)', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'scope_gap', NULL, 'ai-gateway-byok', NULL, 'gateway.ai.cloudflare.com', 'AI Gateway BYOK requires the ai_gateway scope added: existing store secrets are workers-only. Gatekeepers that read string env secrets need an async .get() adapter before binding.', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  ('ref_admin_token', 'aios-findings-worker', 'race-team-findings', 'ADMIN_TOKEN', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'planned', NULL, 'worker-secret-binding', NULL, 'race-team-findings.glaudegode.workers.dev', 'Operator boundary token. Resolved from a plain env string (tests/local) or the ADMIN_TOKEN_SECRET Secrets Store binding .get(); never stored in D1.', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  ('ref_findings_token', 'aios-findings-worker', 'race-team-findings', 'FINDINGS_TOKEN', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'planned', NULL, 'worker-secret-binding', NULL, 'race-team-findings.glaudegode.workers.dev', 'Findings bearer. Resolved from a plain env string or the FINDINGS_TOKEN_SECRET binding .get(); also authorizes the Host egress disposition path.', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-  ('ref_host_token', 'aios-findings-worker', 'race-team-findings', 'HOST_TOKEN', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'planned', NULL, 'worker-secret-binding', NULL, 'race-team-findings.glaudegode.workers.dev', 'Host-only token paired with FINDINGS_TOKEN for egress disposition reporting. Resolved from a plain env string or the HOST_TOKEN_SECRET binding .get(); never a tenant key.', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+WITH seed (reference_id, provider, account, secret_name, store_name, store_id, scopes, status, last_used_at, flow, expires_at, remote, notes) AS (VALUES
+  ('ref_gh_token', 'github', 'Glaude-Gode-Harness', 'GH_TOKEN', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'active', NULL, 'github-pat-or-oauth', NULL, 'github.com', 'Metadata reference only. The value lives in Cloudflare Secrets Store (glaude-gode) and is never stored in D1 or this Worker.'),
+  ('ref_ai_gateway_byok', 'cloudflare-ai-gateway', '6ebd6fd405000633fd2129468f69c9da', 'provider BYOK keys (store-level)', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'scope_gap', NULL, 'ai-gateway-byok', NULL, 'gateway.ai.cloudflare.com', 'AI Gateway BYOK requires the ai_gateway scope added: existing store secrets are workers-only. Gatekeepers that read string env secrets need an async .get() adapter before binding.'),
+  ('ref_admin_token', 'aios-findings-worker', 'race-team-findings', 'ADMIN_TOKEN', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'planned', NULL, 'worker-secret-binding', NULL, 'race-team-findings.glaudegode.workers.dev', 'Operator boundary token. Resolved from a plain env string (tests/local) or the ADMIN_TOKEN_SECRET Secrets Store binding .get(); never stored in D1.'),
+  ('ref_findings_token', 'aios-findings-worker', 'race-team-findings', 'FINDINGS_TOKEN', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'planned', NULL, 'worker-secret-binding', NULL, 'race-team-findings.glaudegode.workers.dev', 'Findings bearer. Resolved from a plain env string or the FINDINGS_TOKEN_SECRET binding .get(); also authorizes the Host egress disposition path.'),
+  ('ref_host_token', 'aios-findings-worker', 'race-team-findings', 'HOST_TOKEN', 'glaude-gode', '069bb93326014bbfb1de15fefd410972', '["workers"]', 'planned', NULL, 'worker-secret-binding', NULL, 'race-team-findings.glaudegode.workers.dev', 'Host-only token paired with FINDINGS_TOKEN for egress disposition reporting. Resolved from a plain env string or the HOST_TOKEN_SECRET binding .get(); never a tenant key.')
+)
+INSERT INTO credential_reference (reference_id, provider, account, secret_name, store_name, store_id, scopes, status, last_used_at, flow, expires_at, remote, notes, created_at, updated_at)
+SELECT reference_id, provider, account, secret_name, store_name, store_id, scopes, status, last_used_at, flow, expires_at, remote, notes,
+  strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+FROM seed
+WHERE NOT EXISTS (SELECT 1 FROM credential_reference AS existing WHERE existing.reference_id = seed.reference_id);
 
 -- Config version 1: shipped defaults. Exactly one MoE model (the Cloudflare AI Gateway Auto
 -- Router route `cloudflare-auto-router/auto`) is assigned to every role; all other values
 -- are the registry defaults in src/billing-config.mjs.
-INSERT OR IGNORE INTO middleware_config_version (version, created_at, created_by, reason, change_count)
-VALUES (
-  1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system',
+INSERT INTO middleware_config_version (version, created_at, created_by, reason, change_count)
+SELECT 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system',
   'shipped default configuration (migration 0052)', 0
-);
+WHERE NOT EXISTS (SELECT 1 FROM middleware_config_version WHERE version = 1);
 
-INSERT OR IGNORE INTO middleware_config (key, scope, value, version, updated_at, updated_by) VALUES
-  ('router.model.classifier', 'global', 'cloudflare-auto-router/auto', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('router.model.researcher', 'global', 'cloudflare-auto-router/auto', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('router.model.analyst', 'global', 'cloudflare-auto-router/auto', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('router.model.builder', 'global', 'cloudflare-auto-router/auto', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('router.model.validator', 'global', 'cloudflare-auto-router/auto', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('router.model.tester', 'global', 'cloudflare-auto-router/auto', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('router.model.publisher', 'global', 'cloudflare-auto-router/auto', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('router.temperature', 'global', '0', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('router.max_output_tokens', 'global', '8192', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('gateway.id', 'global', 'default', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('gateway.cache_ttl_seconds', 'global', '0', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('gateway.collect_log', 'global', 'true', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('cache.tenant_scoped', 'global', 'true', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('org.max_containers', 'global', '4', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('request.max_attempts', 'request_class:standard', '3', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('request.max_retries', 'request_class:standard', '2', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('request.context_ceiling_tokens', 'request_class:standard', '1000000', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('request.max_containers', 'request_class:standard', '4', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('request.max_agent_slots', 'request_class:standard', '8', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'),
-  ('pricing.request_class.usd', 'request_class:standard', '10.00', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system');
+WITH seed (key, scope, value) AS (VALUES
+  ('router.model.classifier', 'global', 'cloudflare-auto-router/auto'),
+  ('router.model.researcher', 'global', 'cloudflare-auto-router/auto'),
+  ('router.model.analyst', 'global', 'cloudflare-auto-router/auto'),
+  ('router.model.builder', 'global', 'cloudflare-auto-router/auto'),
+  ('router.model.validator', 'global', 'cloudflare-auto-router/auto'),
+  ('router.model.tester', 'global', 'cloudflare-auto-router/auto'),
+  ('router.model.publisher', 'global', 'cloudflare-auto-router/auto'),
+  ('router.temperature', 'global', '0'),
+  ('router.max_output_tokens', 'global', '8192'),
+  ('gateway.id', 'global', 'default'),
+  ('gateway.cache_ttl_seconds', 'global', '0'),
+  ('gateway.collect_log', 'global', 'true'),
+  ('cache.tenant_scoped', 'global', 'true'),
+  ('org.max_containers', 'global', '4'),
+  ('request.max_attempts', 'request_class:standard', '3'),
+  ('request.max_retries', 'request_class:standard', '2'),
+  ('request.context_ceiling_tokens', 'request_class:standard', '1000000'),
+  ('request.max_containers', 'request_class:standard', '4'),
+  ('request.max_agent_slots', 'request_class:standard', '8'),
+  ('pricing.request_class.usd', 'request_class:standard', '10.00')
+)
+INSERT INTO middleware_config (key, scope, value, version, updated_at, updated_by)
+SELECT key, scope, value, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'system'
+FROM seed
+WHERE NOT EXISTS (SELECT 1 FROM middleware_config AS existing WHERE existing.key = seed.key AND existing.scope = seed.scope);
 
-INSERT OR IGNORE INTO middleware_config_snapshot (version, key, scope, value)
-SELECT 1, key, scope, value FROM middleware_config;
+INSERT INTO middleware_config_snapshot (version, key, scope, value)
+SELECT 1, key, scope, value FROM middleware_config
+WHERE NOT EXISTS (SELECT 1 FROM middleware_config_snapshot WHERE version = 1);
 
 -- Assert after apply (full chain):
 --   org = 1 (org_default); acceptance_seat = 1 (seat_default); request_class = 1 (standard v1);

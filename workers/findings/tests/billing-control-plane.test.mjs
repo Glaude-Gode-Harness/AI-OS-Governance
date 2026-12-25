@@ -38,6 +38,8 @@ import {
   buildCustomerUsageView,
   toCsv,
   parseCsv,
+  roundUsd,
+  neutralizeCsvFormula,
   CUSTOMER_EXPORT_COLUMNS,
   EQUIVALENT_LIST_PRICE_NOTE,
 } from '../src/billing-derive.mjs'
@@ -118,8 +120,9 @@ function call(env, path, { method = 'GET', body, bearer, headers = {} } = {}) {
   const h = { ...headers }
   if (bearer) h.authorization = `Bearer ${bearer}`
   if (body !== undefined) h['content-type'] = 'application/json'
+  const target = path.startsWith('http') ? path : `https://worker.test${path}`
   return worker.fetch(
-    new Request(`https://worker.test${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }),
+    new Request(target, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }),
     env,
   )
 }
@@ -525,6 +528,9 @@ test('DB triggers enforce append-only, supersession invariants and API-key immut
   const env = makeEnv({ db })
   const key = await issueKey(env)
   const { rid } = await seedAcceptedRequest(env, key.plaintext_key)
+  // A request with no ledger row yet (created before the key is revoked below), used to test
+  // the rev1-with-supersede trigger without tripping the M3 no-replace guard.
+  const ridOpen = (await createReqOk(env, key.plaintext_key, { idempotency_key: 'idem-trigger-open' })).request.request_id
   const ledgerBefore = db.prepare('SELECT * FROM request_ledger WHERE request_id=?').get(rid)
   const callRow = db.prepare('SELECT * FROM request_call WHERE request_id=?').get(rid)
   const eventRow = db.prepare('SELECT * FROM request_event WHERE request_id=? ORDER BY seq LIMIT 1').get(rid)
@@ -578,12 +584,14 @@ test('DB triggers enforce append-only, supersession invariants and API-key immut
   assert.equal(db.prepare('SELECT hash FROM api_key WHERE key_id=?').get(key.key_id).hash, keyRow.hash, 'hash unchanged by attacks')
 
   // Ledger supersession chain + billing-truth immutability triggers (direct SQL attacks).
+  // The rev1-with-supersede case uses ridOpen (no ledger row yet); otherwise the no-replace
+  // guard (M3) fires first because request_id+revision 1 already exists.
   const columns = db.prepare('PRAGMA table_info(request_ledger)').all().map((row) => row.name)
   const insertVariant = (overrides) => {
     const row = { ...ledgerBefore, ...overrides }
     db.prepare(`INSERT INTO request_ledger (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`).run(...columns.map((c) => row[c] ?? null))
   }
-  banned(() => insertVariant({ ledger_id: 'led_bad_rev1', revision: 1, supersedes_ledger_id: 'x' }), /request_ledger_bad_supersede/, 'rev1 with supersede')
+  banned(() => insertVariant({ request_id: ridOpen, ledger_id: 'led_bad_rev1', revision: 1, supersedes_ledger_id: 'x' }), /request_ledger_bad_supersede/, 'rev1 with supersede')
   banned(() => insertVariant({ ledger_id: 'led_bad_rev2', revision: 2, supersedes_ledger_id: null }), /request_ledger_bad_supersede/, 'rev2 without supersede')
   banned(() => insertVariant({ ledger_id: 'led_bad_rev2b', revision: 2, supersedes_ledger_id: 'led_nope' }), /request_ledger_bad_supersede/, 'rev2 with unknown supersede')
   banned(() => insertVariant({ ledger_id: 'led_bad_rev3', revision: 3, supersedes_ledger_id: ledgerBefore.ledger_id }), /request_ledger_bad_supersede/, 'rev3 skipping rev2')
@@ -911,6 +919,12 @@ test('AC3 reject -> zero billable rows; failed, aborted, held and our-retry-only
   assert.equal(rejectedView.equivalent_list_price_usd, null, 'no counterfactual beside a zero actual')
   assert.equal(rejectedView.equivalent_list_price_counterfactual, false)
   assert.equal((await adminLedger(env, `?org_id=${ORG}&billable=true`)).rows.length, 0)
+  // m4: a rejection was not an acceptance: accepted_by / accepted_at stay null; the deciding
+  // acceptance-authority seat and the rejecting key (in request_event) are still recorded.
+  const rejectedRow = (await adminLedger(env, `?request_id=${rid}`)).rows[0]
+  assert.equal(rejectedRow.accepted_by, null)
+  assert.equal(rejectedRow.accepted_at, null)
+  assert.equal(rejectedRow.seat_id, SEAT)
 
   // Failed request: three provider errors exhaust the default attempt ceiling (3) -> failed.
   const failedReq = await createReqOk(env, plaintext)
@@ -960,13 +974,19 @@ test('AC3 reject -> zero billable rows; failed, aborted, held and our-retry-only
   const heldReq = await createReqOk(env, plaintext)
   const hrId = heldReq.request.request_id
   const held = await jsonOf(await callPlanReq(env, plaintext, hrId, { context_tokens: 1500000 }))
-  assert.equal(held.status, 200, held.text)
+  assert.equal(held.status, 409, held.text)
+  assert.equal(held.body.ok, false)
+  assert.equal(held.body.error, 'held_at_class_ceiling')
   assert.equal(held.body.held, true)
   assert.equal(held.body.acceptance_result, 'held')
   assert.equal(held.body.billable, false)
   assert.equal(held.body.customer_price_usd, 0)
   assert.equal(held.body.blocker, 'class_ceiling:context_tokens')
   assert.equal(held.body.request.disposition, 'held_ceiling_not_billable')
+  const zeroCallHeldRow = (await adminLedger(env, `?request_id=${hrId}`)).rows[0]
+  assert.equal(zeroCallHeldRow.internal_calls_count, 0)
+  assert.equal(zeroCallHeldRow.reconciled_at, null, 'zero-call held row has nothing to reconcile')
+  assert.equal(zeroCallHeldRow.reconciliation_source, null)
   assert.match(held.body.request.disposition_reason, /Stopped at the class ceiling; no charge\. Blocker: class_ceiling:context_tokens/)
 
   // Our-retry-only completion: a failure we caused, then a successful retry -> accepted but not billable.
@@ -1311,7 +1331,9 @@ test('config writes reject unknown keys, wrong types, bad scopes, missing reason
   assert.equal((await jsonOf(await adminReq(env, '/admin/api/config/audit'))).body.audit.length, 3)
   // Org override takes effect on the next request: containers 3 > min(4,2) -> held.
   const capRes = await jsonOf(await createReq(env, p, { containers_used: 3, idempotency_key: 'idem-orgcap' }))
-  assert.equal(capRes.status, 200, capRes.text)
+  assert.equal(capRes.status, 409, capRes.text)
+  assert.equal(capRes.body.ok, false)
+  assert.equal(capRes.body.error, 'held_at_class_ceiling')
   assert.equal(capRes.body.held, true)
   assert.equal(capRes.body.request.status, 'closed', 'declared containers over the org cap hold immediately')
   assert.equal(capRes.body.request.blocker, 'class_ceiling:containers')
@@ -1526,7 +1548,11 @@ function assertCsvMatchesView(csvText, view) {
   view.requests.forEach((entry, index) => {
     for (const column of CUSTOMER_EXPORT_COLUMNS) {
       const expected = entry[column]
-      const expectedText = expected === null || expected === undefined ? '' : (typeof expected === 'boolean' ? String(expected) : String(expected))
+      // CSV serialization neutralizes formula-leading text cells (m6); numbers/booleans are
+      // never text-neutralized.
+      const expectedText = expected === null || expected === undefined
+        ? ''
+        : (typeof expected === 'number' || typeof expected === 'boolean' ? String(expected) : neutralizeCsvFormula(String(expected)))
       assert.equal(rows[index][column], expectedText, `CSV ${column} for row ${index} (${entry.request_id})`)
     }
   })
@@ -1559,7 +1585,7 @@ test('AC8 customer and admin CSV/JSON exports reconcile exactly to the customer 
     assert.equal(r.status, 201)
   }
   const heldReq = await createReqOk(env, pA, { idempotency_key: 'idem-ac8-held' })
-  assert.equal((await jsonOf(await callPlanReq(env, pA, heldReq.request.request_id, { context_tokens: 1500000 }))).status, 200)
+  assert.equal((await jsonOf(await callPlanReq(env, pA, heldReq.request.request_id, { context_tokens: 1500000 }))).status, 409)
 
   // Org B: one accepted billable request, proving tenant scoping in both view and exports.
   assert.equal((await jsonOf(await adminReq(env, '/admin/api/orgs', { method: 'POST', body: { org_id: 'org_export_b', name: 'Export org B', slug: 'export-b' } }))).status, 201)
@@ -1696,8 +1722,9 @@ test('AC9 class ceiling hit stops with a named blocker and zero bill; approved c
   const r1 = await createReqOk(env, p, { idempotency_key: 'idem-ac9-a' })
   const r1Id = r1.request.request_id
   const heldPlan = await jsonOf(await callPlanReq(env, p, r1Id, { context_tokens: 1500000 }))
-  assert.equal(heldPlan.status, 200, heldPlan.text)
-  assert.equal(heldPlan.body.ok, true)
+  assert.equal(heldPlan.status, 409, heldPlan.text)
+  assert.equal(heldPlan.body.ok, false)
+  assert.equal(heldPlan.body.error, 'held_at_class_ceiling')
   assert.equal(heldPlan.body.held, true)
   assert.equal(heldPlan.body.acceptance_result, 'held')
   assert.equal(heldPlan.body.blocker, 'class_ceiling:context_tokens')
@@ -1724,7 +1751,9 @@ test('AC9 class ceiling hit stops with a named blocker and zero bill; approved c
   const r2 = await createReqOk(env, p, { idempotency_key: 'idem-ac9-b' })
   const r2Id = r2.request.request_id
   const heldReport = await jsonOf(await callReportReq(env, p, r2Id, { tokens_in: 1500000, tokens_out: 0, resolved_model: MODEL_V4, gateway_log_id: 'gw-should-not-record' }))
-  assert.equal(heldReport.status, 200, heldReport.text)
+  assert.equal(heldReport.status, 409, heldReport.text)
+  assert.equal(heldReport.body.ok, false)
+  assert.equal(heldReport.body.error, 'held_at_class_ceiling')
   assert.equal(heldReport.body.held, true)
   assert.equal(heldReport.body.blocker, 'class_ceiling:context_tokens')
   assert.equal(heldReport.body.billable, false)
@@ -1734,7 +1763,9 @@ test('AC9 class ceiling hit stops with a named blocker and zero bill; approved c
   // (c) Container ceiling: declared 5 > min(class 4, org 4); blocker named, zero bill.
   const r3 = await createReqOk(env, p, { idempotency_key: 'idem-ac9-c' })
   const heldContainers = await jsonOf(await callPlanReq(env, p, r3.request.request_id, { containers_used: 5 }))
-  assert.equal(heldContainers.status, 200, heldContainers.text)
+  assert.equal(heldContainers.status, 409, heldContainers.text)
+  assert.equal(heldContainers.body.ok, false)
+  assert.equal(heldContainers.body.error, 'held_at_class_ceiling')
   assert.equal(heldContainers.body.held, true)
   assert.equal(heldContainers.body.blocker, 'class_ceiling:containers')
   assert.deepEqual(heldContainers.body.block, { code: 'class_ceiling', dimension: 'containers', limit: 4, requested: 5, blocker: 'class_ceiling:containers' })
@@ -1746,7 +1777,9 @@ test('AC9 class ceiling hit stops with a named blocker and zero bill; approved c
   // (d) Agent-slot ceiling: report with peak 9 > 8 holds with zero bill.
   const r4 = await createReqOk(env, p, { idempotency_key: 'idem-ac9-d' })
   const heldSlots = await jsonOf(await callReportReq(env, p, r4.request.request_id, { agent_slots_peak: 9, tokens_in: 1000, tokens_out: 0, resolved_model: MODEL_V4, latency_ms: 5 }))
-  assert.equal(heldSlots.status, 200, heldSlots.text)
+  assert.equal(heldSlots.status, 409, heldSlots.text)
+  assert.equal(heldSlots.body.ok, false)
+  assert.equal(heldSlots.body.error, 'held_at_class_ceiling')
   assert.equal(heldSlots.body.held, true)
   assert.equal(heldSlots.body.blocker, 'class_ceiling:agent_slots')
   assert.equal(heldSlots.body.billable, false)
@@ -1760,7 +1793,9 @@ test('AC9 class ceiling hit stops with a named blocker and zero bill; approved c
     assert.equal(ok.status, 201, ok.text)
   }
   const overAttempts = await jsonOf(await callPlanReq(env, p, r5Id, { prompt_hash: nextPrompt('attempts') }))
-  assert.equal(overAttempts.status, 200, overAttempts.text)
+  assert.equal(overAttempts.status, 409, overAttempts.text)
+  assert.equal(overAttempts.body.ok, false)
+  assert.equal(overAttempts.body.error, 'held_at_class_ceiling')
   assert.equal(overAttempts.body.held, true)
   assert.equal(overAttempts.body.blocker, 'class_ceiling:attempts')
   assert.equal(overAttempts.body.block.limit, 3)
@@ -1781,7 +1816,9 @@ test('AC9 class ceiling hit stops with a named blocker and zero bill; approved c
   assert.equal((await jsonOf(await callReportReq(env, p, r6Id, { outcome: 'error', failure_origin: 'provider', failure_reason: 'provider_500', resolved_model: MODEL_V4, tokens_in: 100, tokens_out: 0, latency_ms: 5 }))).status, 201)
   assert.equal((await jsonOf(await callReportReq(env, p, r6Id, { prompt_hash: nextPrompt('retry'), resolved_model: MODEL_V4, tokens_in: 100, tokens_out: 0, latency_ms: 5 }))).status, 201)
   const overRetries = await jsonOf(await callPlanReq(env, p, r6Id, { prompt_hash: nextPrompt('retry') }))
-  assert.equal(overRetries.status, 200, overRetries.text)
+  assert.equal(overRetries.status, 409, overRetries.text)
+  assert.equal(overRetries.body.ok, false)
+  assert.equal(overRetries.body.error, 'held_at_class_ceiling')
   assert.equal(overRetries.body.held, true)
   assert.equal(overRetries.body.blocker, 'class_ceiling:retries')
   assert.equal(overRetries.body.block.limit, 1)
@@ -2175,6 +2212,33 @@ test('E4 estimate vs reconciled actual: actual may be null until reconciled; rec
   assert.equal(twoRow2.quoted_price_usd, 10)
   // The original revision is untouched.
   assert.equal(db.prepare('SELECT internal_cost_actual FROM request_ledger WHERE ledger_id=?').get(twoRow1.ledger_id).internal_cost_actual, 4.95)
+  // m4: created_at identifies the first close and stays stable across superseding revisions;
+  // accepted_at/accepted_by are copied unchanged; reconciled_at carries revision time.
+  assert.equal(twoRow2.created_at, twoRow1.created_at)
+  assert.equal(twoRow2.accepted_at, twoRow1.accepted_at)
+  assert.equal(twoRow2.accepted_by, twoRow1.accepted_by)
+  // m4: a total-only reconciliation clears the prior per-call invoice detail so total and
+  // per-call reconciliation can never disagree.
+  const totalRec = await jsonOf(await adminReq(env, `/admin/api/ledger/${twoId}/reconcile`, { method: 'POST', body: { reason: 'invoice total supersedes per-call detail', internal_cost_actual_usd: 2.5 } }))
+  assert.equal(totalRec.status, 200, totalRec.text)
+  assert.equal(totalRec.body.revision, 3)
+  assert.equal(totalRec.body.internal_cost_actual, 2.5)
+  assert.equal(totalRec.body.reconciliation_delta, -2.6)
+  const twoRow3 = (await adminLedger(env, `?request_id=${twoId}`)).rows[0]
+  assert.equal(twoRow3.created_at, twoRow1.created_at, 'created_at stable across total reconcile')
+  assert.equal(twoRow3.reconciliation_calls.length, 0, 'total-only reconcile clears per-call reconciliation detail')
+  assert.equal(db.prepare('SELECT reconciliation_calls_json FROM request_ledger WHERE ledger_id=?').get(twoRow3.ledger_id).reconciliation_calls_json, null)
+  assert.equal(twoRow3.billable, true)
+  assert.equal(twoRow3.customer_price_usd, 10)
+  // m3: an out-of-range reconciliation (1e308 would overflow to Infinity) is refused, and no
+  // revision is written; the effective actual stays finite.
+  const hugeTotal = await jsonOf(await adminReq(env, `/admin/api/ledger/${twoId}/reconcile`, { method: 'POST', body: { reason: 'huge total', internal_cost_actual_usd: 1e308 } }))
+  assert.equal(hugeTotal.status, 400, hugeTotal.text)
+  assert.equal(hugeTotal.body.error, 'validation_failed')
+  const hugePerCall = await jsonOf(await adminReq(env, `/admin/api/ledger/${twoId}/reconcile`, { method: 'POST', body: { reason: 'huge per call', actuals: [{ seq: 1, cost_actual_usd: 1e308 }, { seq: 2, cost_actual_usd: 1 }] } }))
+  assert.equal(hugePerCall.status, 400, hugePerCall.text)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_ledger WHERE request_id=?').get(twoId).n, 3)
+  assert.equal(twoRow3.internal_cost_actual, 2.5)
 })
 
 test('E5 routing is server-side from pinned config; the gateway config is an input, not routing; callers cannot pick a model', async () => {
@@ -2215,6 +2279,17 @@ test('E5 routing is server-side from pinned config; the gateway config is an inp
   assert.equal(byModel.accepted_requests, 1)
   assert.equal(byModel.tokens_in, 1_000_000)
   assert.equal(byModel.tokens_out, 1_000_000)
+
+  // m7: a second accepted request with TWO calls to the same model must not double-count
+  // accepted_requests (it counts distinct accepted requests, not calls).
+  const multi = await createReqOk(env, p, { idempotency_key: 'idem-e5-multi' })
+  assert.equal((await jsonOf(await callReportReq(env, p, multi.request.request_id, { prompt_hash: nextPrompt('multi'), resolved_model: MODEL_V4, gateway_log_id: 'gw-e5-multi-1' }))).status, 201)
+  assert.equal((await jsonOf(await callReportReq(env, p, multi.request.request_id, { prompt_hash: nextPrompt('multi'), resolved_model: MODEL_V4, gateway_log_id: 'gw-e5-multi-2' }))).status, 201)
+  assert.equal((await jsonOf(await acceptReq(env, p, multi.request.request_id))).status, 200)
+  const routing2 = (await jsonOf(await adminReq(env, '/admin/api/routing'))).body
+  const byModel2 = routing2.ledger_insights.by_model.find((item) => item.model === MODEL_V4)
+  assert.equal(byModel2.calls, 3, 'one call from the first request + two from the second')
+  assert.equal(byModel2.accepted_requests, 2, 'two distinct accepted requests, not three accepted calls')
 
   // Changing the route in middleware config changes the next request's plan (pinned config
   // is the routing authority), while the accepted request's ledger stays on the old route.
@@ -2816,4 +2891,603 @@ test('credential seam: Secrets Store bindings resolve ADMIN/Host tokens; credent
   assert.ok(ADMIN_PAGE_HTML.includes('id="credentialCards"'))
   assert.ok(ADMIN_PAGE_HTML.includes('id="credRegisterBtn"'))
   assert.ok(ADMIN_PAGE_HTML.includes('list credentials'))
+})
+
+// ---------------------------------------------------------------------------
+// 16. Review fixes: B1, M1-M3, m1-m7 and host-based root routing
+// ---------------------------------------------------------------------------
+
+test('B1 + M2 context ceiling: explicit context_tokens:0 cannot hide tokens_in; accept rechecks max call context against the final class ceiling', async () => {
+  const db = openDb()
+  const env = makeEnv({ db })
+  const key = await issueKey(env)
+  const p = key.plaintext_key
+
+  // B1: explicit context_tokens 0 with tokens_in 1.5M is rejected outright (no call recorded,
+  // no ledger row, no bill).
+  const r1 = await createReqOk(env, p, { idempotency_key: 'idem-b1' })
+  const b1 = await jsonOf(await callReportReq(env, p, r1.request.request_id, { context_tokens: 0, tokens_in: 1_500_000, tokens_out: 10, resolved_model: MODEL_V4, gateway_log_id: 'gw-b1' }))
+  assert.equal(b1.status, 400, b1.text)
+  assert.equal(b1.body.ok, false)
+  assert.equal(b1.body.error, 'validation_failed')
+  assert.ok(b1.body.errors.some((e) => e.includes('context_tokens must be >= tokens_in')), b1.text)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_call WHERE request_id=?').get(r1.request.request_id).n, 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_ledger WHERE request_id=?').get(r1.request.request_id).n, 0)
+  // An omitted context_tokens with tokens_in 1.5M is governed by tokens_in and held (zero bill).
+  const b1Held = await jsonOf(await callReportReq(env, p, r1.request.request_id, { tokens_in: 1_500_000, tokens_out: 10, resolved_model: MODEL_V4, gateway_log_id: 'gw-b1b' }))
+  assert.equal(b1Held.status, 409, b1Held.text)
+  assert.equal(b1Held.body.ok, false)
+  assert.equal(b1Held.body.error, 'held_at_class_ceiling')
+  assert.equal(b1Held.body.held, true)
+  assert.equal(b1Held.body.blocker, 'class_ceiling:context_tokens')
+  assert.equal(b1Held.body.block.requested, 1_500_000)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_call WHERE request_id=?').get(r1.request.request_id).n, 0, 'a held call is never recorded')
+  // A genuinely small call with explicit context_tokens 0 still works.
+  const r2 = await createReqOk(env, p, { idempotency_key: 'idem-b1-zero' })
+  const zero = await jsonOf(await callReportReq(env, p, r2.request.request_id, { context_tokens: 0, tokens_in: 0, tokens_out: 100, resolved_model: MODEL_V4, gateway_log_id: 'gw-b1-zero' }))
+  assert.equal(zero.status, 201, zero.text)
+  assert.equal(db.prepare('SELECT context_tokens FROM request_call WHERE request_id=?').get(r2.request.request_id).context_tokens, 0)
+
+  // M2: run above the standard ceiling under an approved extended class, then change back to
+  // standard and try to accept. Accept rechecks the largest recorded call context against the
+  // FINAL class ceiling: the request is held with a named blocker and zero bill (never $10).
+  assert.equal((await jsonOf(await adminReq(env, '/admin/api/request-classes', { method: 'POST', body: { id: 'extended', display_name: 'Extended request' } }))).status, 201)
+  assert.equal((await jsonOf(await adminReq(env, '/admin/api/config', { method: 'POST', body: { key: 'request.context_ceiling_tokens', scope: 'request_class:extended', value: 2000000, reason: 'extended ceiling for M2' } }))).status, 200)
+  assert.equal((await jsonOf(await adminReq(env, '/admin/api/config', { method: 'POST', body: { key: 'pricing.request_class.usd', scope: 'request_class:extended', value: '25.00', reason: 'extended price for M2' } }))).status, 200)
+  const r3 = await createReqOk(env, p, { idempotency_key: 'idem-m2' })
+  const r3Id = r3.request.request_id
+  const up = await jsonOf(await tenantReq(env, p, `/v1/requests/${r3Id}/class-change`, { method: 'POST', body: { request_class: 'extended', reason: 'approved extended class' } }))
+  assert.equal(up.status, 200, up.text)
+  assert.equal(up.body.to_class, 'extended')
+  assert.equal(up.body.quoted_price_usd, 25)
+  const big = await jsonOf(await callReportReq(env, p, r3Id, { context_tokens: 1_500_000, tokens_in: 1_500_000, tokens_out: 0, resolved_model: MODEL_V4, gateway_log_id: 'gw-m2' }))
+  assert.equal(big.status, 201, big.text)
+  const down = await jsonOf(await tenantReq(env, p, `/v1/requests/${r3Id}/class-change`, { method: 'POST', body: { request_class: 'standard', reason: 'return to standard before accept' } }))
+  assert.equal(down.status, 200, down.text)
+  assert.equal(down.body.to_class, 'standard')
+  assert.equal(down.body.quoted_price_usd, 10)
+  const acceptM2 = await jsonOf(await acceptReq(env, p, r3Id))
+  assert.equal(acceptM2.status, 409, acceptM2.text)
+  assert.equal(acceptM2.body.ok, false)
+  assert.equal(acceptM2.body.error, 'held_at_class_ceiling')
+  assert.equal(acceptM2.body.held, true)
+  assert.equal(acceptM2.body.acceptance_result, 'held')
+  assert.equal(acceptM2.body.blocker, 'class_ceiling:context_tokens')
+  assert.deepEqual(acceptM2.body.block, { code: 'class_ceiling', dimension: 'context_tokens', limit: 1000000, requested: 1500000, blocker: 'class_ceiling:context_tokens' })
+  assert.equal(acceptM2.body.billable, false)
+  assert.equal(acceptM2.body.customer_price_usd, 0)
+  const m2Row = (await adminLedger(env, `?request_id=${r3Id}`)).rows[0]
+  assert.equal(m2Row.acceptance_result, 'held')
+  assert.equal(m2Row.billable, false)
+  assert.equal(m2Row.customer_price_usd, 0)
+  assert.equal(m2Row.blocker, 'class_ceiling:context_tokens')
+  assert.equal(m2Row.attempts, 1, 'the earlier 1.5M call remains recorded for audit')
+  assert.equal((await adminLedger(env, `?request_id=${r3Id}&billable=true`)).rows.length, 0)
+})
+
+test('M1 env isolation: test and live keys are fully separated for reads, calls, accept/reject, idempotency and usage', async () => {
+  const db = openDb()
+  const env = makeEnv({ db })
+  const liveKey = await issueKey(env, { env: 'live', label: 'live isolation' })
+  const testKey = await issueKey(env, { env: 'test', label: 'test isolation' })
+  const pLive = liveKey.plaintext_key
+  const pTest = testKey.plaintext_key
+
+  // The same idempotency key in test and live creates two independent requests (no collision).
+  const liveReq = await createReqOk(env, pLive, { idempotency_key: 'idem-env-shared' })
+  const testReq = await createReqOk(env, pTest, { idempotency_key: 'idem-env-shared' })
+  const liveId = liveReq.request.request_id
+  const testId = testReq.request.request_id
+  assert.notEqual(liveId, testId)
+  // env is recorded on the request row; tenant responses stay env-agnostic/customer-safe.
+  assert.equal(db.prepare('SELECT env FROM billing_request WHERE request_id=?').get(liveId).env, 'live')
+  assert.equal(db.prepare('SELECT env FROM billing_request WHERE request_id=?').get(testId).env, 'test')
+  // Replaying the shared idempotency key inside each env returns that env's own request
+  // (200 replayed, never the other env's request).
+  const liveReplay = await jsonOf(await createReq(env, pLive, { idempotency_key: 'idem-env-shared' }))
+  assert.equal(liveReplay.status, 200, liveReplay.text)
+  assert.equal(liveReplay.body.replayed, true)
+  assert.equal(liveReplay.body.request_id, liveId)
+  const testReplay = await jsonOf(await createReq(env, pTest, { idempotency_key: 'idem-env-shared' }))
+  assert.equal(testReplay.status, 200, testReplay.text)
+  assert.equal(testReplay.body.replayed, true)
+  assert.equal(testReplay.body.request_id, testId)
+
+  // Record + accept the live request.
+  assert.equal((await jsonOf(await callReportReq(env, pLive, liveId, { gateway_log_id: 'gw-env-live' }))).status, 201)
+  const acceptedLive = await jsonOf(await acceptReq(env, pLive, liveId))
+  assert.equal(acceptedLive.status, 200, acceptedLive.text)
+  assert.equal(acceptedLive.body.billable, true)
+
+  // A test key cannot read, call on, accept, reject, close or class-change the live request.
+  const crossCalls = [
+    ['GET request', await tenantReq(env, pTest, `/v1/requests/${liveId}`)],
+    ['list requests', await tenantReq(env, pTest, '/v1/requests')],
+    ['call-plan', await callPlanReq(env, pTest, liveId, { prompt_hash: PROMPT_HASH })],
+    ['call report', await callReportReq(env, pTest, liveId, { gateway_log_id: 'gw-env-cross' })],
+    ['accept', await acceptReq(env, pTest, liveId)],
+    ['reject', await rejectReq(env, pTest, liveId, { reason: 'cross-env reject' })],
+    ['close', await tenantReq(env, pTest, `/v1/requests/${liveId}/close`, { method: 'POST', body: { result: 'aborted', reason: 'cross-env close' } })],
+    ['class-change', await tenantReq(env, pTest, `/v1/requests/${liveId}/class-change`, { method: 'POST', body: { request_class: 'standard', reason: 'cross-env class change' } })],
+  ]
+  for (const [label, res] of crossCalls) {
+    if (label === 'list requests') {
+      const parsed = await jsonOf(res)
+      assert.equal(parsed.status, 200)
+      assert.equal(parsed.body.requests.some((r) => r.request_id === liveId), false, 'test list must not show the live request')
+      assert.ok(parsed.body.requests.every((r) => r.request_id === testId))
+      continue
+    }
+    assert.equal(res.status, 404, `test key ${label} on a live request must be 404 not found`)
+  }
+  // Symmetric: the live key cannot touch the test request.
+  assert.equal((await tenantReq(env, pLive, `/v1/requests/${testId}`)).status, 404)
+  assert.equal((await callPlanReq(env, pLive, testId, { prompt_hash: PROMPT_HASH })).status, 404)
+  assert.equal((await callReportReq(env, pLive, testId, { gateway_log_id: 'gw-env-cross-2' })).status, 404)
+  assert.equal((await acceptReq(env, pLive, testId)).status, 404)
+  assert.equal((await rejectReq(env, pLive, testId, { reason: 'cross-env' })).status, 404)
+  const liveList = (await jsonOf(await tenantReq(env, pLive, '/v1/requests'))).body
+  assert.deepEqual(liveList.requests.map((r) => r.request_id), [liveId])
+
+  // Tenant usage and CSV/JSON exports are env-scoped; a test key never sees live rows.
+  const liveUsage = (await jsonOf(await tenantReq(env, pLive, '/v1/usage'))).body
+  const testUsage = (await jsonOf(await tenantReq(env, pTest, '/v1/usage'))).body
+  assert.deepEqual(liveUsage.requests.map((r) => r.request_id), [liveId])
+  assert.equal(testUsage.requests.length, 0, 'test usage never leaks live rows')
+  assert.equal(liveUsage.summary.requests_total, 1)
+  assert.equal(testUsage.summary.requests_total, 0)
+  const liveCsv = parseCsv(await (await tenantReq(env, pLive, '/v1/usage/export.csv')).text())
+  const testCsvText = await (await tenantReq(env, pTest, '/v1/usage/export.csv')).text()
+  assert.equal(liveCsv.length, 1)
+  assert.equal(testCsvText.trim().split('\n').length, 1, 'test CSV export is header only')
+  const testJson = (await jsonOf(await tenantReq(env, pTest, '/v1/usage/export.json'))).body
+  assert.equal(testJson.requests.length, 0)
+
+  // Accepting the test request writes a separate test-env ledger row; admin export can filter
+  // by env, and each env's effective rows carry the right env.
+  assert.equal((await jsonOf(await callReportReq(env, pTest, testId, { gateway_log_id: 'gw-env-test' }))).status, 201)
+  const acceptedTest = await jsonOf(await acceptReq(env, pTest, testId))
+  assert.equal(acceptedTest.status, 200, acceptedTest.text)
+  assert.equal(acceptedTest.body.billable, true)
+  const liveRows = (await adminLedger(env, '?env=live')).rows
+  const testRows = (await adminLedger(env, '?env=test')).rows
+  assert.deepEqual(liveRows.map((r) => r.request_id), [liveId])
+  assert.deepEqual(testRows.map((r) => r.request_id), [testId])
+  assert.ok(liveRows.every((r) => r.env === 'live'))
+  assert.ok(testRows.every((r) => r.env === 'test'))
+  const liveAdminCsv = parseCsv(await (await adminReq(env, '/admin/api/ledger/export.csv?env=live')).text())
+  assert.equal(liveAdminCsv.length, 1)
+  assert.equal(liveAdminCsv[0].request_id, liveId)
+})
+
+test('M3 INSERT OR REPLACE cannot bypass append-only / no-delete / immutability triggers (recursive_triggers=0)', async () => {
+  const db = openDb()
+  const env = makeEnv({ db })
+  const key = await issueKey(env)
+  const p = key.plaintext_key
+  // SQLite/D1 default: DELETE triggers do not fire when REPLACE deletes a conflicting row.
+  assert.equal(db.prepare('PRAGMA recursive_triggers').get().recursive_triggers, 0)
+  const { rid } = await seedAcceptedRequest(env, p)
+  const ledger = db.prepare('SELECT * FROM request_ledger WHERE request_id=?').get(rid)
+  const call = db.prepare('SELECT * FROM request_call WHERE request_id=?').get(rid)
+  const event = db.prepare('SELECT * FROM request_event WHERE request_id=? ORDER BY seq LIMIT 1').get(rid)
+  await adminReq(env, '/admin/api/config', { method: 'POST', body: { key: 'router.temperature', value: 0.2, reason: 'replace guard test' } })
+  const cfgAudit = db.prepare('SELECT * FROM middleware_config_audit LIMIT 1').get()
+  const cfgRow = db.prepare("SELECT * FROM middleware_config WHERE key='router.temperature' AND scope='global'").get()
+  const snapshot = db.prepare('SELECT * FROM middleware_config_snapshot WHERE version=1 LIMIT 1').get()
+  const version = db.prepare('SELECT * FROM middleware_config_version WHERE version=1').get()
+  const adminAudit = db.prepare('SELECT * FROM admin_audit LIMIT 1').get()
+  const eg = await jsonOf(await adminReq(env, '/admin/api/egress-dispositions', { method: 'POST', body: { destination_host: 'evil.example', reason: 'replace guard test', org_id: ORG } }))
+  assert.equal(eg.status, 201)
+  const egRow = db.prepare('SELECT * FROM egress_disposition LIMIT 1').get()
+  const keyRow = db.prepare('SELECT * FROM api_key WHERE key_id=?').get(key.key_id)
+  const reqRow = db.prepare('SELECT * FROM billing_request WHERE request_id=?').get(rid)
+  const orgRow = db.prepare("SELECT * FROM org WHERE org_id='org_default'").get()
+  const seatRow = db.prepare("SELECT * FROM acceptance_seat WHERE seat_id='seat_default'").get()
+  const classRow = db.prepare("SELECT * FROM request_class WHERE id='standard' AND version=1").get()
+  const credRow = db.prepare("SELECT * FROM credential_reference WHERE reference_id='ref_gh_token'").get()
+
+  // REPLACE into a table: overwrite the conflicting row's non-key columns with a marker so a
+  // successful bypass would be visible.
+  const replaceInto = (table, row) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)
+    db.prepare(`INSERT OR REPLACE INTO ${table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(...cols.map((c) => row[c] ?? null))
+  }
+  const refused = (table, row, re, label) => assert.throws(() => replaceInto(table, row), re, label)
+  refused('request_ledger', { ...ledger, billable: 0 }, /request_ledger_no_replace/, 'ledger replace same row')
+  refused('request_ledger', { ...ledger, ledger_id: 'led_new_id' }, /request_ledger_no_replace/, 'ledger replace same request/revision')
+  refused('request_call', { ...call, tokens_in: 1 }, /request_call_no_replace/, 'call replace same id')
+  refused('request_call', { ...call, call_id: 'call_new_id_1', call_ref: call.call_ref }, /request_call_no_replace/, 'call replace same call_ref')
+  refused('request_call', { ...call, call_id: 'call_new_id_2', call_ref: null, seq: call.seq }, /request_call_no_replace/, 'call replace same seq')
+  refused('request_event', { ...event, event_type: 'tampered' }, /request_event_no_replace/, 'event replace same id')
+  refused('request_event', { ...event, event_id: 'evt_new_id' }, /request_event_no_replace/, 'event replace same request/seq')
+  refused('admin_audit', { ...adminAudit, action: 'tampered' }, /admin_audit_no_replace/, 'admin_audit replace')
+  refused('middleware_config_audit', { ...cfgAudit, new_value: '9' }, /middleware_config_audit_no_replace/, 'config audit replace')
+  refused('middleware_config_snapshot', { ...snapshot, value: '9' }, /middleware_config_snapshot_no_replace/, 'config snapshot replace')
+  refused('middleware_config_version', { ...version, reason: 'tampered' }, /middleware_config_version_no_replace/, 'config version replace')
+  refused('middleware_config', { ...cfgRow, value: '9' }, /middleware_config_no_replace/, 'middleware_config replace')
+  refused('egress_disposition', { ...egRow, reason: 'tampered' }, /egress_disposition_no_replace/, 'egress replace')
+  refused('api_key', { ...keyRow, hash: 'c'.repeat(64) }, /api_key_no_replace/, 'api_key replace same id')
+  refused('api_key', { ...keyRow, key_id: 'key_new_id', prefix: 'aios_live_ffffffff' }, /api_key_no_replace/, 'api_key replace same hash')
+  refused('billing_request', { ...reqRow, acceptance_result: 'rejected' }, /billing_request_no_replace/, 'request replace same id')
+  refused('billing_request', { ...reqRow, request_id: 'req_new_id' }, /billing_request_no_replace/, 'request replace same org/env/idempotency')
+  refused('org', { ...orgRow, name: 'Tampered org' }, /org_no_replace/, 'org replace')
+  refused('acceptance_seat', { ...seatRow, holder_ref: 'tampered' }, /acceptance_seat_no_replace/, 'seat replace')
+  refused('request_class', { ...classRow, display_name: 'Tampered' }, /request_class_no_replace/, 'class replace')
+  refused('credential_reference', { ...credRow, secret_name: 'TAMPERED' }, /credential_reference_no_replace/, 'credential reference replace')
+
+  // The originals were not deleted or changed (the guard aborted before conflict resolution).
+  const ledgerAfter = db.prepare('SELECT * FROM request_ledger WHERE request_id=?').all(rid)
+  assert.equal(ledgerAfter.length, 1)
+  assert.equal(ledgerAfter[0].ledger_id, ledger.ledger_id)
+  assert.equal(ledgerAfter[0].billable, 1)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_ledger').get().n, 1)
+  assert.equal(db.prepare('SELECT hash FROM api_key WHERE key_id=?').get(key.key_id).hash, keyRow.hash)
+  assert.equal(db.prepare("SELECT name FROM org WHERE org_id='org_default'").get().name, orgRow.name)
+  assert.equal(db.prepare("SELECT secret_name FROM credential_reference WHERE reference_id='ref_gh_token'").get().secret_name, 'GH_TOKEN')
+  assert.equal(db.prepare("SELECT display_name FROM request_class WHERE id='standard' AND version=1").get().display_name, classRow.display_name)
+  assert.equal(db.prepare('SELECT value FROM middleware_config WHERE key=? AND scope=?').get('router.temperature', 'global').value, '0.2')
+
+  // Normal inserts of NEW rows still work under the guards: append still appends.
+  db.prepare('INSERT INTO request_event (event_id, request_id, seq, event_type, payload_json, actor, at) VALUES (?,?,?,?,?,?,?)').run('evt_guard_ok', rid, 999, 'guard_probe', '{}', 'test', '2026-12-25T12:00:00.000Z')
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_event WHERE event_id=?').get('evt_guard_ok').n, 1)
+  const columns = db.prepare('PRAGMA table_info(request_ledger)').all().map((c) => c.name)
+  const rev2 = { ...ledger, ledger_id: 'led_guard_rev2', revision: 2, supersedes_ledger_id: ledger.ledger_id, internal_cost_actual: 5, reconciliation_delta: 1, reconciled_at: '2026-12-25T12:05:00.000Z', reconciliation_source: 'provider_invoice', correction_reason: 'guard probe' }
+  db.prepare(`INSERT INTO request_ledger (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`).run(...columns.map((c) => rev2[c] ?? null))
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_ledger WHERE request_id=?').get(rid).n, 2)
+  assert.equal(db.prepare('SELECT ledger_id FROM request_ledger_effective WHERE request_id=?').get(rid).ledger_id, 'led_guard_rev2')
+})
+
+test('0052 replays cleanly under the no-replace guards (seeds use WHERE NOT EXISTS)', () => {
+  const db = openDb()
+  const tables = ['org', 'acceptance_seat', 'request_class', 'middleware_config_version', 'middleware_config', 'middleware_config_snapshot', 'credential_reference']
+  const before = Object.fromEntries(tables.map((t) => [t, db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n]))
+  assert.deepEqual(before, { org: 1, acceptance_seat: 1, request_class: 1, middleware_config_version: 1, middleware_config: 20, middleware_config_snapshot: 20, credential_reference: 5 })
+  // Re-applying 0052 must insert 0 rows and never trip a no-replace guard.
+  db.exec(readFileSync(new URL('0052_billing_control_plane.sql', MIG), 'utf8'))
+  for (const t of tables) assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n, before[t], `${t} count unchanged on replay`)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM credential_reference').get().n, 5)
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM middleware_config_snapshot').get().n, 20)
+})
+
+test('m1/m2 call_ref replay: replay before status check; fingerprint covers context, peaks, failure fields, costs and latency', async () => {
+  const env = makeEnv()
+  const key = await issueKey(env)
+  const p = key.plaintext_key
+
+  // A successful call recorded with a call_ref; an identical retried report replays after close.
+  const r1 = await createReqOk(env, p, { idempotency_key: 'idem-replay-close' })
+  const id1 = r1.request.request_id
+  const base = { call_ref: 'call-ref-1', tokens_in: 400_000, tokens_out: 100_000, context_tokens: 500_000, containers_used: 2, agent_slots_peak: 3, cost_estimate_usd: 1.2, cost_actual_usd: 1.1, latency_ms: 40, gateway_log_id: 'gw-replay-1' }
+  const first = await jsonOf(await callReportReq(env, p, id1, { ...base }))
+  assert.equal(first.status, 201, first.text)
+  const replayOpen = await jsonOf(await callReportReq(env, p, id1, { ...base }))
+  assert.equal(replayOpen.status, 200, replayOpen.text)
+  assert.equal(replayOpen.body.replayed, true)
+  assert.equal((await jsonOf(await acceptReq(env, p, id1))).status, 200)
+  // Replaying the same call report after close replays (does not return request_closed).
+  const replayClosed = await jsonOf(await callReportReq(env, p, id1, { ...base }))
+  assert.equal(replayClosed.status, 200, replayClosed.text)
+  assert.equal(replayClosed.body.replayed, true)
+  assert.equal(replayClosed.body.call.seq, 1)
+  assert.equal(replayClosed.body.request.status, 'closed')
+  // A new call_ref after close is still refused (the request is closed).
+  const afterClose = await jsonOf(await callReportReq(env, p, id1, { ...base, call_ref: 'call-ref-new', gateway_log_id: 'gw-replay-new' }))
+  assert.equal(afterClose.status, 409)
+  assert.equal(afterClose.body.error, 'request_closed')
+  // A conflicting replay after close is a conflict, not a replay.
+  const conflictAfterClose = await jsonOf(await callReportReq(env, p, id1, { ...base, tokens_out: 999_999 }))
+  assert.equal(conflictAfterClose.status, 409)
+  assert.equal(conflictAfterClose.body.error, 'call_conflict')
+
+  // m2: every semantic field participates in the replay fingerprint.
+  const r2 = await createReqOk(env, p, { idempotency_key: 'idem-replay-fp' })
+  const id2 = r2.request.request_id
+  const fpBase = { call_ref: 'call-ref-fp', tokens_in: 250_000, tokens_out: 100_000, context_tokens: 300_000, containers_used: 1, agent_slots_peak: 2, cost_estimate_usd: 2.5, cost_actual_usd: 2.25, latency_ms: 25, gateway_log_id: 'gw-fp' }
+  assert.equal((await jsonOf(await callReportReq(env, p, id2, { ...fpBase }))).status, 201)
+  for (const [label, override] of [
+    ['context_tokens', { context_tokens: 350_000 }],
+    ['containers_used', { containers_used: 2 }],
+    ['agent_slots_peak', { agent_slots_peak: 4 }],
+    ['cost_estimate_usd', { cost_estimate_usd: 2.6 }],
+    ['cost_actual_usd', { cost_actual_usd: 2.3 }],
+    ['latency_ms', { latency_ms: 26 }],
+    ['tokens_out', { tokens_out: 100_001 }],
+  ]) {
+    const res = await jsonOf(await callReportReq(env, p, id2, { ...fpBase, ...override }))
+    assert.equal(res.status, 409, `${label}: ${res.text}`)
+    assert.equal(res.body.error, 'call_conflict', label)
+  }
+  // Original reported an explicit actual; replaying without one is a conflict (not the same report).
+  const omittedActual = await jsonOf(await callReportReq(env, p, id2, { ...fpBase, cost_actual_usd: undefined }))
+  assert.equal(omittedActual.status, 409)
+  assert.equal(omittedActual.body.error, 'call_conflict')
+  // Identical replay still succeeds.
+  const replayFp = await jsonOf(await callReportReq(env, p, id2, { ...fpBase }))
+  assert.equal(replayFp.status, 200, replayFp.text)
+  assert.equal(replayFp.body.replayed, true)
+
+  // Failure origin/reason are part of the fingerprint for failed calls.
+  const r3 = await createReqOk(env, p, { idempotency_key: 'idem-replay-fail' })
+  const id3 = r3.request.request_id
+  const failBase = { call_ref: 'call-ref-fail', outcome: 'error', failure_origin: 'provider', failure_reason: 'provider_502', gateway_log_id: 'gw-fail-replay', tokens_in: 100, tokens_out: 0, resolved_model: MODEL_V4 }
+  assert.equal((await jsonOf(await callReportReq(env, p, id3, { ...failBase }))).status, 201)
+  assert.equal((await jsonOf(await callReportReq(env, p, id3, { ...failBase }))).body.replayed, true)
+  assert.equal((await jsonOf(await callReportReq(env, p, id3, { ...failBase, failure_origin: 'ours' }))).status, 409)
+  assert.equal((await jsonOf(await callReportReq(env, p, id3, { ...failBase, failure_reason: 'provider_503' }))).status, 409)
+
+  // Held request: replay before status check.
+  const r4 = await createReqOk(env, p, { idempotency_key: 'idem-replay-held' })
+  const id4 = r4.request.request_id
+  const heldBase = { call_ref: 'call-ref-held', tokens_in: 100, tokens_out: 0, resolved_model: MODEL_V4, gateway_log_id: 'gw-held-replay' }
+  assert.equal((await jsonOf(await callReportReq(env, p, id4, { ...heldBase }))).status, 201)
+  assert.equal((await jsonOf(await callPlanReq(env, p, id4, { context_tokens: 1_500_000 }))).status, 409)
+  const replayHeld = await jsonOf(await callReportReq(env, p, id4, { ...heldBase }))
+  assert.equal(replayHeld.status, 200, replayHeld.text)
+  assert.equal(replayHeld.body.replayed, true)
+  assert.equal(replayHeld.body.request.status, 'closed')
+})
+
+test('m3/m4 bookkeeping: bounded roundUsd/reconcile, accepted_by only for accepted, zero-call reconciled_at null', async () => {
+  const db = openDb()
+  const env = makeEnv({ db })
+  const key = await issueKey(env)
+  const p = key.plaintext_key
+
+  // roundUsd never returns Infinity/NaN for non-finite or overflowing input.
+  assert.equal(roundUsd(1e308), null)
+  assert.equal(roundUsd(-1e308), null)
+  assert.equal(roundUsd(Infinity), null)
+  assert.equal(roundUsd(Number.NaN), null)
+  assert.equal(roundUsd(1.2345678), 1.234568)
+
+  // A rejection is not an acceptance: accepted_by / accepted_at null, deciding seat recorded.
+  const rejReq = await createReqOk(env, p, { idempotency_key: 'idem-m4-rej' })
+  assert.equal((await jsonOf(await callReportReq(env, p, rejReq.request.request_id))).status, 201)
+  assert.equal((await jsonOf(await rejectReq(env, p, rejReq.request.request_id, { reason: 'm4 reject' }))).status, 200)
+  const rejRow = (await adminLedger(env, `?request_id=${rejReq.request.request_id}`)).rows[0]
+  assert.equal(rejRow.accepted_by, null)
+  assert.equal(rejRow.accepted_at, null)
+  assert.equal(rejRow.seat_id, SEAT)
+  assert.equal(rejRow.billable, false)
+
+  // Zero-call held row: reconciled_at null, source null, costs zero.
+  const hReq = await createReqOk(env, p, { idempotency_key: 'idem-m4-held0' })
+  assert.equal((await jsonOf(await callPlanReq(env, p, hReq.request.request_id, { context_tokens: 1_500_000 }))).status, 409)
+  const heldRow = (await adminLedger(env, `?request_id=${hReq.request.request_id}`)).rows[0]
+  assert.equal(heldRow.internal_calls_count, 0)
+  assert.equal(heldRow.reconciled_at, null)
+  assert.equal(heldRow.reconciliation_source, null)
+  assert.equal(heldRow.internal_cost_actual, 0)
+  assert.equal(heldRow.internal_cost_estimate, 0)
+
+  // Zero-call aborted close: reconciled_at null as well.
+  const aReq = await createReqOk(env, p, { idempotency_key: 'idem-m4-abort0' })
+  assert.equal((await jsonOf(await tenantReq(env, p, `/v1/requests/${aReq.request.request_id}/close`, { method: 'POST', body: { result: 'aborted', reason: 'no calls, aborted' } }))).status, 200)
+  const aRow = (await adminLedger(env, `?request_id=${aReq.request.request_id}`)).rows[0]
+  assert.equal(aRow.internal_calls_count, 0)
+  assert.equal(aRow.reconciled_at, null)
+  assert.equal(aRow.reconciliation_source, null)
+
+  // Accepted request: accepted_at/by set; created_at stable; total reconcile clears per-call detail.
+  const twoReq = await createReqOk(env, p, { idempotency_key: 'idem-m4-two' })
+  const twoId = twoReq.request.request_id
+  assert.equal((await jsonOf(await callReportReq(env, p, twoId, { prompt_hash: PROMPT_HASH, resolved_model: MODEL_V4, tokens_in: 1_000_000, tokens_out: 0, cost_estimate_usd: 1.7, gateway_log_id: 'gw-m4-1', latency_ms: 10 }))).status, 201)
+  assert.equal((await jsonOf(await callReportReq(env, p, twoId, { prompt_hash: PROMPT_HASH_2, resolved_model: MODEL_V4, tokens_in: 0, tokens_out: 1_000_000, cost_estimate_usd: 3.4, gateway_log_id: 'gw-m4-2', latency_ms: 20 }))).status, 201)
+  const acc = await jsonOf(await acceptReq(env, p, twoId))
+  assert.equal(acc.status, 200, acc.text)
+  const rev1 = (await adminLedger(env, `?request_id=${twoId}`)).rows[0]
+  assert.ok(rev1.created_at)
+  assert.ok(rev1.accepted_at)
+  assert.equal(rev1.accepted_by, key.key_id)
+  const perCall = await jsonOf(await adminReq(env, `/admin/api/ledger/${twoId}/reconcile`, { method: 'POST', body: { reason: 'per-call invoice', provider_invoice_ref: 'inv-m4', actuals: [{ seq: 1, cost_actual_usd: 1.7 }, { seq: 2, cost_actual_usd: 3.2 }] } }))
+  assert.equal(perCall.status, 200, perCall.text)
+  const rev2 = (await adminLedger(env, `?request_id=${twoId}`)).rows[0]
+  assert.equal(rev2.created_at, rev1.created_at)
+  assert.equal(rev2.accepted_at, rev1.accepted_at)
+  assert.equal(rev2.accepted_by, key.key_id)
+  assert.equal(rev2.reconciliation_calls.length, 2)
+  const totalOnly = await jsonOf(await adminReq(env, `/admin/api/ledger/${twoId}/reconcile`, { method: 'POST', body: { reason: 'total invoice supersedes per-call detail', internal_cost_actual_usd: 2.5 } }))
+  assert.equal(totalOnly.status, 200, totalOnly.text)
+  assert.equal(totalOnly.body.revision, 3)
+  assert.equal(totalOnly.body.internal_cost_actual, 2.5)
+  const rev3 = (await adminLedger(env, `?request_id=${twoId}`)).rows[0]
+  assert.equal(rev3.created_at, rev1.created_at, 'created_at stable across revisions')
+  assert.equal(rev3.accepted_at, rev1.accepted_at)
+  assert.equal(rev3.accepted_by, key.key_id)
+  assert.equal(rev3.reconciliation_calls.length, 0, 'total-only reconcile clears per-call detail')
+  assert.equal(rev3.total_reconciled, undefined)
+  assert.equal(rev3.internal_cost_actual, 2.5)
+  assert.equal(rev3.reconciliation_delta, -2.6)
+  assert.equal(rev3.billable, true)
+  assert.equal(rev3.customer_price_usd, 10)
+  const persisted = db.prepare('SELECT internal_cost_actual, reconciliation_calls_json, created_at FROM request_ledger WHERE ledger_id=?').get(rev3.ledger_id)
+  assert.equal(persisted.reconciliation_calls_json, null)
+  assert.equal(persisted.created_at, rev1.created_at)
+  assert.equal(Number.isFinite(Number(persisted.internal_cost_actual)), true)
+  // No Infinity can leak into any ledger number.
+  for (const row of db.prepare('SELECT * FROM request_ledger').all()) {
+    for (const value of Object.values(row)) assert.equal(typeof value === 'number' && !Number.isFinite(value), false, 'no non-finite number in request_ledger')
+  }
+})
+
+test('m5 admin export never silently truncates: all matching rows exported across the 10k boundary', async () => {
+  const db = openDb()
+  const env = makeEnv({ db })
+  const key = await issueKey(env)
+  const { rid } = await seedAcceptedRequest(env, key.plaintext_key)
+  const baseReq = db.prepare('SELECT * FROM billing_request WHERE request_id=?').get(rid)
+  const baseLedger = db.prepare('SELECT * FROM request_ledger WHERE request_id=?').get(rid)
+  const reqCols = Object.keys(baseReq)
+  const ledgerCols = Object.keys(baseLedger)
+  const insertReq = db.prepare(`INSERT INTO billing_request (${reqCols.join(',')}) VALUES (${reqCols.map(() => '?').join(',')})`)
+  const insertLedger = db.prepare(`INSERT INTO request_ledger (${ledgerCols.join(',')}) VALUES (${ledgerCols.map(() => '?').join(',')})`)
+  const BULK = 10_001
+  db.exec('BEGIN')
+  try {
+    for (let i = 0; i < BULK; i += 1) {
+      const suffix = String(i).padStart(6, '0')
+      const requestId = `req_bulk_${suffix}`
+      insertReq.run(...reqCols.map((c) => (c === 'request_id' ? requestId : c === 'idempotency_key' ? `idem-bulk-${suffix}` : baseReq[c] ?? null)))
+      insertLedger.run(...ledgerCols.map((c) => (c === 'ledger_id' ? `led_bulk_${suffix}` : c === 'request_id' ? requestId : baseLedger[c] ?? null)))
+    }
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  const total = BULK + 1
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM request_ledger_effective').get().n, total)
+  // JSON export returns every matching row, no silent cap; total/truncated are explicit.
+  const jsonExp = await jsonOf(await adminReq(env, '/admin/api/ledger/export.json'))
+  assert.equal(jsonExp.status, 200, jsonExp.text.slice(0, 200))
+  assert.equal(jsonExp.body.count, total)
+  assert.equal(jsonExp.body.total, total)
+  assert.equal(jsonExp.body.truncated, false)
+  assert.equal(jsonExp.body.rows.length, total)
+  assert.equal(new Set(jsonExp.body.rows.map((r) => r.request_id)).size, total)
+  // CSV export contains every row and advertises the count in headers (no silent truncation).
+  const csvRes = await adminReq(env, '/admin/api/ledger/export.csv')
+  assert.equal(csvRes.status, 200)
+  assert.equal(csvRes.headers.get('x-export-rows'), String(total))
+  assert.equal(csvRes.headers.get('x-export-total'), String(total))
+  assert.equal(csvRes.headers.get('x-export-truncated'), 'false')
+  const csvText = await csvRes.text()
+  const rows = parseCsv(csvText)
+  assert.equal(rows.length, total)
+  assert.equal(new Set(rows.map((r) => r.request_id)).size, total)
+  // Filters narrow the export; env filter is honoured.
+  const liveExport = await jsonOf(await adminReq(env, '/admin/api/ledger/export.json?env=test'))
+  assert.equal(liveExport.body.count, 0)
+  assert.equal(liveExport.body.total, 0)
+  assert.equal(liveExport.body.truncated, false)
+})
+
+test('m6 CSV formula injection is neutralized in customer and admin exports (leading = + - @ tab/CR)', async () => {
+  const env = makeEnv()
+  const key = await issueKey(env)
+  const p = key.plaintext_key
+  // Unit: neutralization applies to text, not to numbers.
+  for (const [raw, expected] of [['=1+1', "'=1+1"], ['+1', "'+1"], ['-1', "'-1"], ['@SUM(A1)', "'@SUM(A1)"], ['\tcmd', "'\tcmd"], ['\rcmd', "'\rcmd"], ['plain', 'plain'], ['https://x.test', 'https://x.test']]) {
+    assert.equal(neutralizeCsvFormula(raw), expected, `neutralize ${JSON.stringify(raw)}`)
+  }
+  assert.equal(neutralizeCsvFormula(123), '123')
+  assert.equal(toCsv(['x'], [{ x: '=cmd' }]), "x\n'=cmd\n")
+  assert.equal(parseCsv(toCsv(['x'], [{ x: '=cmd' }]))[0].x, "'=cmd", 'toCsv (customer exports) neutralizes formula cells')
+
+  // Crafted values beginning with formula characters.
+  const { rid } = await seedAcceptedRequest(env, p)
+  const rejReq = await createReqOk(env, p, { idempotency_key: 'idem-m6-rej' })
+  assert.equal((await jsonOf(await callReportReq(env, p, rejReq.request.request_id))).status, 201)
+  assert.equal((await jsonOf(await rejectReq(env, p, rejReq.request.request_id, { reason: '=HYPERLINK("http://evil.test","click")' }))).status, 200)
+  const closeReq = await createReqOk(env, p, { idempotency_key: 'idem-m6-abort' })
+  assert.equal((await jsonOf(await tenantReq(env, p, `/v1/requests/${closeReq.request.request_id}/close`, { method: 'POST', body: { result: 'aborted', reason: '@SUM(A1:A9)' } }))).status, 200)
+  const rec = await jsonOf(await adminReq(env, `/admin/api/ledger/${rid}/reconcile`, { method: 'POST', body: { reason: '-2+3 cmd', internal_cost_actual_usd: 0.5 } }))
+  assert.equal(rec.status, 200, rec.text)
+
+  // Admin CSV: the crafted reason/note cells are neutralized; negative numbers stay numeric.
+  const adminCsv = await (await adminReq(env, '/admin/api/ledger/export.csv')).text()
+  const adminRows = parseCsv(adminCsv)
+  const rejectedRow = adminRows.find((row) => row.request_id === rejReq.request.request_id)
+  assert.ok(rejectedRow)
+  assert.equal(rejectedRow.reason, "'=HYPERLINK(\"http://evil.test\",\"click\")")
+  const abortedRow = adminRows.find((row) => row.request_id === closeReq.request.request_id)
+  assert.equal(abortedRow.reason, "'@SUM(A1:A9)")
+  const reconciledRow = adminRows.find((row) => row.request_id === rid)
+  assert.equal(reconciledRow.correction_reason, "'-2+3 cmd")
+  assert.equal(Number.isFinite(Number(reconciledRow.reconciliation_delta)), true, 'negative delta stays a number')
+  assert.equal(Number(reconciledRow.reconciliation_delta) < 0, true)
+  // No TEXT cell in the admin CSV starts with a formula trigger.
+  const textColumns = ['ledger_id', 'request_id', 'idempotency_key', 'org_id', 'env', 'key_id', 'seat_id', 'accepted_by', 'request_class', 'stage', 'acceptance_result', 'billable_reason', 'failure_reasons', 'gateway_log_ids', 'reconciliation_source', 'provider_invoice_ref', 'completion_source', 'cache_key', 'blocker', 'reason', 'correction_reason', 'reconciled_at', 'created_at', 'closed_at']
+  for (const row of adminRows) {
+    for (const name of textColumns) {
+      const value = row[name]
+      if (value === undefined || value === '') continue
+      assert.equal(/^[=+\-@\t\r]/.test(value), false, `admin CSV ${name} must not start with a formula trigger: ${value.slice(0, 40)}`)
+    }
+  }
+  // Customer CSV: every cell is safe (non-negative numbers or neutralized text).
+  const custCsv = await (await tenantReq(env, p, '/v1/usage/export.csv')).text()
+  const custRows = parseCsv(custCsv)
+  const custHeader = custCsv.split('\n')[0].split(',')
+  assert.ok(custHeader.length === CUSTOMER_EXPORT_COLUMNS.length)
+  for (const row of custRows) {
+    for (const name of custHeader) {
+      const value = row[name]
+      if (value === undefined || value === '') continue
+      assert.equal(/^[=+\-@\t\r]/.test(value), false, `customer CSV ${name} must not start with a formula trigger: ${value.slice(0, 40)}`)
+    }
+  }
+  // Customer JSON keeps the original reason (neutralization is CSV-only).
+  const view = (await jsonOf(await tenantReq(env, p, '/v1/usage'))).body
+  const rejectedView = view.requests.find((r) => r.request_id === rejReq.request.request_id)
+  assert.match(rejectedView.disposition_reason, /Rejected by the acceptance authority/)
+})
+
+test('host-based root routing: admin.glaudegode.com/ serves the admin page, billing.glaudegode.com/ serves the bare customer page; explicit paths and auth unchanged', async () => {
+  const db = openDb()
+  const env = makeEnv({ db })
+  const key = await issueKey(env)
+  const p = key.plaintext_key
+
+  // admin host root -> the same admin shell as /admin (no data, no token embedded).
+  const adminRoot = await call(env, 'https://admin.glaudegode.com/')
+  assert.equal(adminRoot.status, 200)
+  assert.match(adminRoot.headers.get('content-type'), /text\/html/)
+  assert.match(adminRoot.headers.get('content-security-policy'), /default-src 'none'/)
+  const adminHtml = await adminRoot.text()
+  assert.equal(adminHtml, ADMIN_PAGE_HTML)
+  assert.ok(adminHtml.includes('Operator console'))
+  assert.equal(adminHtml.includes(ADMIN_TOKEN), false)
+  assert.equal(adminHtml.includes(p), false)
+
+  // billing host root -> the same bare customer shell as /billing; no config/credential surface.
+  const billingRoot = await call(env, 'https://billing.glaudegode.com/')
+  assert.equal(billingRoot.status, 200)
+  assert.match(billingRoot.headers.get('content-type'), /text\/html/)
+  const billingHtml = await billingRoot.text()
+  assert.equal(billingHtml, BILLING_PAGE_HTML)
+  assert.equal(billingHtml, await (await call(env, '/billing')).text())
+  const inputIds = [...billingHtml.matchAll(/<input[^>]*id="([^"]+)"/g)].map((m) => m[1])
+  assert.deepEqual(inputIds, ['apiKey'], 'the only customer input is still the API key field')
+  for (const word of ['model', 'temperature', 'config', 'token', 'savings', 'internal', 'attempt', 'role', 'advanced', 'selector', 'setting']) {
+    assert.equal(billingHtml.toLowerCase().includes(word), false, `billing host page must not mention "${word}"`)
+  }
+  for (const marker of ['Operator console', 'credentialCards', 'revealModal', 'keyCards', 'issue-key', 'reconcile']) {
+    assert.equal(billingHtml.includes(marker), false, `billing host page must not contain ${marker}`)
+  }
+
+  // Root pages are GET-only on both hosts.
+  assert.equal((await call(env, 'https://admin.glaudegode.com/', { method: 'POST', body: {} })).status, 405)
+  assert.equal((await call(env, 'https://billing.glaudegode.com/', { method: 'POST', body: {} })).status, 405)
+
+  // Explicit routes keep working on every host, with unchanged auth boundaries.
+  assert.equal(await (await call(env, 'https://billing.glaudegode.com/admin')).text(), ADMIN_PAGE_HTML, '/admin works on the billing host')
+  assert.equal(await (await call(env, 'https://admin.glaudegode.com/billing')).text(), BILLING_PAGE_HTML, '/billing works on the admin host')
+  const adminApiOnAdminHost = await jsonOf(await call(env, 'https://admin.glaudegode.com/admin/api/config', { bearer: ADMIN_TOKEN }))
+  assert.equal(adminApiOnAdminHost.status, 200, adminApiOnAdminHost.text)
+  assert.equal((await call(env, 'https://admin.glaudegode.com/admin/api/config')).status, 401, 'admin API still requires ADMIN_TOKEN on the admin host (Access is external, not the API auth)')
+  assert.equal((await call(env, 'https://billing.glaudegode.com/admin/api/config')).status, 401)
+  const usageOnBillingHost = await jsonOf(await call(env, 'https://billing.glaudegode.com/v1/usage', { bearer: p }))
+  assert.equal(usageOnBillingHost.status, 200, usageOnBillingHost.text)
+  assert.equal(usageOnBillingHost.body.requests.length, 0)
+  const usageOnAdminHost = await jsonOf(await call(env, 'https://admin.glaudegode.com/v1/usage', { bearer: p }))
+  assert.equal(usageOnAdminHost.status, 200, 'tenant auth is unchanged and keys work on any host')
+  assert.equal((await call(env, 'https://billing.glaudegode.com/v1/usage')).status, 401, 'tenant auth still requires an issued key')
+  // A key on the admin host cannot reach admin config; an admin token cannot read tenant usage.
+  assert.equal((await call(env, 'https://admin.glaudegode.com/admin/api/config', { bearer: p })).status, 401)
+  assert.equal((await call(env, 'https://billing.glaudegode.com/v1/usage', { bearer: ADMIN_TOKEN })).status, 401)
+
+  // Only the two pre-determined hosts route `/` to the pages; the default/other host keeps the
+  // existing findings root JSON, and an unknown host root is not an admin/billing page.
+  const defaultRoot = await jsonOf(await call(env, '/'))
+  assert.equal(defaultRoot.status, 200)
+  assert.ok(Array.isArray(defaultRoot.body.endpoints), 'default host root remains the findings root JSON')
+  assert.equal(defaultRoot.body.endpoints.includes('GET /admin'), true)
+  const otherHostRoot = await call(env, 'https://worker.test/')
+  assert.equal((await otherHostRoot.text()), defaultRoot.text)
+  const evilRoot = await jsonOf(await call(env, 'https://evil.example/'))
+  assert.equal(evilRoot.status, 200)
+  assert.ok(Array.isArray(evilRoot.body.endpoints), 'an unlisted host root is not served the admin or customer page')
+  assert.equal(Array.isArray(evilRoot.body.endpoints), true)
 })
