@@ -6,6 +6,8 @@
 **Provider/API reference:** `@cloudflare/workers-oauth-provider` 1.5.0 + Cloudflare *MCP Authorization* docs, fetched 2026-12-24.  
 **Live receipts:** see [`RECEIPTS.md`](RECEIPTS.md).
 
+> **Branch update (not merged/deployed):** the AI OS app registry (`app_registry`, migration `0050_app_registry.sql`, branch `feat/aios-app-registry-20261225`, NOT applied) adds four tools: `app_registry_list`, `app_registry_get` (read; bearer / OAuth `mcp:read`) and `app_registry_register`, `app_registry_update` (write; **Host-only** — legacy `FINDINGS_TOKEN` MCP path plus a valid `x-host-token`; OAuth `mcp:read` cannot list/call them and OAuth `mcp:write` is refused `host_only`; the Host gate runs before argument validation, D1 or any write). Catalogue with this branch: **95 tools — 58 read / 37 write**; host-gated write tools 21 (the 19 below + the two `app_registry_*` writes); non-host-gated write tools remain 16. The inventory and counts below are the pre-app-registry 91-tool (56/35) audit snapshot.
+
 ## 0. Corrected premise: the Worker was bearer-gated, not authless
 
 Before this change the findings Worker **was not authless at the HTTP level**:

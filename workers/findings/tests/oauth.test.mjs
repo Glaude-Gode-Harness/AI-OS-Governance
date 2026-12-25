@@ -60,18 +60,18 @@ async function mcp(env, body, { token = READ_TOKEN, host = null } = {}) {
 // ---------------------------------------------------------------------------
 // Tool catalogue / scope classification
 // ---------------------------------------------------------------------------
-test('MCP tool catalogue: 91 unique tools, every name classified read or write', () => {
-  assert.equal(MCP_TOOLS.length, 91)
+test('MCP tool catalogue: 95 unique tools, every name classified read or write', () => {
+  assert.equal(MCP_TOOLS.length, 95)
   const names = MCP_TOOLS.map((tool) => tool.name)
   assert.equal(new Set(names).size, names.length, 'tools/list must not contain duplicate names')
   for (const tool of MCP_TOOLS) {
     assert.ok(isKnownTool(tool.name), `${tool.name} must be classified in tool-scopes.mjs`)
     assert.ok(['read', 'write'].includes(toolAccess(tool.name)))
   }
-  assert.equal(READ_TOOLS.length, 56)
-  assert.equal(WRITE_TOOLS.length, 35)
+  assert.equal(READ_TOOLS.length, 58)
+  assert.equal(WRITE_TOOLS.length, 37)
   assert.equal(READ_TOOLS.length + WRITE_TOOLS.length, MCP_TOOLS.length)
-  assert.equal(new Set([...READ_TOOLS, ...WRITE_TOOLS]).size, 91)
+  assert.equal(new Set([...READ_TOOLS, ...WRITE_TOOLS]).size, 95)
   for (const name of READ_TOOLS) assert.equal(toolAccess(name), 'read', name)
   for (const name of WRITE_TOOLS) assert.equal(toolAccess(name), 'write', name)
   // Every group contributes tools to the merged catalogue and no group is empty.
@@ -80,10 +80,10 @@ test('MCP tool catalogue: 91 unique tools, every name classified read or write',
     for (const tool of tools) assert.ok(names.includes(tool.name), `${group}:${tool.name}`)
   }
   // Representative classification by actual handler behavior, not description.
-  for (const name of ['add_finding', 'update_finding', 'delete_finding', 'classify_finding', 'import_findings', 'post_company_message', 'planning_assignment_claim', 'planning_artifact_submit', 'memory_request_create', 'project_intake', 'payload_post', 'payload_healthcheck', 'registry_register']) {
+  for (const name of ['add_finding', 'update_finding', 'delete_finding', 'classify_finding', 'import_findings', 'post_company_message', 'planning_assignment_claim', 'planning_artifact_submit', 'memory_request_create', 'project_intake', 'payload_post', 'payload_healthcheck', 'registry_register', 'app_registry_register', 'app_registry_update']) {
     assert.equal(toolAccess(name), 'write', name)
   }
-  for (const name of ['list_findings', 'get_finding', 'finding_stats', 'list_domains', 'profile_get', 'bi_search', 'project_dashboard', 'harness_profile_get', 'payload_get']) {
+  for (const name of ['list_findings', 'get_finding', 'finding_stats', 'list_domains', 'profile_get', 'bi_search', 'project_dashboard', 'harness_profile_get', 'payload_get', 'app_registry_list', 'app_registry_get']) {
     assert.equal(toolAccess(name), 'read', name)
   }
   // Fail closed: an unknown tool name is treated as write.
@@ -92,13 +92,13 @@ test('MCP tool catalogue: 91 unique tools, every name classified read or write',
 
 test('scope filter: mcp:read lists read tools only; unknown tools fail closed', () => {
   const legacy = filterToolsForScopes(MCP_TOOLS, null)
-  assert.equal(legacy.length, 91)
+  assert.equal(legacy.length, 95)
   const readOnly = filterToolsForScopes(MCP_TOOLS, ['mcp:read'])
-  assert.equal(readOnly.length, 56)
+  assert.equal(readOnly.length, 58)
   assert.ok(readOnly.every((tool) => toolAccess(tool.name) === 'read'))
   assert.equal(readOnly.some((tool) => WRITE_TOOLS.includes(tool.name)), false)
   const withWrite = filterToolsForScopes(MCP_TOOLS, ['mcp:read', 'mcp:write'])
-  assert.equal(withWrite.length, 91)
+  assert.equal(withWrite.length, 95)
   for (const name of WRITE_TOOLS) {
     assert.equal(scopeAllowsTool(name, ['mcp:read']), false, name)
     assert.equal(scopeAllowsTool(name, ['mcp:read', 'mcp:write']), true, name)
@@ -147,7 +147,7 @@ test('OAuth mcp:read token: tools/list hides every write tool; write calls are r
   const list = await mcp(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
   assert.equal(list.status, 200)
   const tools = list.data.result.tools
-  assert.equal(tools.length, 56)
+  assert.equal(tools.length, 58)
   assert.equal(tools.some((tool) => WRITE_TOOLS.includes(tool.name)), false)
   assert.ok(tools.some((tool) => tool.name === 'list_findings'))
   assert.ok(tools.every((tool) => READ_TOOLS.includes(tool.name)))
@@ -175,7 +175,7 @@ test('OAuth mcp:read token: tools/list hides every write tool; write calls are r
 test('OAuth token with mcp:write (host-allowlisted client) lists and may call the full catalogue', async () => {
   const env = oauthEnv()
   const list = await mcp(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token: WRITE_TOKEN })
-  assert.equal(list.data.result.tools.length, 91)
+  assert.equal(list.data.result.tools.length, 95)
   assert.ok(list.data.result.tools.some((tool) => tool.name === 'add_finding'))
   // A read call still works.
   const call = await mcp(env, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_domains', arguments: {} } }, { token: WRITE_TOKEN })
@@ -186,7 +186,7 @@ test('legacy FINDINGS_TOKEN path is unchanged: full tools/list and Host MCP path
   const env = oauthEnv()
   const list = await mcp(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token: FINDINGS, host: HOST })
   assert.equal(list.status, 200)
-  assert.equal(list.data.result.tools.length, 91)
+  assert.equal(list.data.result.tools.length, 95)
   assert.ok(list.data.result.tools.some((tool) => tool.name === 'add_finding'))
   assert.ok(list.data.result.tools.some((tool) => tool.name === 'role_create'))
 
@@ -197,6 +197,51 @@ test('legacy FINDINGS_TOKEN path is unchanged: full tools/list and Host MCP path
   const hostOnly = await mcp(env, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'role_create', arguments: {} } }, { token: FINDINGS })
   assert.equal(hostOnly.data.result.isError, true)
   assert.match(JSON.stringify(hostOnly.data.result.structuredContent), /Host-only/)
+})
+
+test('app_registry write tools are Host-only: OAuth mcp:read is scope-refused; OAuth mcp:write and legacy-without-host are refused host_only before D1', async () => {
+  // oauthEnv() has no FINDINGS_DB binding: any D1 access would throw, so these refusals must happen before D1.
+  const env = oauthEnv()
+  const writeArgs = { slug: 'oauth-app', name: 'OAuth App', runtime: 'external', url: 'https://example.test/oauth' }
+
+  // mcp:read cannot list or call the app_registry write tools; the read tools stay visible.
+  const readList = await mcp(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token: READ_TOKEN })
+  assert.equal(readList.data.result.tools.some((tool) => tool.name === 'app_registry_register'), false)
+  assert.equal(readList.data.result.tools.some((tool) => tool.name === 'app_registry_update'), false)
+  assert.equal(readList.data.result.tools.some((tool) => tool.name === 'app_registry_list'), true)
+  assert.equal(readList.data.result.tools.some((tool) => tool.name === 'app_registry_get'), true)
+  for (const name of ['app_registry_register', 'app_registry_update']) {
+    const readCall = await mcp(env, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: writeArgs } }, { token: READ_TOKEN })
+    assert.equal(readCall.data.result.isError, true, name)
+    assert.equal(readCall.data.result.structuredContent.error, 'insufficient_scope', name)
+    assert.equal(readCall.data.result.structuredContent.requiredScope, 'mcp:write', name)
+  }
+
+  // OAuth mcp:write can list them, but OAuth tokens never get hostAuthorized — host_only even with x-host-token.
+  const writeList = await mcp(env, { jsonrpc: '2.0', id: 3, method: 'tools/list' }, { token: WRITE_TOKEN })
+  assert.ok(writeList.data.result.tools.some((tool) => tool.name === 'app_registry_register'))
+  assert.ok(writeList.data.result.tools.some((tool) => tool.name === 'app_registry_update'))
+  for (const host of [null, HOST]) {
+    const call = await mcp(env, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'app_registry_register', arguments: writeArgs } }, { token: WRITE_TOKEN, host })
+    assert.equal(call.data.result.isError, true)
+    assert.equal(call.data.result.structuredContent.ok, false)
+    assert.equal(call.data.result.structuredContent.error, 'host_only')
+  }
+
+  // Legacy shared bearer without a valid x-host-token is refused host_only before any D1 read or write.
+  for (const host of [null, 'wrong-host']) {
+    const legacy = await mcp(env, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'app_registry_register', arguments: writeArgs } }, { token: FINDINGS, host })
+    assert.equal(legacy.data.result.isError, true)
+    assert.equal(legacy.data.result.structuredContent.error, 'host_only')
+  }
+  const legacyUpdate = await mcp(env, { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'app_registry_update', arguments: { id: 'app_00000000-0000-0000-0000-000000000000', expectedRevision: 1, name: 'X' } } }, { token: FINDINGS, host: null })
+  assert.equal(legacyUpdate.data.result.isError, true)
+  assert.equal(legacyUpdate.data.result.structuredContent.error, 'host_only')
+
+  // Read-side argument validation also precedes D1: a bad app_registry_get returns validation_failed with no DB binding.
+  const badGet = await mcp(env, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'app_registry_get', arguments: {} } }, { token: READ_TOKEN })
+  assert.equal(badGet.data.result.isError, true)
+  assert.equal(badGet.data.result.structuredContent.error, 'validation_failed')
 })
 
 // ---------------------------------------------------------------------------

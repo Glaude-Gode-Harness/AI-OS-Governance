@@ -16,6 +16,7 @@ import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRouting
 import { createProfileApi, PROFILE_TOOLS, handleProfileTool } from './profile-api.mjs'
 import { createPayloadApi, PAYLOAD_TOOLS, handlePayloadTool } from './payload-api.mjs'
 import { REGISTRY_TOOLS, handleRegistryTool, createRegistryApi } from './registry.mjs'
+import { APP_REGISTRY_TOOLS, handleAppRegistryTool, createAppRegistryApi } from './app-registry.mjs'
 import { MCP_TOOLS } from './tool-catalog.mjs'
 import {
   READ_SCOPE, filterToolsForScopes, scopeAllowsTool, writeScopeRefusal, hasReadScope,
@@ -71,6 +72,9 @@ const profileApi = createProfileApi()
 // Project Payload (migration 0039): the structured Lap 0 record + health-check process.
 const payloadApi = createPayloadApi()
 const registryApi = createRegistryApi()
+// AI OS app registry (migration 0050): `/api/apps/*`; reads are bearer-gated at the
+// outer `/api/` guard; writes additionally require `x-host-token` inside app-registry.
+const appRegistryApi = createAppRegistryApi()
 
 async function all(env, sql, ...params) {
   const { results } = await env.FINDINGS_DB.prepare(sql).bind(...params).all()
@@ -344,7 +348,9 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null, aut
                           ? await handlePayloadTool(env, name, args)
                           : REGISTRY_TOOLS.some((tool) => tool.name === name)
                             ? await handleRegistryTool(env, name, args)
-                            : await callTool(env, name, args)
+                            : APP_REGISTRY_TOOLS.some((tool) => tool.name === name)
+                              ? await handleAppRegistryTool(env, name, args, { hostAuthorized })
+                              : await callTool(env, name, args)
     const text = JSON.stringify(result.ok ? result : { error: result.errors }, null, 2)
     return json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: result, isError: !result.ok } })
   }
@@ -356,7 +362,7 @@ async function handleApi(request, env, url) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
   if (path === '/health') return json({ ok: true, service: 'race-team-findings', time: now() })
   if (path === '/' && request.method === 'GET') {
-    return json({ service: 'race-team-findings', schema: 'research_findings@1', endpoints: ['GET /api/approval-routing/policy', 'POST /api/approval-routing/policy', 'POST /api/approval-routing/resolve', 'GET/POST /api/approval-routing/plan-envelopes', 'GET /api/approval-routing/steps/by-request', 'POST /api/approval-routing/independent-decisions', 'POST /api/approval-routing/gate-results', 'POST /api/approval-routing/receipts', 'GET /api/approval-routing/readback', 'GET /api/findings', 'POST /api/findings', 'GET /api/findings/:id', 'PATCH /api/findings/:id', 'DELETE /api/findings/:id', 'POST /api/findings/:id/classify', 'GET /api/stats', 'GET /api/domains', 'POST /api/import', 'GET /api/agents', 'POST /api/agents', 'GET /api/agents/:id', 'POST /api/agents/:id/runs', 'GET /api/leaderboard', 'GET /api/messages', 'POST /api/messages', 'GET /api/agents/:id/history', 'GET /api/agents/:id/peers', 'GET /api/planning/assignments', 'POST /api/planning/assignments', 'POST /api/planning/assignments/:id/claim', 'POST /api/planning/assignments/:id/complete', 'GET /api/planning/artifacts', 'POST /api/planning/artifacts', 'GET /api/roles', 'POST /api/roles', 'GET /api/roles/:id', 'POST /api/roles/:id/components', 'DELETE /api/roles/:id/components/:componentId', 'GET /api/runbooks', 'POST /api/runbooks', 'GET /api/runbooks/:id', 'PATCH /api/runbooks/:id', 'GET /api/runbooks/:id/events', 'GET /api/memory/settings', 'PUT /api/memory/settings', 'GET /api/memory/health', 'POST /api/memory/health', 'POST /mcp'] })
+    return json({ service: 'race-team-findings', schema: 'research_findings@1', endpoints: ['GET /api/approval-routing/policy', 'POST /api/approval-routing/policy', 'POST /api/approval-routing/resolve', 'GET/POST /api/approval-routing/plan-envelopes', 'GET /api/approval-routing/steps/by-request', 'POST /api/approval-routing/independent-decisions', 'POST /api/approval-routing/gate-results', 'POST /api/approval-routing/receipts', 'GET /api/approval-routing/readback', 'GET /api/findings', 'POST /api/findings', 'GET /api/findings/:id', 'PATCH /api/findings/:id', 'DELETE /api/findings/:id', 'POST /api/findings/:id/classify', 'GET /api/stats', 'GET /api/domains', 'POST /api/import', 'GET /api/apps', 'GET /api/apps/:idOrSlug', 'POST /api/apps', 'PATCH /api/apps/:idOrSlug', 'GET /api/agents', 'POST /api/agents', 'GET /api/agents/:id', 'POST /api/agents/:id/runs', 'GET /api/leaderboard', 'GET /api/messages', 'POST /api/messages', 'GET /api/agents/:id/history', 'GET /api/agents/:id/peers', 'GET /api/planning/assignments', 'POST /api/planning/assignments', 'POST /api/planning/assignments/:id/claim', 'POST /api/planning/assignments/:id/complete', 'GET /api/planning/artifacts', 'POST /api/planning/artifacts', 'GET /api/roles', 'POST /api/roles', 'GET /api/roles/:id', 'POST /api/roles/:id/components', 'DELETE /api/roles/:id/components/:componentId', 'GET /api/runbooks', 'POST /api/runbooks', 'GET /api/runbooks/:id', 'PATCH /api/runbooks/:id', 'GET /api/runbooks/:id/events', 'GET /api/memory/settings', 'PUT /api/memory/settings', 'GET /api/memory/health', 'POST /api/memory/health', 'POST /mcp'] })
   }
   if (path === '/mcp') {
     if (request.method !== 'POST') return json({ error: 'MCP uses POST JSON-RPC (streamable HTTP)' }, 405)
@@ -381,6 +387,7 @@ async function handleApi(request, env, url) {
   if (path.startsWith('/api/profile/')) return profileApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/payload')) return payloadApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/registry')) return registryApi(request, { ...env, DB: env.FINDINGS_DB })
+  if (path === '/api/apps' || path.startsWith('/api/apps/')) return appRegistryApi(request, env)
 
   const actor = actorOf(request)
   const agentResponse = await handleAgentApi(request, env, url, { hostAuthorized: hostTokenOk(request, env) })

@@ -16,6 +16,7 @@ import { PM_TOOLS } from './pm-api.mjs'
 import { PROFILE_TOOLS } from './profile-api.mjs'
 import { PAYLOAD_TOOLS } from './payload-api.mjs'
 import { REGISTRY_TOOLS } from './registry.mjs'
+import { APP_REGISTRY_TOOLS } from './app-registry.mjs'
 
 export const MCP_TOOL_GROUPS = Object.freeze({
   FINDING_TOOLS,
@@ -31,6 +32,7 @@ export const MCP_TOOL_GROUPS = Object.freeze({
   PROFILE_TOOLS,
   PAYLOAD_TOOLS,
   REGISTRY_TOOLS,
+  APP_REGISTRY_TOOLS,
 })
 
 export const MCP_TOOLS = Object.freeze([
@@ -47,4 +49,5 @@ export const MCP_TOOLS = Object.freeze([
   ...PROFILE_TOOLS,
   ...PAYLOAD_TOOLS,
   ...REGISTRY_TOOLS,
+  ...APP_REGISTRY_TOOLS,
 ])

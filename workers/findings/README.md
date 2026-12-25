@@ -347,6 +347,73 @@ The findings-mcp MCP read tools for this registry and the `wrangler d1 migration
 deploy step are a **separate follow-up**; this slice ships the migration file, the Worker
 routes, and the tests only.
 
+## AI OS app registry (`/api/apps/*`, MCP `app_registry_*`, migration 0050 — branch-only, not applied)
+
+The DB-driven Apps catalog for the AI OS (owner decision O2, 2026-12-25: "AI OS app
+registry first, with a runtime field"; the Cloudflare OS gadget runtime integrates
+later). One small table in this same findings D1: no new DB/binding, no second
+sandbox/runtime, no duplicate template catalog, no second lap store and no
+`node_contract_json`.
+
+**Status:** branch-only (`feat/aios-app-registry-20261225`); migration 0050 is NOT applied,
+nothing is deployed, no live D1 write. Template/project/runbook/payload fixtures exist only
+in tests. Decision note, tests and owner steps: `verification/app-registry/REPORT.md`.
+
+**Table (`app_registry`, migration 0050):** `id` (`app_<uuid>`), `slug` (unique, immutable),
+`name`, `description`, `icon`, `project_id`, `owner`, `template_id`/`template_version`
+(reference to an existing `appbuilder_templates` row — the existing 41-template catalog),
+`settings_json` (opaque evolving JSON object), `runtime` (`surface-worker` |
+`cloudflare-gadget` | `external` | `gated-node`), `url`, `canvas` (0/1), `status`
+(`draft|active|paused|archived`), `visibility` (`private|project|authenticated|public`),
+`lifecycle_state` (`draft|filled|validated|ready|executing|returned|accepted`),
+`runbook_ref`/`payload_ref` (references to existing `runbooks` / `project_payload` rows),
+`evidence_refs_json` (reference strings), `revision` (CAS), `created_by`/`updated_by`,
+`created_at`/`updated_at`. DB CHECKs backstop the runtime enum, template pair, required
+runtime url/runbook and JSON shape; the Worker validates the rest before any write.
+
+**Runtime rules:** `external` → `url` required, absolute `https://` only; `surface-worker`
+→ `url` required, `https://` or root-relative `/path`; `cloudflare-gadget` → `url` optional;
+`gated-node` → `runbookRef` required (existing ACTIVE runbook), optional `payloadRef`
+(non-superseded); no node contract is stored.
+
+**Links validated in the same D1 (fail-closed, no new store):** `templateId` must exist in
+`appbuilder_templates`; `projectId` in `project`; `runbookRef` (`rb/<id>[@<version>]`) in
+`runbooks` (active for gated-node; a pinned version must match); `payloadRef` (`ply_...`)
+in `project_payload` (not superseded for gated-node). The registry creates or modifies no
+template, project, runbook or payload.
+
+**Routes (JSON, camelCase in/out; UTC ISO timestamps):**
+- `GET /api/apps?status=&visibility=&runtime=&projectId=&q=&limit=&offset=` — list, `updatedAt` desc;
+- `GET /api/apps/:idOrSlug` — one app (`app_` prefix selects id, otherwise slug);
+- `POST /api/apps` — register (**Host-only**: `x-host-token`; 403 `host_token_required` without it);
+- `PATCH /api/apps/:idOrSlug` — update (**Host-only**, `expectedRevision` CAS; stale → 409
+  `cas_conflict` with `currentRevision`; duplicate slug on create → 409 `slug_conflict`).
+
+`settings` and `evidenceRefs` are returned parsed; DB columns stay snake_case. `q` is a
+literal, case-insensitive substring (`%`/`_` escaped). Unknown query params, body fields or
+tool arguments are rejected 400 `validation_failed`; `settings` must be an object ≤64 KiB,
+depth ≤10, and credential-looking keys (`token`, `apiKey`, `accessToken`, `clientSecret`,
+`dbPassword`, `secretKey`, …) and `__proto__`/`constructor`/`prototype` are refused.
+
+**Auth (existing gates only — no new auth system):** reads sit behind the existing
+`/api/*` findings bearer gate (REST) or the `/mcp` bearer / OAuth `mcp:read` gate (MCP
+`app_registry_list`, `app_registry_get`). Writes are **Host-only**: MCP
+`app_registry_register`/`app_registry_update` require the legacy `FINDINGS_TOKEN` MCP path
+plus a valid `x-host-token`; OAuth `mcp:read` cannot list/call them; OAuth `mcp:write` can
+list them but OAuth tokens never get `hostAuthorized`, so they are refused `host_only`
+before validation, D1 or any write. The Host gate runs before argument validation and
+before any D1 access. No browser D1 write path and no new approval table.
+
+**Honest ACL limit:** the findings Worker has no end-user identity. `visibility` is
+validated, stored and filterable, but per-user visibility enforcement belongs to the future
+surface / `aios-api` Access layer; this Worker enforces only the existing service/agent
+bearer read gate and the Host-only write gate.
+
+**Migration 0050 numbering:** main ends at 0048; `0049_container_invocation.sql` is
+reserved by the unmerged `feat/aios-container-invoke-20261224` branch, so this branch uses
+0050 to avoid a duplicate prefix. The owner/Host applies it through the existing
+`apply_migration` route (never from an agent session).
+
 ## Deploy
 
 ```sh
@@ -417,15 +484,15 @@ validation goes over the private `AUTH_SERVER` service binding.
 - **Scopes:** `mcp:read` is the baseline for agents and the Desktop PM Advisor. `mcp:write` is
   **Host-only**: it is granted only to OAuth client ids in the auth Worker's `HOST_CLIENT_IDS`
   allowlist (empty by default) and is never minted for the advisor. `offline_access` is optional.
-- **Read-only guarantee:** an OAuth `mcp:read` token's `tools/list` contains only the 56 read tools;
-  `tools/call` on any of the 35 write tools returns an MCP error (`isError: true`) with
+- **Read-only guarantee:** an OAuth `mcp:read` token's `tools/list` contains only the 58 read tools;
+  `tools/call` on any of the 37 write tools returns an MCP error (`isError: true`) with
   `error: "insufficient_scope"`, `requiredScope: "mcp:write"` before any handler runs. This applies
   to every write tool, including those that have no `x-host-token` gate in the legacy shared path.
 - **Legacy path unchanged:** `FINDINGS_TOKEN` (+ `x-host-token` for Host-only tools) still gets the
-  full 91-tool catalogue and the existing Host MCP path; OAuth tokens never receive `hostAuthorized`,
+  full 95-tool catalogue and the existing Host MCP path; OAuth tokens never receive `hostAuthorized`,
   so `x-host-token`-gated tools still require the Host path.
-- **Audit / receipts / operator docs:** `workers/mcp-auth/AUDIT.md` (full 91-tool read/write
-  inventory, auth gates, manifest-inert check), `workers/mcp-auth/RECEIPTS.md` (live verification),
+- **Audit / receipts / operator docs:** `workers/mcp-auth/AUDIT.md` (91-tool base audit snapshot; now 95 tools with the four
+  `app_registry_*` tools, auth gates, manifest-inert check), `workers/mcp-auth/RECEIPTS.md` (live verification),
   `workers/mcp-auth/README.md`.
 
 ### Advisor client config
