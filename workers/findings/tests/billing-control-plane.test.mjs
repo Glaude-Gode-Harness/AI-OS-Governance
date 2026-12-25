@@ -478,8 +478,14 @@ test('0052 applies on top of the full migration chain and seeds the shipped defa
   db.exec('PRAGMA foreign_keys = ON;')
   for (const file of files) db.exec(readFileSync(new URL(file, dir), 'utf8'))
   assert.ok(files.includes('0052_billing_control_plane.sql'))
-  // 0052 counted as ledger 49 (0049/0050 are reserved by open PRs #29/#31; 0051 unused).
-  assert.equal(files.filter((f) => /^00(49|50|51)_/.test(f)).length, 0)
+  // Ledger numbering must be unique. This assertion used to read
+  //   assert.equal(files.filter((f) => /^00(49|50|51)_/.test(f)).length, 0)
+  // on the note that "0049/0050 are reserved by open PRs #29/#31; 0051 unused". Both of
+  // those PRs have since landed (0049_container_invocation, 0050_app_registry), so the
+  // assertion was testing a state that no longer exists rather than an invariant. Assert
+  // the invariant instead: no two migrations share a numeric prefix.
+  const prefixes = files.map((f) => f.slice(0, 4))
+  assert.equal(new Set(prefixes).size, prefixes.length, 'duplicate migration number')
   // Replay-safe: applying 0052 again changes nothing.
   db.exec(readFileSync(new URL('0052_billing_control_plane.sql', dir), 'utf8'))
 

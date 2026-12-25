@@ -79,7 +79,9 @@ test('status decides what silence means, so no agent has to interpret it', () =>
 
 test('the chip is clear until something is owed or something is guessed', () => {
   const db = makeDb()
-  insert(db, { status: 'approved' })
+  // confirmation_required is the status whose chip reacts to an unaccepted readback;
+  // 'approved' owes nothing back, so its chip stays clear by design.
+  insert(db, { status: 'confirmation_required' })
   assert.equal(db.prepare('SELECT chip FROM handoff_lane_v WHERE id = ?').get('ho_1').chip, 'clear')
 
   addReturn(db)
