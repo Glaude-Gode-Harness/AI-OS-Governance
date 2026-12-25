@@ -265,6 +265,20 @@
     "idempotencyKey": {
       "type": "string"
     },
+    "accountRef": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The provider account the request acts in, for operations whose target is the account itself (inventory). Not a secret: it is the account id the deployment already carries."
+    },
+    "sections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Which parts of the provider to read (inventory): workers, d1, kv, r2, routes. A section the Host cannot read is recorded as a typed unknown rather than omitted, per the operation catalog's gate."
+    },
     "evidence": {
       "type": "array",
       "items": {
