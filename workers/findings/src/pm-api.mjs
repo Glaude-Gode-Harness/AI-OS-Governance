@@ -4592,6 +4592,44 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
 
   // -------------------------------------------------------------------------
   // Router
+  // GET /api/pm/watchdog/status — one read for the Watchdog command view: the owner's posture,
+  // what waits on a person (approvals and the relay inbox), and how much is queued for agents.
+  // The view used to call a route nothing served; this is that route.
+  async function handleWatchdogStatus(request, env, db, url, nowIso) {
+    const pilot = await readConfig(db, 'pilot_project_id', PILOT_PROJECT_ID)
+    const projectId = (url.searchParams.get('projectId') || (typeof pilot === 'string' && pilot) || PILOT_PROJECT_ID).trim()
+    const project = await loadProject(db, projectId)
+    if (!project) return fail(404, 'project_not_found', { projectId })
+    clockIso = nowIso
+    const posture = await loadWatch(db)
+    const approvals = await loadApprovals(db, projectId)
+    const toWatchdog = await db.first(
+      `SELECT SUM(CASE WHEN review_status = 'pending' THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued
+         FROM watchdog_relay_messages WHERE recipient_kind = 'watchdog'`,
+    )
+    const toAgents = await db.first(
+      `SELECT SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+              SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
+              SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END) AS blocked
+         FROM watchdog_relay_messages WHERE recipient_kind = 'agent'`,
+    )
+    return json(200, {
+      ok: true,
+      projectId,
+      posture,
+      approvals,
+      relay: {
+        awaitingReview: Number(toWatchdog?.pending ?? 0),
+        queuedToWatchdog: Number(toWatchdog?.queued ?? 0),
+        queuedToAgents: Number(toAgents?.queued ?? 0),
+        deliveredToAgents: Number(toAgents?.delivered ?? 0),
+        blockedToAgents: Number(toAgents?.blocked ?? 0),
+      },
+      resolvedAt: nowIso,
+    })
+  }
+
   // -------------------------------------------------------------------------
   const GET_ROUTES = {
     '/api/pm/bootstrap': handleBootstrap,
@@ -4604,6 +4642,7 @@ export function createPmApi({ now = () => new Date().toISOString(), boardApi = n
     '/api/pm/task-detail': handleTaskDetail,
     '/api/pm/relay/inbox': handleRelayInbox,
     '/api/pm/relay/thread': handleRelayThread,
+    '/api/pm/watchdog/status': handleWatchdogStatus,
   }
   const POST_ROUTES = {
     '/api/pm/focus': handleFocus,
