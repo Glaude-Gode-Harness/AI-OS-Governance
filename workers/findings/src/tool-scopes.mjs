@@ -50,6 +50,8 @@ export const READ_TOOLS = Object.freeze([
   'payload_get', 'payload_list', 'payload_missing',
   // durable registry (REGISTRY_TOOLS)
   'registry_search', 'registry_describe', 'registry_load',
+  // AI OS app registry (APP_REGISTRY_TOOLS) — reads, bearer/OAuth mcp:read gate
+  'app_registry_list', 'app_registry_get',
 ])
 
 export const WRITE_TOOLS = Object.freeze([
@@ -79,6 +81,8 @@ export const WRITE_TOOLS = Object.freeze([
   'registry_register',
   // container invocation (CONTAINER_INVOKE_TOOLS) — writes the idempotency/receipt row
   'container_invoke',
+  // AI OS app registry (APP_REGISTRY_TOOLS) — writes, Host-only (x-host-token)
+  'app_registry_register', 'app_registry_update',
 ])
 
 const readSet = new Set(READ_TOOLS)

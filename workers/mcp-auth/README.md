@@ -34,7 +34,7 @@ required `global_fetch_strictly_public` compatibility flag). Metadata advertises
 | `offline_access` | Optional | Refresh tokens are issued by default (30-day grant); the scope is advertised as an AS capability. |
 
 An OAuth `mcp:read` token cannot list or call any write tool: `tools/list` is filtered, and
-`tools/call` on any of the 36 write tools returns an MCP error with `error: "insufficient_scope"`,
+`tools/call` on any of the 38 write tools returns an MCP error with `error: "insufficient_scope"`,
 `requiredScope: "mcp:write"` before any handler runs. The legacy `FINDINGS_TOKEN` (+ `x-host-token`
 for Host-only tools) path is unchanged and keeps working; `mcp:write` via OAuth never grants
 `hostAuthorized` (tools that require `x-host-token` still require the Host MCP path).
@@ -133,7 +133,7 @@ not a mock.
 
 ## Audit and receipts
 
-- [`AUDIT.md`](AUDIT.md) — MCP tool inventory (91-tool pre-container snapshot; now 92 with `container_invoke`), auth gates, the
+- [`AUDIT.md`](AUDIT.md) — MCP tool inventory (91-tool base snapshot; now 96 with `container_invoke` and the four `app_registry_*` tools), auth gates, the
   pre-existing write-gating finding, and the `governance_capability_manifests` inert confirmation.
 - [`RECEIPTS.md`](RECEIPTS.md) — deployed versions, bindings and live verification receipts (no
   tokens or secrets).

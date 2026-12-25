@@ -20,6 +20,7 @@ import { REGISTRY_TOOLS, handleRegistryTool, createRegistryApi } from './registr
 import { CONTAINER_INVOKE_TOOLS, handleContainerInvokeTool } from './container-invoke.mjs'
 import { MCP_TOOLS } from './tool-catalog.mjs'
 import { billingApi } from './billing-api.mjs'
+import { APP_REGISTRY_TOOLS, handleAppRegistryTool, createAppRegistryApi } from './app-registry.mjs'
 import {
   READ_SCOPE, filterToolsForScopes, scopeAllowsTool, writeScopeRefusal, hasReadScope,
 } from './tool-scopes.mjs'
@@ -65,6 +66,7 @@ const boardApi = createBoardApi()
 // require `x-owner-approval: rt/owner` inside pm-api. `/api/pm/command` delegates to the
 // board command handler so the pilot structured in_progress gate is enforced identically.
 const pmApi = createPmApi({ boardApi })
+const appRegistryApi = createAppRegistryApi()
 // DB-governed Watchdog approval routing (migration 0031): findings bearer gate runs first,
 // then approval-routing enforces the Host token on every route.
 const approvalRoutingApi = createApprovalRoutingApi()
@@ -349,7 +351,9 @@ async function handleMcp(request, env, hostAuthorized = false, pmApi = null, aut
                             ? await handleRegistryTool(env, name, args)
                             : CONTAINER_INVOKE_TOOLS.some((tool) => tool.name === name)
                               ? await handleContainerInvokeTool(env, name, args, { hostAuthorized })
-                              : await callTool(env, name, args)
+                              : APP_REGISTRY_TOOLS.some((tool) => tool.name === name)
+                                ? await handleAppRegistryTool(env, name, args, { hostAuthorized })
+                                : await callTool(env, name, args)
     // `errors` is the legacy array used by most tools; container_invoke returns a contract-shaped
     // `error` object instead, so surface that in the text content as well (structuredContent already has it).
     const text = JSON.stringify(result.ok ? result : { error: result.errors ?? result.error }, null, 2)
@@ -401,6 +405,9 @@ async function handleApi(request, env, url) {
   if (path.startsWith('/api/bi/read/')) return biReadApi(request, { ...env, DB: env.FINDINGS_DB }, url)
   if (path.startsWith('/api/bi/')) return biApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/pm/')) return pmApi(request, { ...env, DB: env.FINDINGS_DB })
+  // AI OS app registry (migration 0050): `/api/apps/*`; reads are bearer-gated by the guard
+  // above, writes additionally require `x-host-token` inside app-registry itself.
+  if (path === '/api/apps' || path.startsWith('/api/apps/')) return appRegistryApi(request, env)
   if (path.startsWith('/api/board/')) return boardApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/approval-routing/')) return approvalRoutingApi(request, { ...env, DB: env.FINDINGS_DB })
   if (path.startsWith('/api/profile/')) return profileApi(request, { ...env, DB: env.FINDINGS_DB })
