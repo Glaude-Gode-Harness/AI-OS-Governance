@@ -1090,6 +1090,14 @@ test('RA-1 URL hardening: external https and root-relative targets reject dot se
     'https://e.test/app?x=1&q=a%20b',
     'https://e.test/a%20b',
     'https://e.test:8443/x',
+    // F-4: raw //, .. and encoded slashes in the query are not path content on absolute https.
+    'https://e.test/app?x=//',
+    'https://e.test/app?x=..',
+    'https://e.test/app?x=%2f',
+    'https://e.test/app?x=%252f',
+    // F-1: literal percent forms are valid.
+    'https://e.test/a?q=50%25',
+    'https://e.test/100%25',
   ]
   index = 0
   for (const url of okExternal) {
@@ -1124,7 +1132,13 @@ test('RA-1 URL hardening: external https and root-relative targets reject dot se
     assert.equal(res.status, 400, url)
     assert.equal(res.data.error, 'validation_failed', url)
   }
-  const okPaths = ['/', '/apps/foo', '/apps/foo/bar', '/apps/foo?tab=1#top', '/apps/foo-1_bar.baz', '/apps/caf%C3%A9']
+  const okPaths = [
+    '/', '/apps/foo', '/apps/foo/bar', '/apps/foo?tab=1#top', '/apps/foo-1_bar.baz', '/apps/caf%C3%A9',
+    // F-4: raw //, .. and literal URLs in the query/fragment are not path content (encoded forms still refused).
+    '/apps/foo?x=//', '/apps/foo?next=https://example.test/x', '/apps/foo?x=..', '/apps/foo#..',
+    // F-1: literal percent forms are valid.
+    '/apps/foo?x=50%25', '/apps/100%25', '/apps/100%2525',
+  ]
   index = 0
   for (const url of okPaths) {
     const res = await createApp(env, { slug: `ra1-path-ok-${index}`, runtime: 'surface-worker', url })
@@ -1201,14 +1215,20 @@ test('RA-2 settings key guard: expanded credential-key patterns are rejected; to
   assert.deepEqual(res.data.app.settings, allowed)
 })
 
-test('RA-3 field hardening: control characters in name/description and scheme-like or non-key icons are refused', async () => {
+test('RA-3/F-2/F-3 field hardening: control/line-separator characters in name/description and scheme-like or non-key icons are refused', async () => {
   const env = makeEnv()
-  for (const [slug, name] of [['ra3-name-nl', 'Line\nBreak'], ['ra3-name-nul', 'Nul\u0000Name'], ['ra3-name-tab', 'Tab\tName']]) {
+  for (const [slug, name] of [
+    ['ra3-name-nl', 'Line\nBreak'], ['ra3-name-nul', 'Nul\u0000Name'], ['ra3-name-tab', 'Tab\tName'],
+    ['ra3-name-ls', 'Line\u2028Break'], ['ra3-name-ps', 'Para\u2029Break'], ['ra3-name-nel', 'Next\u0085Line'], ['ra3-name-c1', 'C1\u0080Ctl'],
+  ]) {
     const res = await createApp(env, { slug, name })
     assert.equal(res.status, 400, JSON.stringify(name))
     assert.match(errorsText(res.data), /name must be a non-empty printable string/)
   }
-  for (const [slug, description] of [['ra3-desc-bell', 'desc\u0007here'], ['ra3-desc-nl', 'line\nbreak'], ['ra3-desc-del', 'del\u007fhere']]) {
+  for (const [slug, description] of [
+    ['ra3-desc-bell', 'desc\u0007here'], ['ra3-desc-nl', 'line\nbreak'], ['ra3-desc-del', 'del\u007fhere'],
+    ['ra3-desc-ls', 'line\u2028break'], ['ra3-desc-ps', 'para\u2029break'], ['ra3-desc-nel', 'nel\u0085line'],
+  ]) {
     const res = await createApp(env, { slug, description })
     assert.equal(res.status, 400, JSON.stringify(description))
     assert.match(errorsText(res.data), /description must be a printable string/)
@@ -1219,7 +1239,7 @@ test('RA-3 field hardening: control characters in name/description and scheme-li
 
   const badIcons = [
     'javascript:alert(1)', 'data:text/html,hi', 'vbscript:msgbox(1)', 'mailto:owner@example.test',
-    '//evil.test/icon.png', 'lucide:rocket', 'my icon', '!', 'x'.repeat(65),
+    '//evil.test/icon.png', 'lucide:rocket', 'my icon', '!', '§', 'x'.repeat(65), '→a',
     'https://cdn.example.test/icons/../evil.png', 'https://cdn.example.test/%2e%2e/evil.png',
   ]
   let index = 0
@@ -1229,7 +1249,12 @@ test('RA-3 field hardening: control characters in name/description and scheme-li
     assert.equal(res.status, 400, icon)
     assert.match(errorsText(res.data), /icon must be a safe icon key/)
   }
-  const okIcons = ['rocket', 'app-icon_1', 'v1.2', '🚀', '🚀✨', '👩‍💻', '★', '✅', 'https://cdn.example.test/icon.png', '/icons/app.svg', '/icons/app.svg?v=2']
+  const okIcons = [
+    'rocket', 'app-icon_1', 'v1.2', '🚀', '🚀✨', '👩‍💻', '🇺🇸', '★', '☕', '✓', '♥', '©', '®', '✅',
+    // F-3: non-ASCII Sm/Sc symbols are safe glyphs.
+    '→', '≤', '€', '±', '∞', '→≤',
+    'https://cdn.example.test/icon.png', '/icons/app.svg', '/icons/app.svg?v=2', '/icons/100%25.svg',
+  ]
   index = 0
   for (const icon of okIcons) {
     res = await createApp(env, { slug: `ra3-icon-ok-${index}`, icon })
@@ -1399,4 +1424,90 @@ test('RA-6/RA-7 REST hardening: x-actor is trimmed/bounded before body/D1; raw b
   res = await createApp(env, { slug: 'ra7-valid-large', settings: { big: 'y'.repeat(60 * 1024) } })
   assert.equal(res.status, 201)
   assert.equal(res.data.app.settings.big.length, 60 * 1024)
+})
+
+// ---------------------------------------------------------------------------
+// F-1 follow-up (task-29 review): literal percent forms are valid; traversal/control chains stay rejected
+// ---------------------------------------------------------------------------
+test('F-1 literal percent (%25/%2525) is accepted in URLs, icons and query; multi-encoded traversal/control chains remain rejected', async () => {
+  const env = makeEnv()
+
+  // Absolute https: encoded literal percent in path and query.
+  const okExternal = [
+    'https://example.test/a?q=50%25',
+    'https://example.test/100%25',
+    'https://example.test/a%25b',
+    'https://example.test/a?q=50%2525',
+    'https://example.test/a?x=50%25&y=100%25',
+    'https://example.test/a%2525b',
+  ]
+  let index = 0
+  for (const url of okExternal) {
+    const res = await createApp(env, { slug: `f1-ext-ok-${index}`, url })
+    index += 1
+    assert.equal(res.status, 201, `${url} -> ${JSON.stringify(res.data)}`)
+  }
+  const read = await get(env, '/api/apps/f1-ext-ok-0', { host: null })
+  assert.equal(read.data.app.url, 'https://example.test/a?q=50%25', 'stored verbatim (no re-encoding by the registry)')
+
+  // Root-relative path/query: encoded literal percent accepted.
+  const okPaths = ['/apps/foo?x=50%25', '/apps/100%25', '/apps/100%2525', '/apps/a%25b']
+  index = 0
+  for (const url of okPaths) {
+    const res = await createApp(env, { slug: `f1-path-ok-${index}`, runtime: 'surface-worker', url })
+    index += 1
+    assert.equal(res.status, 201, `${url} -> ${JSON.stringify(res.data)}`)
+  }
+
+  // Icon URL / path with encoded literal percent accepted.
+  let res = await createApp(env, { slug: 'f1-icon-url', icon: 'https://example.test/100%25' })
+  assert.equal(res.status, 201)
+  assert.equal(res.data.app.icon, 'https://example.test/100%25')
+  res = await createApp(env, { slug: 'f1-icon-path', icon: '/icons/100%25.svg' })
+  assert.equal(res.status, 201)
+
+  // Multi-encoded traversal/control chains stay rejected (absolute path/query, root path/query, icon).
+  const badEncoded = [
+    ['https://example.test/%252e%252e/x', 'external'],
+    ['https://example.test/a/%2525252e%2525252e/b', 'external'],
+    ['https://example.test/a%2525252f/b', 'external'],
+    ['https://example.test/app?x=%2500', 'external'],
+    ['https://example.test/app?x=%252e%252e', 'external'],
+    ['https://example.test/%', 'external'],
+    ['https://example.test/app?x=%25%zz', 'external'],
+    ['/apps/%252e%252e/admin', 'surface-worker'],
+    ['/apps/%2525252f/foo', 'surface-worker'],
+    ['/apps/%2500foo', 'surface-worker'],
+    ['/apps/foo?x=%2500', 'surface-worker'],
+    ['/apps/foo?x=%252e%252e', 'surface-worker'],
+    ['/apps/foo?bad=%25%zz', 'surface-worker'],
+  ]
+  index = 0
+  for (const [url, runtime] of badEncoded) {
+    const bad = await createApp(env, { slug: `f1-bad-${index}`, runtime, url })
+    index += 1
+    assert.equal(bad.status, 400, `${runtime} ${url}`)
+    assert.equal(bad.data.error, 'validation_failed', `${runtime} ${url}`)
+  }
+  res = await createApp(env, { slug: 'f1-icon-bad', icon: 'https://example.test/%252e%252e/icon.png' })
+  assert.equal(res.status, 400)
+  res = await createApp(env, { slug: 'f1-icon-bad2', icon: 'https://example.test/%2500.png' })
+  assert.equal(res.status, 400)
+
+  // REST list query: `?q=50%25` decodes to the literal `q=50%` (percent is not a LIKE wildcard).
+  res = await createApp(env, { slug: 'f1-q-app', name: '50% off sale', description: 'literal percent' })
+  assert.equal(res.status, 201)
+  let list = await get(env, '/api/apps?q=50%25', { host: null })
+  assert.equal(list.status, 200)
+  assert.deepEqual(list.data.apps.map((app) => app.slug), ['f1-q-app'])
+  list = await get(env, '/api/apps?q=50%2525', { host: null })
+  assert.equal(list.status, 200)
+  assert.equal(list.data.count, 0, 'q=50%2525 decodes to the literal "50%25", not "50%"')
+  list = await get(env, `/api/apps?q=${encodeURIComponent('50%')}`, { host: null })
+  assert.equal(list.data.count, 1)
+
+  // MCP list accepts the same literal `q`.
+  const call = await toolCall(env, 'app_registry_list', { q: '50%' })
+  assert.equal(call.isError, false)
+  assert.deepEqual(call.content.apps.map((app) => app.slug), ['f1-q-app'])
 })
