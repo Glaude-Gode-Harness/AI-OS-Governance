@@ -1215,7 +1215,7 @@ test('RA-2 settings key guard: expanded credential-key patterns are rejected; to
   assert.deepEqual(res.data.app.settings, allowed)
 })
 
-test('RA-3/F-2/F-3 field hardening: control/line-separator characters in name/description and scheme-like or non-key icons are refused', async () => {
+test('RA-3/F-2/F-3/F-3b field hardening: control/line-separator characters in name/description and scheme-like or non-key icons are refused', async () => {
   const env = makeEnv()
   for (const [slug, name] of [
     ['ra3-name-nl', 'Line\nBreak'], ['ra3-name-nul', 'Nul\u0000Name'], ['ra3-name-tab', 'Tab\tName'],
@@ -1239,7 +1239,7 @@ test('RA-3/F-2/F-3 field hardening: control/line-separator characters in name/de
 
   const badIcons = [
     'javascript:alert(1)', 'data:text/html,hi', 'vbscript:msgbox(1)', 'mailto:owner@example.test',
-    '//evil.test/icon.png', 'lucide:rocket', 'my icon', '!', '§', 'x'.repeat(65), '→a',
+    '//evil.test/icon.png', 'lucide:rocket', 'my icon', '!', '§', 'x'.repeat(65), '→a', 'a#', '#!',
     'https://cdn.example.test/icons/../evil.png', 'https://cdn.example.test/%2e%2e/evil.png',
   ]
   let index = 0
@@ -1253,6 +1253,8 @@ test('RA-3/F-2/F-3 field hardening: control/line-separator characters in name/de
     'rocket', 'app-icon_1', 'v1.2', '🚀', '🚀✨', '👩‍💻', '🇺🇸', '★', '☕', '✓', '♥', '©', '®', '✅',
     // F-3: non-ASCII Sm/Sc symbols are safe glyphs.
     '→', '≤', '€', '±', '∞', '→≤',
+    // F-3b: Emoji_Component digits and #/* are keycap bases and accepted as literal glyphs.
+    '#', '*', '#*', '1#', '#→', '#️⃣', '*️⃣', '1️⃣',
     'https://cdn.example.test/icon.png', '/icons/app.svg', '/icons/app.svg?v=2', '/icons/100%25.svg',
   ]
   index = 0
@@ -1510,4 +1512,83 @@ test('F-1 literal percent (%25/%2525) is accepted in URLs, icons and query; mult
   const call = await toolCall(env, 'app_registry_list', { q: '50%' })
   assert.equal(call.isError, false)
   assert.deepEqual(call.content.apps.map((app) => app.slug), ['f1-q-app'])
+})
+
+// ---------------------------------------------------------------------------
+// F-1b (task-32): chains nested deeper than MAX_DECODE_PASSES fail closed
+// ---------------------------------------------------------------------------
+test('F-1b deep dot/slash/backslash/NUL/newline chains (9/10/12 layers) are rejected fail-closed; literal percent and repeated %25 chains stay accepted', async () => {
+  const env = makeEnv()
+  // layer k = "%" + "25"*(k-1) + hex (k=1: %2e; k=2: %252e; ...): needs k decodes to reach the decoded char.
+  const layered = (hex, k) => '%' + '25'.repeat(k - 1) + hex
+  for (const [label, hex] of [['dot', '2e'], ['slash', '2f'], ['backslash', '5c'], ['nul', '00'], ['newline', '0a']]) {
+    for (const k of [9, 10, 12]) {
+      const s = layered(hex, k)
+      const base = `f1b-${label}-${k}`
+      let res = await createApp(env, { slug: `${base}-abs-path`, url: `https://example.test/a/${s}` })
+      assert.equal(res.status, 400, `${label} ${k}x absolute path`)
+      res = await createApp(env, { slug: `${base}-abs-query`, url: `https://example.test/a?x=${s}` })
+      assert.equal(res.status, 400, `${label} ${k}x absolute query`)
+      res = await createApp(env, { slug: `${base}-root-path`, runtime: 'surface-worker', url: `/apps/${s}` })
+      assert.equal(res.status, 400, `${label} ${k}x root path`)
+      res = await createApp(env, { slug: `${base}-root-query`, runtime: 'surface-worker', url: `/apps/foo?x=${s}` })
+      assert.equal(res.status, 400, `${label} ${k}x root query`)
+      res = await createApp(env, { slug: `${base}-icon`, icon: `https://example.test/i/${s}` })
+      assert.equal(res.status, 400, `${label} ${k}x icon URL`)
+      assert.equal(res.data.error, 'validation_failed', `${label} ${k}x -> ${JSON.stringify(res.data)}`)
+    }
+  }
+  assert.equal(env.__d1.calls, 0, 'deep-chain rejections happen before any D1 access')
+
+  // Valid literal-percent forms still accepted (absolute/root path+query, icon).
+  const repeated = '%25'.repeat(12)
+  const okUrls = [
+    ['https://example.test/a?q=50%25', 'external'],
+    ['https://example.test/100%25', 'external'],
+    ['https://example.test/a%25b', 'external'],
+    ['https://example.test/a?q=50%2525', 'external'],
+    ['https://example.test/a%2525b', 'external'],
+    [`https://example.test/a/${repeated}b`, 'external'],
+    [`https://example.test/a?x=${repeated}`, 'external'],
+    ['/apps/foo?x=50%25', 'surface-worker'],
+    ['/apps/100%25', 'surface-worker'],
+    ['/apps/100%2525', 'surface-worker'],
+    ['/apps/a%25b', 'surface-worker'],
+    [`/apps/${repeated}b`, 'surface-worker'],
+  ]
+  let index = 0
+  for (const [url, runtime] of okUrls) {
+    const res = await createApp(env, { slug: `f1b-ok-${index}`, runtime, url })
+    index += 1
+    assert.equal(res.status, 201, `${url} -> ${JSON.stringify(res.data)}`)
+  }
+  let res = await createApp(env, { slug: 'f1b-icon-repeated', icon: `https://example.test/i/${repeated}` })
+  assert.equal(res.status, 201, '12x repeated %25 ends in a bare % inside the loop -> accepted')
+
+  // Nested literal-percent chains: 8 layers reach a bare `%` inside the loop (accepted);
+  // 9 layers are still changing after 8 passes -> fail closed (documented F-1b consequence).
+  const nested = (n) => '%' + '25'.repeat(n)
+  res = await createApp(env, { slug: 'f1b-nested-8', url: `https://example.test/a/${nested(8)}` })
+  assert.equal(res.status, 201, 'nested literal-% 8 layers accepted')
+  res = await createApp(env, { slug: 'f1b-nested-9', url: `https://example.test/a/${nested(9)}` })
+  assert.equal(res.status, 400, 'nested literal-% 9 layers fails closed')
+  res = await createApp(env, { slug: 'f1b-nested-root-8', runtime: 'surface-worker', url: `/apps/${nested(8)}` })
+  assert.equal(res.status, 201)
+  res = await createApp(env, { slug: 'f1b-nested-root-9', runtime: 'surface-worker', url: `/apps/${nested(9)}` })
+  assert.equal(res.status, 400)
+
+  // REST list: literal-percent query still matches literal 50%.
+  res = await createApp(env, { slug: 'f1b-q', name: '50% off sale', description: 'literal percent' })
+  assert.equal(res.status, 201)
+  let list = await get(env, '/api/apps?q=50%25', { host: null })
+  assert.equal(list.status, 200)
+  assert.deepEqual(list.data.apps.map((app) => app.slug), ['f1b-q'])
+  list = await get(env, '/api/apps?q=50%2525', { host: null })
+  assert.equal(list.data.count, 0)
+
+  // Icon: deep chain rejected, shallow literal percent accepted.
+  res = await createApp(env, { slug: 'f1b-icon-deep', icon: `https://example.test/i/${layered('2f', 10)}` })
+  assert.equal(res.status, 400)
+  res = await createApp(env, { slug: 'f1b-icon-ok', icon: 'https://example.test/i/100%25' })
+  assert.equal(res.status, 201)
 })

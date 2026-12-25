@@ -355,7 +355,7 @@ later). One small table in this same findings D1: no new DB/binding, no second
 sandbox/runtime, no duplicate template catalog, no second lap store and no
 `node_contract_json`.
 
-**Status:** `feat/aios-app-registry-20261225` is **pushed to origin**; **PR #31 is open** at `Glaude-Gode-Harness/AI-OS-Governance` (base `main`; **not merged** — `origin/main`/live main remains `5bef95c`; F-6, state at task-30). Migration 0050 is **NOT applied**, nothing is deployed, no live D1 write. Template/project/runbook/payload fixtures exist only in tests. Reports: `verification/app-registry/REPORT.md`; hardening follow-up (task-28, RA-1..RA-7, migration 0050 unchanged): `verification/app-registry-hardening/REPORT.md`; F-1..F-6 follow-up (task-30, after review task-29): `verification/app-registry-f1/REPORT.md`.
+**Status:** `feat/aios-app-registry-20261225` is **pushed to origin**; **PR #31 is open** at `Glaude-Gode-Harness/AI-OS-Governance` (base `main`; **not merged** — `origin/main`/live main remains `5bef95c`; F-6, state at task-30). Migration 0050 is **NOT applied**, nothing is deployed, no live D1 write. Template/project/runbook/payload fixtures exist only in tests. Reports: `verification/app-registry/REPORT.md`; hardening follow-up (task-28, RA-1..RA-7, migration 0050 unchanged): `verification/app-registry-hardening/REPORT.md`; F-1..F-6 follow-up (task-30, after review task-29): `verification/app-registry-f1/REPORT.md`; F-1b/F-3b follow-up (task-32, after review task-31): `verification/app-registry-f1b/REPORT.md`.
 
 **Table (`app_registry`, migration 0050):** `id` (`app_<uuid>`), `slug` (unique, immutable),
 `name`, `description`, `icon`, `project_id`, `owner`, `template_id`/`template_version`
@@ -374,23 +374,27 @@ runtime url/runbook and JSON shape; the Worker validates the rest before any wri
 optional; `gated-node` → `runbookRef` required (existing ACTIVE runbook), optional
 `payloadRef` (non-superseded); no node contract is stored.
 
-**URL hardening (task-28 RA-1; task-30 F-1/F-4 corrections):** absolute `https://` URLs refuse
+**URL hardening (task-28 RA-1; task-30 F-1/F-4; task-32 F-1b):** absolute `https://` URLs refuse
 credentials, whitespace, control characters, backslashes, dot segments (`.`/`..`, raw or
 decoded), `//` in the **path**, and percent-encoded dot/slash/backslash (`%2e`, `%2f`,
-`%5c`, including multi-encoded forms) in the **path**; encoded dot-dot (`%2e%2e`), `%5c`,
+`%5c`, including multi-encoded forms up to 8 decode layers; chains still changing after 8 decodes fail closed — F-1b) in the **path**; encoded dot-dot (`%2e%2e`), `%5c`,
 encoded control characters and malformed percent-encoding (a first-pass invalid `%` escape)
 are refused anywhere in an absolute URL. Other query escapes (e.g.
 `?next=https%3A%2F%2Fexample.test%2Fhome`, `?x=%2f`, `?x=%252f`) and raw `//`/`.`/`..` or
 literal URLs in the query/fragment are allowed — they are not path content (F-4). Encoded
 literal percent (`%25`, `%2525`, …) is valid and accepted; a bare `%` that appears only
-after decoding `%25` is not treated as malformed (F-1).
+after decoding `%25` is not treated as malformed (F-1). Chains still changing after 8
+decode layers are rejected fail-closed unless one more decode stops on a bare `%` from
+`%25` (F-1b): repeated `%25` chains and shallow `%25`/`%2525` remain accepted; nested
+literal-percent chains deeper than 8 layers fail closed.
 Root-relative `/path` targets (only `surface-worker`, or an optional gadget/gated-node url
 or icon path) require a raw path with a single leading slash, no `//` and no `.`/`..`
 segments; encoded dot/slash/backslash (`%2e`, `%2f`, `%5c`), encoded control characters and
 malformed percent-encoding are refused **anywhere** in the target (path, query, fragment —
 stricter than absolute https). Raw `//`, `.`/`..` and literal URLs in the query/fragment are
 not path content and are not rejected (F-4; consumers must not treat the query as a path).
-Encoded literal percent (`%25`, `%2525`, …) is accepted (F-1).
+Encoded literal percent (`%25`, `%2525`, …) is accepted (F-1); chains still changing after 8
+decode layers fail closed unless one more decode stops on a bare `%` from `%25` (F-1b).
 
 **Links validated in the same D1 (fail-closed, no new store):** `templateId` must exist in
 `appbuilder_templates`; `projectId` in `project` — **PM `proj-<slug>` or legacy `P-<n>`**.
@@ -426,16 +430,18 @@ names such as `maxTokens`, `minToken`, `maxOutputTokens`, `tokenBudget`, `tokenC
 `tokenLimit`, `apiKeyId`, `passwordHint`, `authMode`, `oauthClientId` stay allowed (RA-2).
 Secrets must never be stored in the registry regardless of key name.
 
-**Field hardening (RA-3/RA-5/RA-6/RA-7; task-30 F-2/F-3):** `name` and `description` must be
+**Field hardening (RA-3/RA-5/RA-6/RA-7; task-30 F-2/F-3; task-32 F-3b):** `name` and `description` must be
 printable single-line text — C0/C1/DEL control characters and the Unicode line/paragraph
 separators **U+2028/U+2029** are refused, so the "single line" claim is accurate (F-2);
 `icon` must be a safe key (`[A-Za-z0-9][A-Za-z0-9._+-]{0,63}`), a short **emoji/Unicode-
 symbol glyph run** (1–8 code points: emoji/flags/keycap/ZWJ, `So` symbols like ★ ☕ ✓ ♥ © ®,
 and non-ASCII `Sm`/`Sc` math/currency symbols like → ≤ ± ∞ € £ ¥), an `https://` URL or a
 hardened root-relative `/path` — scheme-like values (`javascript:`, `data:`, `mailto:`,
-`lucide:rocket`, …), `//…`, whitespace, control characters, ASCII punctuation (incl. `§`,
-`!`, `?`, `<`, `>`, `$`) and keys containing `:` are refused, and an icon key is
-stored/treated as literal text, never as a URL (F-3); `projectId` accepts existing `proj-*`
+`lucide:rocket`, …), `//…`, whitespace, control characters, ASCII letters and ASCII
+punctuation (incl. `§`, `!`, `?`, `<`, `>`, `$`) are refused, **except `Emoji_Component`
+keycap bases `#`/`*` (and digits 0–9), which are accepted literal glyphs (F-3b)**; keys
+containing `:` are refused, and an icon key is stored/treated as literal text, never as a
+URL (F-3); `projectId` accepts existing `proj-*`
 and legacy `P-<n>` project ids; `x-actor` (REST writes) is trimmed and bounded to 1–64
 characters (`[A-Za-z0-9][A-Za-z0-9@._:/-]*`; invalid → 400 before body parse/D1; default
 `host`); REST write bodies are capped at **128 KiB** before JSON parse (streaming cap +
@@ -462,8 +468,9 @@ the settings key guard is a name heuristic (not DLP) and cannot detect a secret 
 under an innocuous key name. **Follow-ups:** hardening task-28 / review `RA-1..RA-7`
 (`verification/app-registry-hardening/REPORT.md`); task-30 F-1..F-6 after review task-29
 (`verification/app-registry-f1/REPORT.md`; `%25`, U+2028/U+2029/C1, icon wording/glyphs,
-path-vs-query scope, archived count/list nuance, pushed/PR #31 state). Migration 0050 is
-unchanged.
+path-vs-query scope, archived count/list nuance, pushed/PR #31 state); task-32 F-1b/F-3b
+after review task-31 (`verification/app-registry-f1b/REPORT.md`; fail-closed after 8 decode
+layers, Emoji_Component `#`/`*` wording; PR #31 updated). Migration 0050 is unchanged.
 
 **Migration 0050 numbering:** main ends at 0048; `0049_container_invocation.sql` is
 reserved by the unmerged `feat/aios-container-invoke-20261224` branch, so this branch uses

@@ -53,14 +53,16 @@
  * gated at the existing service/agent bearer boundary only.
  *
  * Hardening (task-28; review findings RA-1..RA-7, migration 0050 unchanged; task-30
- * F-1..F-6 follow-up):
+ * F-1..F-6 follow-up; task-32 F-1b/F-3b follow-up):
  *   - URL targets reject dot segments, `//` and encoded dot/slash/backslash forms
  *     (raw path checks for absolute https URLs; encoded forms whole-target for
  *     root-relative paths); valid literal percent forms (`%25`/`%2525`) are accepted
- *     and only a first-pass invalid `%` escape is malformed; raw `//`/`.`/`..` in a
- *     query/fragment are not path content (F-4);
+ *     and only a first-pass invalid `%` escape is malformed; chains still changing
+ *     after 8 decode layers fail closed unless one more decode throws on a bare `%`
+ *     from `%25` (F-1b); raw `//`/`.`/`..` in a query/fragment are not path content (F-4);
  *   - icon is a safe key, emoji/Unicode-symbol glyph run (emoji, So, non-ASCII
- *     Sm/Sc), or an https URL / hardened root-relative path (scheme-like
+ *     Sm/Sc; Emoji_Component `#`/`*` and digits are keycap bases and accepted —
+ *     F-3b), or an https URL / hardened root-relative path (scheme-like
  *     `javascript:`/`data:` values refused); name and description are control-free
  *     (C0/C1/DEL and U+2028/U+2029 line separators); projectId accepts existing
  *     `proj-*` and legacy `P-<n>` project rows; `x-actor` is bounded; REST write
@@ -119,7 +121,9 @@ const isProjectId = (value) => typeof value === 'string' && (PROJECT_PROJ_RE.tes
 // paths are validated by isValidAppUrl. Scheme-like values (`javascript:`, `data:`,
 // `mailto:`) are refused. Glyph run = emoji (`Extended_Pictographic`/`Emoji_Component`),
 // `So` symbols (★ ☕ ✓ ♥ © ®), non-ASCII `Sm`/`Sc` math/currency symbols (→ ≤ ± ∞ € £ ¥),
-// ZWJ/VS16; ASCII punctuation/letters, `§`/`!`/`?` (Po), whitespace and `:` are not glyphs.
+// ZWJ/VS16. `Emoji_Component` includes digits and `#`/`*` (keycap bases), so those are
+// accepted glyphs (F-3b); ASCII letters, other ASCII punctuation (`§`/`!`/`?` are Po),
+// whitespace and `:` are not glyphs.
 const ICON_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/
 const ICON_GLYPH_RE = /^(?:\p{Extended_Pictographic}|\p{Emoji_Component}|\p{So}|(?:(?![\x00-\x7f])(?:\p{Sm}|\p{Sc}))|[\u200d\ufe0f]){1,8}$/u
 
@@ -223,8 +227,12 @@ const MAX_DECODE_PASSES = 8
  * again (F-1). Such chains stop at the last valid stage, so valid literal-percent
  * forms (`%25`, `%2525`, ...) are accepted. Forms that become dangerous (dot/slash/
  * backslash escapes, `..`, NUL/control characters) at any inspected stage are still
- * rejected by the callers' checks. Chains deeper than MAX_DECODE_PASSES stop at the
- * deepest inspected stage (never treated as malformed).
+ * rejected by the callers' checks.
+ *
+ * Fail closed (F-1b): if the value is still changing after MAX_DECODE_PASSES, attempt
+ * one more decode. A throw means the chain ends in a bare `%` from a legitimate `%25`
+ * (terminal, accepted); a successful change means the chain is nested deeper than 8
+ * layers, so return null (reject) rather than accept a still-encoded deep form.
  */
 function decodeStages(value) {
   const stages = []
@@ -241,8 +249,15 @@ function decodeStages(value) {
     stages.push(next)
     current = next
   }
-  // Still changing after MAX_DECODE_PASSES: keep the deepest inspected form as terminal.
-  return { stages, final: current }
+  // Still changing after MAX_DECODE_PASSES: fail closed unless one more decode stops on a
+  // bare `%` from a legitimate `%25` chain (F-1b); deeper still-encoded chains are rejected.
+  let beyond
+  try {
+    beyond = decodeURIComponent(current)
+  } catch {
+    return { stages, final: current }
+  }
+  return beyond === current ? { stages, final: current } : null
 }
 
 /**
@@ -252,7 +267,8 @@ function decodeStages(value) {
  * percent-encoded dot/slash/backslash (`%2e`, `%2f`, `%5c`, incl. multi-encoded
  * intermediates), control characters and backslashes. Benign escapes (e.g. `%20`,
  * UTF-8, encoded literal percent `%25`/`%2525`) remain allowed; only a first-pass
- * invalid `%` escape is treated as malformed (F-1).
+ * invalid `%` escape is treated as malformed (F-1). Chains still changing after 8
+ * decode layers are rejected fail-closed unless they end on a bare `%` from `%25` (F-1b).
  */
 function isSafePath(raw, { allowEmpty = true } = {}) {
   if (typeof raw !== 'string') return false
@@ -298,6 +314,8 @@ function rawPathOfAbsoluteUrl(raw) {
  * literal URLs in the query/fragment are not path content and are allowed (F-4).
  * A literal percent encoded as `%25` (or `%2525`, ...) is valid and accepted; a
  * bare `%` that appears only after decoding `%25` is not treated as malformed (F-1).
+ * Nested encoding deeper than 8 decode layers fails closed (F-1b); repeated `%25`
+ * chains and shallow `%25`/`%2525` remain accepted.
  *
  * Root-relative `/path` (only when allowPath): the raw path must be a strict
  * single-slash path with no `//` and no `.`/`..` segments. Encoded dot/slash/
@@ -306,7 +324,7 @@ function rawPathOfAbsoluteUrl(raw) {
  * and fragment (stricter than absolute https). Raw `//`, `.`/`..` and literal URLs
  * in the query/fragment are not path content and are not rejected (F-4; consumers
  * must not treat the query as a path). Encoded literal percent (`%25`/`%2525`) is
- * accepted (F-1).
+ * accepted (F-1); nested chains deeper than 8 decode layers fail closed (F-1b).
  */
 export function isValidAppUrl(value, { allowPath = true } = {}) {
   if (typeof value !== 'string') return false
@@ -360,9 +378,11 @@ export function isValidAppUrl(value, { allowPath = true } = {}) {
  * symbols like ★ ☕ ✓ ♥ © ®, and non-ASCII `Sm`/`Sc` math/currency symbols like
  * → ≤ ± ∞ € £ ¥), an `https://` URL, or a hardened root-relative `/path`.
  * Scheme-like strings (`javascript:`, `data:`, `mailto:`, `lucide:rocket`, ...),
- * protocol-relative `//...`, whitespace, control characters, ASCII punctuation
- * (incl. `§`, `!`, `?`, `<`, `>`, `$`) and keys containing `:` are refused. The
- * registry stores an icon key as literal text and never treats it as a URL.
+ * protocol-relative `//...`, whitespace, control characters, ASCII letters, `Po`
+ * punctuation (incl. `§`, `!`, `?`), ASCII `+ < = > | ~ $` and keys containing `:`
+ * are refused. Emoji_Component includes `#`/`*` and digits 0-9 (keycap bases), so
+ * `#`/`*`/`#*`/`1#`/`#→` are accepted literal glyphs (F-3b). The registry stores an
+ * icon key as literal text and never treats it as a URL.
  */
 function isValidIcon(value) {
   if (typeof value !== 'string') return false
@@ -486,7 +506,7 @@ export function validateAppRecord(record, { creating = false } = {}) {
   }
   // icon (safe key/emoji glyph run, https URL or hardened root-relative path; scheme-like values refused)
   if (!isAbsent(record.icon) && !isValidIcon(record.icon)) {
-    errors.push('icon must be a safe icon key (letters/digits/._+-, max 64), an emoji/Unicode-symbol glyph run (emoji, So, non-ASCII Sm/Sc symbols), an https:// URL, or a hardened root-relative /path; scheme-like values (javascript:, data:, mailto:, ...), //..., whitespace and control characters are refused')
+    errors.push('icon must be a safe icon key (letters/digits/._+-, max 64), an emoji/Unicode-symbol glyph run (emoji, So, non-ASCII Sm/Sc symbols; Emoji_Component digits/#/* are keycap bases), an https:// URL, or a hardened root-relative /path; scheme-like values (javascript:, data:, mailto:, ...), //..., whitespace and control characters are refused')
   }
   // projectId (existing project row: PM proj-<slug> or legacy P-<n>; existence is checked in D1)
   if (!isAbsent(record.projectId) && !isProjectId(record.projectId)) {
@@ -927,7 +947,7 @@ export const APP_REGISTRY_TOOLS = [
   {
     name: 'app_registry_register',
     description:
-      'Host-only: create an AI OS app registration (`app_registry`, migration 0050) with the runtime discriminator (surface-worker | cloudflare-gadget | external | gated-node). Requires the legacy FINDINGS_TOKEN MCP path plus a valid x-host-token (OAuth tokens are refused with host_only before validation/D1; OAuth mcp:read cannot list or call it). Validates fail-closed: slug; name/description printable (no control characters or line separators: C0/C1, DEL, U+2028/U+2029); url rules per runtime (external = absolute https only; surface-worker = https URL or strict root-relative /path; gadget/gated-node optional) — dot segments, "//" in the path, percent-encoded dot/slash/backslash forms (%2e/%2f/%5c, incl. multi-encoded) are refused in the path for absolute https and anywhere for root-relative targets; malformed first-pass percent-encoding is refused, while encoded literal percent (%25/%2525) is accepted; icon must be a safe key, emoji/Unicode-symbol glyph run (emoji, So, non-ASCII Sm/Sc), https URL or hardened root-relative path (javascript:/data:/mailto: etc. refused); templateId+templateVersion must be supplied together and templateId must exist in the existing appbuilder_templates catalog (no template is created/duplicated); projectId must be an existing project row — PM proj-<slug> or legacy P-<n> (archived rows allowed); runbookRef/payloadRef must exist (gated-node requires an ACTIVE runbook and a non-superseded payload; the registry stores no node_contract_json and no laps); settings must be a bounded JSON object (max 64 KiB, depth 10) without credential-looking keys (expanded name-based guard: exact, suffix, and credential-stem+qualifier patterns; maxTokens/minToken/tokenBudget/tokenCount allowed; NOT a DLP scan); evidenceRefs are reference strings only. status defaults to draft (draft|active allowed on register); canvas defaults true; visibility defaults private; lifecycleState defaults draft. Returns { ok, app } at revision 1. Conflict: duplicate slug → 409 slug_conflict. (REST writes additionally require a bounded x-actor and a <=128 KiB raw body.)',
+      'Host-only: create an AI OS app registration (`app_registry`, migration 0050) with the runtime discriminator (surface-worker | cloudflare-gadget | external | gated-node). Requires the legacy FINDINGS_TOKEN MCP path plus a valid x-host-token (OAuth tokens are refused with host_only before validation/D1; OAuth mcp:read cannot list or call it). Validates fail-closed: slug; name/description printable (no control characters or line separators: C0/C1, DEL, U+2028/U+2029); url rules per runtime (external = absolute https only; surface-worker = https URL or strict root-relative /path; gadget/gated-node optional) — dot segments, "//" in the path, percent-encoded dot/slash/backslash forms (%2e/%2f/%5c, incl. multi-encoded) are refused in the path for absolute https and anywhere for root-relative targets; malformed first-pass percent-encoding is refused, while encoded literal percent (%25/%2525) is accepted and chains deeper than 8 decode layers fail closed; icon must be a safe key, emoji/Unicode-symbol glyph run (emoji, So, non-ASCII Sm/Sc, Emoji_Component #/*/digits), https URL or hardened root-relative path (javascript:/data:/mailto: etc. refused); templateId+templateVersion must be supplied together and templateId must exist in the existing appbuilder_templates catalog (no template is created/duplicated); projectId must be an existing project row — PM proj-<slug> or legacy P-<n> (archived rows allowed); runbookRef/payloadRef must exist (gated-node requires an ACTIVE runbook and a non-superseded payload; the registry stores no node_contract_json and no laps); settings must be a bounded JSON object (max 64 KiB, depth 10) without credential-looking keys (expanded name-based guard: exact, suffix, and credential-stem+qualifier patterns; maxTokens/minToken/tokenBudget/tokenCount allowed; NOT a DLP scan); evidenceRefs are reference strings only. status defaults to draft (draft|active allowed on register); canvas defaults true; visibility defaults private; lifecycleState defaults draft. Returns { ok, app } at revision 1. Conflict: duplicate slug → 409 slug_conflict. (REST writes additionally require a bounded x-actor and a <=128 KiB raw body.)',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -936,7 +956,7 @@ export const APP_REGISTRY_TOOLS = [
         slug: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$', description: 'Stable URL key: 2-64 lowercase letters/digits/hyphens; immutable after registration.' },
         name: { type: 'string', minLength: 1, maxLength: MAX_NAME, description: 'Display name; printable only (no control characters or line separators: C0/C1, DEL, U+2028/U+2029).' },
         description: { type: 'string', maxLength: MAX_DESCRIPTION, description: 'Short printable description (default empty; no control characters or line separators).' },
-        icon: { type: 'string', maxLength: MAX_ICON, description: 'Safe icon key ([A-Za-z0-9][A-Za-z0-9._+-]{0,63}), short emoji/Unicode-symbol glyph run (emoji, So, non-ASCII Sm/Sc; 1-8 code points), https:// URL, or hardened root-relative /path; javascript:/data:/mailto: etc. refused.' },
+        icon: { type: 'string', maxLength: MAX_ICON, description: 'Safe icon key ([A-Za-z0-9][A-Za-z0-9._+-]{0,63}), short emoji/Unicode-symbol glyph run (emoji, So, non-ASCII Sm/Sc, Emoji_Component #/*/digits; 1-8 code points), https:// URL, or hardened root-relative /path; javascript:/data:/mailto: etc. refused.' },
         projectId: { type: 'string', pattern: '^(?:proj-[a-z0-9][a-z0-9-]{0,62}|P-[0-9]{1,9})$', description: 'Existing project id (proj-<slug> PM or legacy P-<n>, e.g. P-1) the app belongs to; existence is checked in project; the registry does not create projects.' },
         owner: { type: 'string', maxLength: MAX_OWNER, description: 'Owner label (default "owner"; printable, max 128).' },
         templateId: { type: 'string', maxLength: 80, description: 'Existing appbuilder_templates id (the existing 41-template catalog); must be sent with templateVersion.' },
@@ -968,7 +988,7 @@ export const APP_REGISTRY_TOOLS = [
         expectedRevision: { type: 'integer', minimum: 1, description: 'Current revision for optimistic CAS; required.' },
         name: { type: 'string', minLength: 1, maxLength: MAX_NAME, description: 'Display name; printable only (no control characters or line separators: C0/C1, DEL, U+2028/U+2029).' },
         description: { type: 'string', maxLength: MAX_DESCRIPTION, description: 'Short printable description (no control characters or line separators).' },
-        icon: { type: ['string', 'null'], description: 'Safe icon key, emoji/Unicode-symbol glyph run (emoji, So, non-ASCII Sm/Sc), https:// URL or hardened root-relative /path; or null to clear.' },
+        icon: { type: ['string', 'null'], description: 'Safe icon key, emoji/Unicode-symbol glyph run (emoji, So, non-ASCII Sm/Sc, Emoji_Component #/*/digits), https:// URL or hardened root-relative /path; or null to clear.' },
         projectId: { type: ['string', 'null'], description: 'Existing project id (proj-<slug> or legacy P-<n>), or null to clear; existence checked in project.' },
         owner: { type: 'string', maxLength: MAX_OWNER, description: 'Owner label (printable, max 128).' },
         templateId: { type: ['string', 'null'], description: 'Existing appbuilder_templates id; send together with templateVersion, or both null to clear.' },
