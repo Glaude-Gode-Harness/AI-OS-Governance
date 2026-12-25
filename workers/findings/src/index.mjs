@@ -10,6 +10,7 @@ import { GOVERNANCE_TOOLS, handleGovernanceTool } from './governance.mjs';
 import { MEMORY_TOOLS, handleMemoryTool, handleMemoryApi, handleWatchdogApi } from './memory.mjs'
 import { createBoardApi } from './board-api.mjs'
 import { createPmApi, PM_TOOLS, handlePmTool } from './pm-api.mjs'
+import { relayApi } from './relay-api.mjs'
 import { biApi } from './bi-ingest.mjs'
 import { biReadApi, BI_READ_TOOLS, handleBiReadTool } from './bi-read.mjs'
 import { createApprovalRoutingApi, APPROVAL_ROUTING_TOOLS, handleApprovalRoutingTool } from './approval-routing.mjs'
@@ -391,6 +392,10 @@ async function handleApi(request, env, url) {
   if (billingHostRoot || path === '/admin' || path.startsWith('/admin/') || path === '/billing' || path.startsWith('/v1/')) {
     return billingApi(request, env, url)
   }
+  // Relay propose API (migration 0054): its own credential, its own capability, mounted
+  // BEFORE the /api/* FINDINGS_TOKEN guard — the same boundary the billing plane uses.
+  // A relay token can append a proposal and read proposals back; it cannot see the board.
+  if (path.startsWith('/api/relay/')) return relayApi(request, env)
   if (!path.startsWith('/api/')) return json({ error: 'not found' }, 404)
   if (!tokenOk(request, env)) return unauthorized()
   if (path.startsWith('/api/bi/read/')) return biReadApi(request, { ...env, DB: env.FINDINGS_DB }, url)
