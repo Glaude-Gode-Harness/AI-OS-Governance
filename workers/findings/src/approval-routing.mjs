@@ -20,7 +20,11 @@ const HEX64 = /^[0-9a-f]{64}$/
 const RISK_FLAGS = ['irreversible', 'destructive', 'sensitive']
 const SCOPE_CLASSES = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6']
 const OUTCOMES = ['approve', 'return', 'escalate', 'block']
-const ROUTES = ['owner', 'delegated_reviewer']
+// Three outcomes: a person, a delegated human reviewer, or the policy itself. `auto_approve`
+// decides a request at creation, as a `policy` decision (decision.decided_by_kind allows it),
+// so reversible low-risk work does not wait on the owner; the guards in resolvePolicyRoute keep
+// it away from risk flags and privileged provider mutations.
+const ROUTES = ['owner', 'delegated_reviewer', 'auto_approve']
 const STRICT_OWNER_OPERATIONS = new Set(['deploy_worker', 'apply_migration', 'create_resource'])
 const MATCH_KEYS = ['operations', 'providers', 'anyRiskFlags', 'noRiskFlags', 'scopeClasses']
 const MAX_LIMIT = 500
@@ -67,7 +71,7 @@ export function validateRoutingPolicyRules(rules) {
     if (!isString(rule.ruleId)) errors.push(`${tag}.ruleId required`)
     else if (ids.has(rule.ruleId)) errors.push(`${tag}.ruleId duplicate: ${rule.ruleId}`)
     else ids.add(rule.ruleId)
-    if (!ROUTES.includes(rule.route)) errors.push(`${tag}.route must be owner|delegated_reviewer`)
+    if (!ROUTES.includes(rule.route)) errors.push(`${tag}.route must be owner|delegated_reviewer|auto_approve`)
     if (!isPlainObject(rule.match) || Object.keys(rule.match).length === 0) {
       errors.push(`${tag}.match must be a non-empty object`)
     } else {
@@ -83,6 +87,19 @@ export function validateRoutingPolicyRules(rules) {
       if (rule.roleId !== 'rt/reviewer') errors.push(`${tag}.roleId must be rt/reviewer for delegated_reviewer`)
       if (rule.requiresPlanEnvelope !== true) errors.push(`${tag}.requiresPlanEnvelope must be true for delegated_reviewer`)
       if (rule.requiresIndependentDecision !== true) errors.push(`${tag}.requiresIndependentDecision must be true for delegated_reviewer`)
+    }
+    // An auto_approve rule decides work unattended, so it must be structurally incapable of
+    // covering a risk flag: the rule has to name every flag in noRiskFlags, and it may not
+    // borrow the delegated reviewer's plan envelope or independent decision.
+    if (rule.route === 'auto_approve') {
+      if (rule.requiresPlanEnvelope === true) errors.push(`${tag}.requiresPlanEnvelope is not allowed for auto_approve`)
+      if (rule.requiresIndependentDecision === true) errors.push(`${tag}.requiresIndependentDecision is not allowed for auto_approve`)
+      if (rule.roleId !== undefined && rule.roleId !== null) errors.push(`${tag}.roleId is not allowed for auto_approve`)
+      const excluded = isPlainObject(rule.match) && Array.isArray(rule.match.noRiskFlags) ? rule.match.noRiskFlags : []
+      const uncovered = RISK_FLAGS.filter((flag) => !excluded.includes(flag))
+      if (uncovered.length > 0) {
+        errors.push(`${tag}.match.noRiskFlags must exclude every risk flag for auto_approve (missing: ${uncovered.join(', ')})`)
+      }
     }
   })
   return { ok: errors.length === 0, errors }
@@ -140,6 +157,16 @@ export function resolvePolicyRoute(policyRow, descriptor, settings = {}) {
   }
   for (const rule of rules.rules) {
     if (!matchRule(rule.match, normalized)) continue
+    // Defence in depth, independent of how the rule was written: an auto_approve rule never
+    // covers a set risk flag or a privileged provider mutation. Those fail closed to the owner
+    // rather than executing unattended, and the reason is visible in the resolution.
+    if (rule.route === 'auto_approve'
+        && (STRICT_OWNER_OPERATIONS.has(normalized.operation) || RISK_FLAGS.some((flag) => normalized.risk?.[flag] === true))) {
+      return {
+        ok: true, source: 'auto-approve-guard', route: 'owner', ruleId: null, roleId: null,
+        requiresPlanEnvelope: false, requiresIndependentDecision: false, policy, ...enforcement,
+      }
+    }
     return {
       ok: true,
       source: 'rule',
@@ -169,6 +196,34 @@ export function resolvePolicyRoute(policyRow, descriptor, settings = {}) {
     policy,
     ...enforcement,
   }
+}
+
+/**
+ * Load what resolvePolicyRoute needs — the active policy row and the owner's watchdog posture —
+ * for a caller outside this factory: the board's approval-request route, which has to know
+ * whether a request it is about to queue would be decided by the policy instead. Same reads and
+ * cache keys as resolve(); a missing policy or settings row fails closed, as it does there.
+ */
+export async function loadRoutingContext(db) {
+  const active = await cachedActivePolicy(db, () => first(db, "SELECT * FROM approval_routing_policy WHERE status = 'active' ORDER BY activated_at DESC, created_at DESC LIMIT 1"))
+  let watchdog = { enabled: true, mode: 'enforce', strictness: 'moderate', source: 'default' }
+  try {
+    const row = await cachedMemorySettingsRow(db, () => first(db, "SELECT values_json, revision, updated_at, updated_by FROM memory_settings WHERE scope = 'global' AND project_id = 'race-team'"))
+    if (row) {
+      const values = safeJson(row.values_json, {})
+      const wd = values && typeof values.watchdog === 'object' && !Array.isArray(values.watchdog) ? values.watchdog : {}
+      const enabled = wd.enabled !== false
+      watchdog = {
+        enabled,
+        mode: enabled === false || wd.mode === 'monitor' ? 'monitor' : 'enforce',
+        strictness: wd.strictness === 'strict' ? 'strict' : 'moderate',
+        source: 'memory_settings',
+      }
+    }
+  } catch {
+    // fail closed to the default posture
+  }
+  return { active, watchdog }
 }
 
 function normalizeDescriptor(input = {}) {

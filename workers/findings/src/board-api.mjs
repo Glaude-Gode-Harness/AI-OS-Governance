@@ -10,6 +10,7 @@
 
 import { createTtlCache } from './read-cache.mjs'
 import { invalidateActivePolicy } from './hot-read-cache.mjs'
+import { loadRoutingContext, resolvePolicyRoute } from './approval-routing.mjs'
 
 export const TASK_TRANSITIONS = Object.freeze({
   assigned: ['in_progress', 'blocked', 'cancelled'],
@@ -387,6 +388,29 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
     return json(200, { ok: true, cursor: { consumer: row.consumer, lastEventSeq: row.last_event_seq, leasedUntil: row.leased_until } })
   }
 
+  const ROUTING_RISK_KEYS = ['irreversible', 'destructive', 'sensitive']
+
+  /**
+   * The route descriptor a request carries about itself, or null when it says nothing. A request
+   * that names no operation cannot be routed, so it stays queued for the owner exactly as before.
+   */
+  function routingDescriptor(body) {
+    const operation = typeof body?.operation === 'string' ? body.operation.trim() : ''
+    if (!operation) return null
+    const risk = {}
+    for (const key of ROUTING_RISK_KEYS) {
+      if (body?.risk && body.risk[key] === true) risk[key] = true
+    }
+    return {
+      operation,
+      provider: typeof body?.provider === 'string' && body.provider.trim() ? body.provider.trim() : 'unknown',
+      risk,
+      scopeClasses: Array.isArray(body?.scopeClasses)
+        ? body.scopeClasses.filter((entry) => typeof entry === 'string')
+        : [],
+    }
+  }
+
   async function handleApprovalRequest(db, body, nowIso) {
     const required = ['id', 'requestId', 'scope', 'subjectDigest', 'requestedBy', 'requiredOutcome']
     if (!required.every((key) => key === 'subjectDigest' ? isHex64(body?.subjectDigest) : isNonEmptyString(body?.[key]))) {
@@ -394,14 +418,56 @@ export function createBoardApi({ now = () => new Date().toISOString() } = {}) {
     }
     if (!APPROVAL_SCOPES.includes(body.scope)) return json(400, { ok: false, error: 'invalid_scope' })
     if (!APPROVAL_OUTCOMES.includes(body.requiredOutcome)) return json(400, { ok: false, error: 'invalid_outcome' })
-    await db.run(
-      `INSERT INTO approval_request (id, request_id, task_id, gate_result_id, scope, subject_digest, requested_by, required_outcome, status, created_at, expires_at)
+    const insert = {
+      sql: `INSERT INTO approval_request (id, request_id, task_id, gate_result_id, scope, subject_digest, requested_by, required_outcome, status, created_at, expires_at)
        VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?)`,
-      [body.id, body.requestId, body.taskId ?? null, body.gateResultId ?? null, body.scope, body.subjectDigest,
+      params: [body.id, body.requestId, body.taskId ?? null, body.gateResultId ?? null, body.scope, body.subjectDigest,
         body.requestedBy, body.requiredOutcome, nowIso, body.expiresAt ?? null],
-    )
+    }
+
+    // When the request says what it is for, the active policy decides. An auto_approve rule
+    // records the decision now, as a `policy` decision, so reversible low-risk work does not
+    // wait on a person; every other route (owner, delegated_reviewer, no policy, a risk flag,
+    // a privileged provider mutation) queues the request exactly as before. Failing closed is
+    // the point: the only behaviour change is for work a rule explicitly covers.
+    const descriptor = routingDescriptor(body)
+    let auto = null
+    if (descriptor) {
+      const { active, watchdog } = await loadRoutingContext(db)
+      const resolved = resolvePolicyRoute(active, descriptor, watchdog)
+      if (resolved.ok && resolved.route === 'auto_approve') auto = resolved
+    }
+    if (!auto) {
+      await db.run(insert.sql, insert.params)
+      const row = await db.first('SELECT * FROM approval_request WHERE id = ?', [body.id])
+      return json(201, { ok: true, approvalRequest: row })
+    }
+
+    const decisionId = `dec-policy-${body.id}`
+    const rationale = `auto_approve rule ${auto.ruleId} (policy ${auto.policy?.version ?? 'unknown'}) decided ${descriptor.operation}`
+    await db.batch([
+      insert,
+      {
+        sql: `INSERT INTO decision (id, task_id, gate_result_id, outcome, subject_digest, decided_by, decided_by_kind, approval_ref, rationale, decided_at, created_at)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        params: [decisionId, body.taskId ?? null, body.gateResultId ?? null, 'approve', body.subjectDigest,
+          `policy:${auto.ruleId}`, 'policy', body.requestId, rationale, nowIso, nowIso],
+      },
+      {
+        sql: `UPDATE approval_request SET status = ?, decision_id = ?, decided_at = ? WHERE id = ? AND status = 'pending'`,
+        params: [APPROVAL_STATUS_BY_OUTCOME.approve, decisionId, nowIso, body.id],
+      },
+    ])
     const row = await db.first('SELECT * FROM approval_request WHERE id = ?', [body.id])
-    return json(201, { ok: true, approvalRequest: row })
+    return json(201, {
+      ok: true,
+      approvalRequest: row,
+      autoApproved: true,
+      route: 'auto_approve',
+      ruleId: auto.ruleId,
+      policyVersion: auto.policy?.version ?? null,
+      decisionId,
+    })
   }
 
   async function handleApprovalDecision(db, request, body, nowIso) {
