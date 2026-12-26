@@ -520,7 +520,7 @@ test('0052 applies on top of the full migration chain and seeds the shipped defa
   const models = db.prepare("SELECT key, value FROM middleware_config WHERE key LIKE 'router.model.%' ORDER BY key").all()
   assert.equal(models.length, 7)
   assert.ok(models.every((row) => row.value === MOE_MODEL))
-  assert.equal(MOE_MODEL, 'cloudflare-auto-router/auto')
+  assert.equal(MOE_MODEL, 'cloudflare/auto')
 
   // 0052 did not alter prior migrations' tables: usage_event triggers from 0042 still absent
   // here (0042 is a separate migration) but model_price rows from 0045/0047 are intact.
@@ -861,7 +861,7 @@ test('AC2 create key -> request -> call -> accept: exactly one billable row with
   assert.equal(entry.equivalent_list_price_counterfactual, true)
   assert.equal(entry.equivalent_list_price_note, EQUIVALENT_LIST_PRICE_NOTE)
   const viewText = JSON.stringify(view.body).toLowerCase()
-  for (const secret of ['internal_cost', 'tokens_in', 'tokens_out', 'cache_read', 'gateway_log', 'cache_key', 'failure_reasons', 'attempts', 'resolved_model', 'deepseek', 'cloudflare-auto-router', 'savings']) {
+  for (const secret of ['internal_cost', 'tokens_in', 'tokens_out', 'cache_read', 'gateway_log', 'cache_key', 'failure_reasons', 'attempts', 'resolved_model', 'deepseek', 'cloudflare/auto', 'savings']) {
     assert.equal(viewText.includes(secret), false, `customer view must not include ${secret}`)
   }
   assert.equal(view.body.summary.requests_total, 1)
@@ -2627,14 +2627,14 @@ test('request creation rejects missing/malformed predicates and missing idempote
   const open = await jsonOf(await tenantReq(env, p, `/v1/requests/${rid}`))
   assert.equal(open.body.request.status, 'open')
   const openText = JSON.stringify(open.body).toLowerCase()
-  for (const secret of ['internal_cost', 'tokens', 'gateway', 'cache_key', 'resolved_model', 'deepseek', 'cloudflare-auto-router']) {
+  for (const secret of ['internal_cost', 'tokens', 'gateway', 'cache_key', 'resolved_model', 'deepseek', 'cloudflare/auto']) {
     assert.equal(openText.includes(secret), false, `tenant request state must not include ${secret}`)
   }
   assert.equal((await jsonOf(await callReportReq(env, p, rid, { resolved_model: MODEL_V4, gateway_log_id: 'gw-secret-ref' }))).status, 201)
   const accepted = await jsonOf(await acceptReq(env, p, rid))
   assert.equal(accepted.status, 200)
   const closedText = JSON.stringify(accepted.body).toLowerCase()
-  for (const secret of ['internal_cost', 'tokens', 'gateway', 'cache_key', 'resolved_model', 'deepseek', 'cloudflare-auto-router', 'gw-secret-ref']) {
+  for (const secret of ['internal_cost', 'tokens', 'gateway', 'cache_key', 'resolved_model', 'deepseek', 'cloudflare/auto', 'gw-secret-ref']) {
     assert.equal(closedText.includes(secret), false, `tenant accept response must not include ${secret}`)
   }
   // The call-plan is the only tenant response that carries the server-side route + cache key,

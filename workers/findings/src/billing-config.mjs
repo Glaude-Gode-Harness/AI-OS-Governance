@@ -18,22 +18,23 @@
  *                        resolution order: org override -> global -> registry default.
  *
  * Shipped default: exactly one MoE model — the Cloudflare AI Gateway Auto Router route
- * `cloudflare-auto-router/auto` (the only evidenced MoE entry point in the AI OS stack) —
- * is assigned to every role; every other variable is at its default. `pricing.request_class.usd`
- * starts at 10.00 as an owner-configurable placeholder price, not an economic claim.
+ * `cloudflare/auto` (the documented id for the Auto Router, the only evidenced MoE entry
+ * point in the AI OS stack) — is assigned to every role; every other variable is at its
+ * default. `pricing.request_class.usd` starts at 10.00 as an owner-configurable
+ * placeholder price, not an economic claim.
  */
 
 /** The single shipped MoE model route (Cloudflare AI Gateway Auto Router, model "Auto"). */
-export const MOE_MODEL = 'cloudflare-auto-router/auto'
+export const MOE_MODEL = 'cloudflare/auto'
 
 /** Internal work roles. Every role is assigned exactly one model route in pinned config. */
 export const ROLES = ['classifier', 'researcher', 'analyst', 'builder', 'validator', 'tester', 'publisher']
 
 /**
- * Model routes accepted by the registry. `cloudflare-auto-router/auto` is the MoE route;
- * the rest are concrete priced models in `model_price` (migrations 0045/0047) that an
- * operator may assign to a role. `resolved_model` on a call may name the model that
- * actually answered (e.g. Auto Router's choice) and is priced through `model_price`.
+ * Model routes accepted by the registry. `cloudflare/auto` is the MoE route; the rest are
+ * concrete models an operator may assign to a role, priced through `model_price`
+ * (migrations 0045/0047) once a rate row exists for them. `resolved_model` on a call may
+ * name the model that actually answered (e.g. Auto Router's choice) and is priced the same way.
  */
 export const MODEL_IDS = [
   MOE_MODEL,
@@ -44,6 +45,12 @@ export const MODEL_IDS = [
   'github-copilot-models/mai-code-2-flash',
   'github-copilot-models/gpt-5.3-codex',
   'github-copilot/claude-fable-5.1',
+  // Workers AI `@cf` models the admin enables by default. Selectable as a role route; the
+  // shipped default for all seven roles stays the MoE route above.
+  '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  '@cf/zai-org/glm-5.3',
+  '@cf/cloudflare/clef',
+  '@cf/cloudflare/clef-flash',
 ]
 
 /** Explicit API-key scopes. A key carries a non-empty subset; acceptance also needs a seat. */
