@@ -743,6 +743,74 @@ function parseStoredValueSafe(def, raw) {
   }
 }
 
+/**
+ * The one place in this Worker that writes a middleware config change.
+ *
+ * A change is four rows that have to land together: the new `middleware_config_version`
+ * (the global version every request created afterwards pins), the `middleware_config`
+ * value itself, a FULL copy of the resulting config into `middleware_config_snapshot`
+ * under that new version, and the immutable `middleware_config_audit` row naming
+ * who/when/why/previous/new.
+ *
+ * The snapshot copy is not bookkeeping. A request resolves its effective config from the
+ * snapshot rows of the version it pinned (`loadPinnedConfig`), so if the snapshot is not
+ * copied forward the override reverts silently: the value is stored, the audit row says it
+ * changed, and every request created after the change still resolves the old value with no
+ * error anywhere. That is why these four statements are written as one batch and never
+ * split, and why every caller — the admin config API today, any event-driven config change
+ * later — goes through this function instead of writing its own.
+ *
+ * Callers validate first and keep their own error surface for bad input: `value` must be
+ * the result of `validateConfigValue()`, `scope` the result of `validateStorageScope()`,
+ * and `reason` is required (the audit table rejects an empty one). The two refusals that
+ * depend on database state are reported instead of thrown, so a caller can map them:
+ * `config_unavailable` (no config version exists) and `config_unchanged` (the new value
+ * equals the current one, so nothing is written and no audit row is created).
+ *
+ * On success the returned object is exactly the change that was audited.
+ */
+async function applyConfigChange(env, { key, scope, value, actor, reason }) {
+  const checked = value // validateConfigValue() result: canonical typed value + stored text
+  const currentVersion = await currentConfigVersion(env)
+  if (currentVersion === null) return { ok: false, error: 'config_unavailable' }
+  const previousRow = await dbFirst(env, 'SELECT value, version FROM middleware_config WHERE key=? AND scope=?', key, scope)
+  const previousRaw = previousRow ? previousRow.value : null
+  if (previousRaw === checked.raw) return { ok: false, error: 'config_unchanged', previous_value: previousRaw }
+  const newVersion = currentVersion + 1
+  const at = nowIso()
+  const auditId = newId('aud')
+  const changeReason = reason.trim()
+  const statements = [
+    env.FINDINGS_DB.prepare(
+      'INSERT INTO middleware_config_version (version, created_at, created_by, reason, change_count) VALUES (?,?,?,?,?)',
+    ).bind(newVersion, at, actor, changeReason, 1),
+    previousRow
+      ? env.FINDINGS_DB.prepare('UPDATE middleware_config SET value=?, version=?, updated_at=?, updated_by=? WHERE key=? AND scope=?').bind(checked.raw, newVersion, at, actor, key, scope)
+      : env.FINDINGS_DB.prepare('INSERT INTO middleware_config (key, scope, value, version, updated_at, updated_by) VALUES (?,?,?,?,?,?)').bind(key, scope, checked.raw, newVersion, at, actor),
+    env.FINDINGS_DB.prepare(
+      'INSERT INTO middleware_config_audit (audit_id, version, key, scope, previous_value, new_value, actor, reason, at) VALUES (?,?,?,?,?,?,?,?,?)',
+    ).bind(auditId, newVersion, key, scope, previousRaw, checked.raw, actor, changeReason, at),
+    // Full copy of the config as of `newVersion`. Dropping this statement makes the
+    // override above revert silently for every request created after it.
+    env.FINDINGS_DB.prepare(
+      'INSERT INTO middleware_config_snapshot (version, key, scope, value) SELECT ?, key, scope, value FROM middleware_config',
+    ).bind(newVersion),
+  ]
+  await dbBatch(env, statements)
+  return {
+    ok: true,
+    config_version: newVersion,
+    key,
+    scope,
+    previous_value: previousRaw,
+    new_value: checked.raw,
+    value: checked.value,
+    audit_id: auditId,
+    actor,
+    changed_at: at,
+  }
+}
+
 async function handleAdminConfigPost(request, env, actor) {
   const parsed = await readJsonBody(request)
   if (!parsed.ok) return fail(400, 'invalid_json')
@@ -770,43 +838,17 @@ async function handleAdminConfigPost(request, env, actor) {
     return fail(400, 'validation_failed', { key, scope, errors: [`${key}: ${checked.error} (validator: ${describeValidator(def)})`] })
   }
 
-  const currentVersion = await currentConfigVersion(env)
-  if (currentVersion === null) return fail(500, 'config_unavailable', { message: 'No middleware config version exists.' })
-  const previousRow = await dbFirst(env, 'SELECT value, version FROM middleware_config WHERE key=? AND scope=?', key, scope)
-  const previousRaw = previousRow ? previousRow.value : null
-  if (previousRaw === checked.raw) {
-    return fail(400, 'config_unchanged', { key, scope, message: 'The new value equals the current value; no change or audit row was written.' })
+  const change = await applyConfigChange(env, { key, scope, value: checked, actor, reason })
+  if (!change.ok) {
+    if (change.error === 'config_unavailable') return fail(500, 'config_unavailable', { message: 'No middleware config version exists.' })
+    if (change.error === 'config_unchanged') {
+      return fail(400, 'config_unchanged', { key, scope, message: 'The new value equals the current value; no change or audit row was written.' })
+    }
+    return fail(500, change.error)
   }
-  const newVersion = currentVersion + 1
-  const at = nowIso()
-  const auditId = newId('aud')
-  const statements = [
-    env.FINDINGS_DB.prepare(
-      'INSERT INTO middleware_config_version (version, created_at, created_by, reason, change_count) VALUES (?,?,?,?,?)',
-    ).bind(newVersion, at, actor, reason.trim(), 1),
-    previousRow
-      ? env.FINDINGS_DB.prepare('UPDATE middleware_config SET value=?, version=?, updated_at=?, updated_by=? WHERE key=? AND scope=?').bind(checked.raw, newVersion, at, actor, key, scope)
-      : env.FINDINGS_DB.prepare('INSERT INTO middleware_config (key, scope, value, version, updated_at, updated_by) VALUES (?,?,?,?,?,?)').bind(key, scope, checked.raw, newVersion, at, actor),
-    env.FINDINGS_DB.prepare(
-      'INSERT INTO middleware_config_audit (audit_id, version, key, scope, previous_value, new_value, actor, reason, at) VALUES (?,?,?,?,?,?,?,?,?)',
-    ).bind(auditId, newVersion, key, scope, previousRaw, checked.raw, actor, reason.trim(), at),
-    env.FINDINGS_DB.prepare(
-      'INSERT INTO middleware_config_snapshot (version, key, scope, value) SELECT ?, key, scope, value FROM middleware_config',
-    ).bind(newVersion),
-  ]
-  await dbBatch(env, statements)
-  return jsonResponse({
-    ok: true,
-    config_version: newVersion,
-    key,
-    scope,
-    previous_value: previousRaw,
-    new_value: checked.raw,
-    value: checked.value,
-    audit_id: auditId,
-    actor,
-    changed_at: at,
-  })
+  // The shared write returns exactly the fields this response reports, so the HTTP shape
+  // cannot drift from what was audited.
+  return jsonResponse(change)
 }
 
 async function handleAdminConfigAudit(request, env, url) {
